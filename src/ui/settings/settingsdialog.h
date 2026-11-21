@@ -13,6 +13,7 @@ class QDialogButtonBox;
 class QListWidget;
 class QPushButton;
 class QStackedWidget;
+class UpdateSettingsPage;
 
 // 各页要绑定的状态持有者。设置窗口不拥有它们，只在页内做预览与还原。
 struct SettingsContext {
@@ -21,6 +22,8 @@ struct SettingsContext {
     QAbstractButton *stayOnTop = nullptr;
     std::function<QString()> colorScheme;                // "light" | "dark" | "system"
     std::function<void(const QString &)> setColorScheme; // 应用并保存
+    QString currentVersion;       // 更新页显示
+    bool updatesAvailable = false; // 有更新服务时「立即检查」「测试」才可用
 };
 
 // 设置窗口：左侧页签、右侧页面、底部「恢复默认 / 确定 / 取消」。
@@ -36,12 +39,25 @@ public:
     Page currentPage() const;
     SettingsPage *page(Page page) const; // 尚未加入的页返回 nullptr
 
+    // 任何一页 canCommit() 为假时什么都不做：不提交也不关闭，与禁用的「确定」同一道闸。
     void accept() override; // 各页 commit()，preferences->sync()
     void reject() override; // 各页 revert()
+
+    // 更新页相关：转发给更新页，页还没加入时无事发生。
+    void setUpdatesAvailable(bool available);
+    void refreshLastCheck();
+    void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+
+signals:
+    void checkNowRequested();
+    void mirrorProbeRequested(const QString &prefix);
 
 private:
     void addPage(Page page, SettingsPage *widget);
     void refreshOkButton();
+    bool commitAllowed() const;
+    // 按页签（枚举）顺序，不依赖哈希表的遍历顺序：提交与还原的先后有意义。
+    QList<SettingsPage *> pagesInOrder() const;
 
     SettingsContext m_context;
     QListWidget *m_nav = nullptr;
@@ -49,6 +65,7 @@ private:
     QPushButton *m_restoreDefaults = nullptr;
     QDialogButtonBox *m_buttons = nullptr;
     QHash<int, SettingsPage *> m_pageByKey;
+    UpdateSettingsPage *m_updatePage = nullptr;
 };
 
 #endif

@@ -20,6 +20,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QEvent>
 #include <QFile>
 #include <QFrame>
@@ -743,6 +744,8 @@ void MainWindow::restoreWindowState()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    // 设置窗口里预览中的改动还没确定：先取消，免得它们跟着退出落盘。
+    if (m_settingsDialog && m_settingsDialog->isVisible()) m_settingsDialog->reject();
     // 几何在**退出时**落盘一次即可：它是低频的用户意图，不需要在每次 resize 里写盘。
     // 存的是 saveGeometry() 的完整状态（大小 + 位置 + 最大化），不只是宽高。
     if (m_preferences) {
@@ -1198,7 +1201,8 @@ void MainWindow::setColorScheme(const QString &key, bool persist)
 
 SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
 {
-    if (m_settingsDialog) {
+    // 只复用还显示着的窗口：确定或取消后它只是等着被延迟删除，不能再当作"已开着的"。
+    if (m_settingsDialog && m_settingsDialog->isVisible()) {
         m_settingsDialog->setCurrentPage(page);
         m_settingsDialog->raise();
         m_settingsDialog->activateWindow();
@@ -1208,14 +1212,40 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     context.preferences = m_preferences;
     context.traffic = m_traffic;
     context.stayOnTop = m_stayOnTop;
+    context.currentVersion = QStringLiteral(QQCOM_VERSION_STR);
+    context.updatesAvailable = m_updatesAvailable;
     context.colorScheme = [] { return AppTheme::modeKey(AppTheme::mode()); };
     context.setColorScheme = [this](const QString &key) { setColorScheme(key, true); };
     auto *dialog = new SettingsDialog(context, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     m_settingsDialog = dialog;
+    connect(dialog, &SettingsDialog::checkNowRequested, this, &MainWindow::updateCheckRequested);
+    connect(dialog, &SettingsDialog::mirrorProbeRequested, this, &MainWindow::mirrorProbeRequested);
     dialog->setCurrentPage(page);
     dialog->open();
     return dialog;
+}
+
+void MainWindow::setUpdatesAvailable(bool available)
+{
+    m_updatesAvailable = available;
+    if (m_settingsDialog) m_settingsDialog->setUpdatesAvailable(available);
+}
+
+void MainWindow::recordUpdateCheck(const QString &summary)
+{
+    if (m_preferences) {
+        m_preferences->setValue(QStringLiteral("update/lastCheckAt"),
+            QDateTime::currentDateTime().toString(Qt::ISODate));
+        m_preferences->setValue(QStringLiteral("update/lastCheckResult"), summary);
+    }
+    if (m_settingsDialog) m_settingsDialog->refreshLastCheck();
+}
+
+void MainWindow::showMirrorProbeResult(
+    const QString &prefix, bool ok, int elapsedMs, const QString &message)
+{
+    if (m_settingsDialog) m_settingsDialog->showMirrorProbeResult(prefix, ok, elapsedMs, message);
 }
 
 void MainWindow::setStayOnTop(bool on)

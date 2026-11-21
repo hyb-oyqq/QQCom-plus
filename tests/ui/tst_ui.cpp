@@ -15,7 +15,10 @@
 #include "ui/panels/traffic/filterbar.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/traffic/traffictextview.h"
+#include "ui/settings/logsettingspage.h"
 #include "ui/settings/settingsdialog.h"
+#include "ui/settings/updatesettingspage.h"
+#include "update/updateroute.h"
 #include "discovery/portdiscoveryservice.h"
 #include "persistence/preferencesstore.h"
 
@@ -3247,7 +3250,11 @@ private slots:
                  // （commandPanel/expanded 由 CommandPanel::savePreferences 写入，属既有遗漏。）
                  "window/geometry", "window/width", "window/height", "window/stayOnTop",
                  "window/colorScheme",
-                 "commandPanel/expanded", "commandPanel/contentWrap", "commandPanel/currentSet"})
+                 "commandPanel/expanded", "commandPanel/contentWrap", "commandPanel/currentSet",
+                 // 设置窗口的日志页与更新页会落盘这些键，不清掉会改变后续用例的默认状态。
+                 "traffic/record", "traffic/recordPath",
+                 "update/autoCheck", "update/route", "update/mirror",
+                 "update/lastCheckAt", "update/lastCheckResult"})
             sweep.remove(QString::fromLatin1(key));
         // 外观是进程级单例。某个用例切到暗色后若没切回来，后面按浅色像素断言的用例会整片失败。
         if (AppTheme::mode() != AppTheme::Mode::Light)
@@ -9048,6 +9055,241 @@ private slots:
         QCOMPARE(window.findChildren<SettingsDialog *>().size(), 1);
         second->reject();
         QVERIFY(traffic->settingsActions().autoWrap->isChecked());
+    }
+
+    // ---- 设置窗口：日志页 + 更新页 + 窗口保护 ----
+    static QString settingsIniPath()
+    {
+        return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            + QStringLiteral("/preferences.ini");
+    }
+
+    // 建窗前把记录路径指到临时目录，勾选「记录到文件」时才不会写进程序目录下的 log。
+    static void seedRecordPath(const QTemporaryDir &directory)
+    {
+        PreferencesStore seed(nullptr, settingsIniPath());
+        seed.setValue(QStringLiteral("traffic/recordPath"), directory.filePath(QStringLiteral("traffic.log")));
+        QVERIFY(seed.sync());
+    }
+
+    void settingsLogChangesWaitForOk()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        seedRecordPath(directory);
+        MainWindow window;
+        showForSettings(window);
+        auto *record = window.findChild<TrafficPanel *>()->settingsActions().record;
+        QVERIFY(!record->isChecked());
+        auto *dialog = window.openSettings(SettingsDialog::Log);
+        auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsRecord"));
+        QVERIFY(box && !box->isChecked());
+        box->setChecked(true);
+        QVERIFY(!record->isChecked()); // 暂存到「确定」
+        dialog->reject();
+        QVERIFY(!record->isChecked());
+
+        dialog = window.openSettings(SettingsDialog::Log);
+        box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsRecord"));
+        QVERIFY(box && !box->isChecked());
+        box->setChecked(true);
+        dialog->accept();
+        QVERIFY(record->isChecked());
+    }
+
+    void settingsLogLocationAppliesOnOk()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        const QString defaultDir = traffic->logDirectory();
+
+        auto *dialog = window.openSettings(SettingsDialog::Log);
+        auto *page = qobject_cast<LogSettingsPage *>(dialog->page(SettingsDialog::Log));
+        QVERIFY(page);
+        auto *label = dialog->findChild<QLabel *>(QStringLiteral("settingsLogLocation"));
+        QVERIFY(label);
+        QCOMPARE(label->text(), QDir::toNativeSeparators(defaultDir));
+        page->setPendingDirectory(directory.path());
+        QCOMPARE(label->text(),
+            QStringLiteral("%1（确定后生效）").arg(QDir::toNativeSeparators(directory.path())));
+        dialog->reject();
+        QCOMPARE(traffic->logDirectory(), defaultDir);
+
+        dialog = window.openSettings(SettingsDialog::Log);
+        page = qobject_cast<LogSettingsPage *>(dialog->page(SettingsDialog::Log));
+        page->setPendingDirectory(directory.path());
+        dialog->accept();
+        QCOMPARE(QDir::cleanPath(traffic->logDirectory()), QDir::cleanPath(directory.path()));
+
+        dialog = window.openSettings(SettingsDialog::Log);
+        page = qobject_cast<LogSettingsPage *>(dialog->page(SettingsDialog::Log));
+        page->setPendingDefaultDirectory();
+        label = dialog->findChild<QLabel *>(QStringLiteral("settingsLogLocation"));
+        QCOMPARE(label->text(), QStringLiteral("程序目录下的 log 文件夹（确定后生效）"));
+        dialog->accept();
+        QCOMPARE(traffic->logDirectory(), defaultDir);
+    }
+
+    void settingsUpdateValuesSaveOnOkOnly()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        dialog->findChild<QRadioButton *>(QStringLiteral("settingsRouteMirror"))->setChecked(true);
+        dialog->findChild<QCheckBox *>(QStringLiteral("settingsAutoCheck"))->setChecked(false);
+        dialog->reject();
+        {
+            PreferencesStore check(nullptr, settingsIniPath());
+            QVERIFY(!check.contains(QStringLiteral("update/route")));
+            QVERIFY(!check.contains(QStringLiteral("update/autoCheck")));
+        }
+
+        dialog = window.openSettings(SettingsDialog::Update);
+        QVERIFY(dialog->findChild<QCheckBox *>(QStringLiteral("settingsAutoCheck"))->isChecked());
+        dialog->findChild<QRadioButton *>(QStringLiteral("settingsRouteMirror"))->setChecked(true);
+        dialog->findChild<QCheckBox *>(QStringLiteral("settingsAutoCheck"))->setChecked(false);
+        dialog->accept();
+        PreferencesStore check(nullptr, settingsIniPath());
+        QCOMPARE(check.value(QStringLiteral("update/route")).toString(), QStringLiteral("mirror"));
+        QCOMPARE(check.value(QStringLiteral("update/autoCheck")).toBool(), false);
+        QCOMPARE(check.value(QStringLiteral("update/mirror")).toString(), builtinMirrors().first().prefix);
+    }
+
+    void settingsCustomMirrorValidation()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *page = dialog->page(SettingsDialog::Update);
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("settingsMirrorCustom"));
+        auto *error = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorError"));
+        auto *ok = dialog->findChild<QDialogButtonBox *>(QStringLiteral("settingsButtons"))
+                       ->button(QDialogButtonBox::Ok);
+        QVERIFY(combo && edit && error && ok);
+        QVERIFY(!edit->isEnabled());
+        QVERIFY(!error->isVisibleTo(page));
+        combo->setCurrentIndex(combo->count() - 1);
+        QVERIFY(edit->isEnabled());
+        edit->setText(QStringLiteral("http://x.example/"));
+        QVERIFY(error->isVisibleTo(page));
+        QVERIFY(!ok->isEnabled());
+        edit->setText(QStringLiteral("https://x.example"));
+        QVERIFY(!error->isVisibleTo(page));
+        QVERIFY(ok->isEnabled());
+        dialog->accept();
+        PreferencesStore check(nullptr, settingsIniPath());
+        QCOMPARE(check.value(QStringLiteral("update/mirror")).toString(), QStringLiteral("https://x.example/"));
+
+        // 存的是非预置前缀时，再次打开应落在「自定义」并填回。
+        dialog = window.openSettings(SettingsDialog::Update);
+        combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        edit = dialog->findChild<QLineEdit *>(QStringLiteral("settingsMirrorCustom"));
+        QCOMPARE(combo->currentIndex(), combo->count() - 1);
+        QCOMPARE(edit->text(), QStringLiteral("https://x.example/"));
+        dialog->reject();
+    }
+
+    void settingsOkBlockedWhileAPageVetoes()
+    {
+        MainWindow window;
+        showForSettings(window);
+        QPointer<SettingsDialog> dialog = window.openSettings(SettingsDialog::Update);
+        dialog->findChild<QCheckBox *>(QStringLiteral("settingsAutoCheck"))->setChecked(false);
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        combo->setCurrentIndex(combo->count() - 1);
+        dialog->findChild<QLineEdit *>(QStringLiteral("settingsMirrorCustom"))
+            ->setText(QStringLiteral("http://x.example/"));
+        dialog->accept(); // 与按钮禁用同一道闸：不提交也不关闭
+        QVERIFY(dialog && dialog->isVisible());
+        {
+            PreferencesStore check(nullptr, settingsIniPath());
+            QVERIFY(!check.contains(QStringLiteral("update/autoCheck")));
+            QVERIFY(!check.contains(QStringLiteral("update/mirror")));
+        }
+        dialog->reject();
+    }
+
+    void settingsCheckAndProbeForwarding()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *check = dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"));
+        auto *test = dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror"));
+        auto *result = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorResult"));
+        QVERIFY(check && test && result);
+        QVERIFY(!check->isEnabled() && !test->isEnabled());
+        window.setUpdatesAvailable(true); // 设置窗口已开着时同样生效
+        QVERIFY(check->isEnabled() && test->isEnabled());
+
+        QSignalSpy checkSpy(&window, &MainWindow::updateCheckRequested);
+        check->click();
+        QCOMPARE(checkSpy.count(), 1);
+
+        const QString prefix = builtinMirrors().first().prefix;
+        QSignalSpy probeSpy(&window, &MainWindow::mirrorProbeRequested);
+        test->click();
+        QCOMPARE(probeSpy.count(), 1);
+        QCOMPARE(probeSpy.at(0).at(0).toString(), prefix);
+        QCOMPARE(result->text(), QStringLiteral("正在测试…"));
+        window.showMirrorProbeResult(QStringLiteral("https://other.example/"), true, 100, {});
+        QCOMPARE(result->text(), QStringLiteral("正在测试…")); // 别的前缀的结果不采用
+        window.showMirrorProbeResult(prefix, true, 420, {});
+        QCOMPARE(result->text(), QStringLiteral("可用，0.4 秒"));
+        window.showMirrorProbeResult(prefix, false, 0, QStringLiteral("超时"));
+        QCOMPARE(result->text(), QStringLiteral("不可用：超时"));
+        dialog->reject();
+    }
+
+    void settingsShowsLastCheck()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *label = dialog->findChild<QLabel *>(QStringLiteral("settingsLastCheck"));
+        QVERIFY(label);
+        QCOMPARE(label->text(), QStringLiteral("还没有检查过"));
+        window.recordUpdateCheck(QStringLiteral("已是最新版本"));
+        QVERIFY(label->text().startsWith(QStringLiteral("上次检查：")));
+        QVERIFY(label->text().contains(QStringLiteral("已是最新版本")));
+        QCOMPARE(window.preferencesStore()->value(QStringLiteral("update/lastCheckResult")).toString(),
+            QStringLiteral("已是最新版本"));
+        dialog->reject();
+        // 窗口没开时记录照写，下次打开直接读到。
+        window.recordUpdateCheck(QStringLiteral("发现新版本"));
+        dialog = window.openSettings(SettingsDialog::Update);
+        label = dialog->findChild<QLabel *>(QStringLiteral("settingsLastCheck"));
+        QVERIFY(label->text().contains(QStringLiteral("发现新版本")));
+        dialog->reject();
+    }
+
+    void settingsUpdateButtonsNeedService()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"))->isEnabled());
+        QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror"))->isEnabled());
+        dialog->reject();
+    }
+
+    void settingsClosingWindowCancelsOpenDialog()
+    {
+        {
+            MainWindow window;
+            showForSettings(window);
+            auto *dialog = window.openSettings(SettingsDialog::Display);
+            dialog->findChild<QCheckBox *>(QStringLiteral("settings_autoWrap"))->setChecked(false);
+            QVERIFY(!window.findChild<TrafficPanel *>()->settingsActions().autoWrap->isChecked());
+            window.close(); // 未确定的预览不能跟着退出落盘
+        }
+        MainWindow again;
+        showForSettings(again);
+        QVERIFY(again.findChild<TrafficPanel *>()->settingsActions().autoWrap->isChecked());
     }
 };
 

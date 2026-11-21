@@ -192,6 +192,11 @@ int main(int argc, char *argv[])
         });
         QObject::connect(updates, &UpdateService::advisory, &w,
                          [&w](const QString &text, int ms) { w.showStatusNote(text, ms); });
+        // 设置窗口的更新页：立即检查沿用 updateCheckRequested；镜像测试与上次检查结果经 MainWindow 往返。
+        w.setUpdatesAvailable(true);
+        QObject::connect(&w, &MainWindow::mirrorProbeRequested, updates, &UpdateService::probeMirror);
+        QObject::connect(updates, &UpdateService::mirrorProbed, &w, &MainWindow::showMirrorProbeResult);
+        QObject::connect(updates, &UpdateService::checkCompleted, &w, &MainWindow::recordUpdateCheck);
         const bool autoCheck = qEnvironmentVariableIsEmpty("QQCOM_DISABLE_UPDATE")
                                && prefs->value(QStringLiteral("update/autoCheck"), true).toBool();
         if (autoCheck || !localSource.isEmpty()) {

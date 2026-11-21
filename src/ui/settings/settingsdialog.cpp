@@ -1,5 +1,8 @@
 #include "settingsdialog.h"
 #include "basicsettingspages.h"
+#include "logsettingspage.h"
+#include "updatesettingspage.h"
+#include "ui/panels/traffic/trafficpanel.h"
 #include "persistence/preferencesstore.h"
 
 #include <QDialogButtonBox>
@@ -49,10 +52,18 @@ SettingsDialog::SettingsDialog(const SettingsContext &context, QWidget *parent)
             current->restoreDefaults();
     });
 
-    // 按枚举顺序加入；Send、Log、Update 随后续任务补上。
+    // 按枚举顺序加入；Send 随后续任务补上。
     addPage(General, new GeneralSettingsPage(m_context));
     addPage(Appearance, new AppearanceSettingsPage(m_context));
     addPage(Display, new DisplaySettingsPage(m_context));
+    const auto actions = m_context.traffic ? m_context.traffic->settingsActions() : TrafficSettingsActions{};
+    addPage(Log, new LogSettingsPage(m_context.traffic, actions.record, actions.openLog));
+    m_updatePage = new UpdateSettingsPage(
+        m_context.preferences, m_context.currentVersion, m_context.updatesAvailable);
+    addPage(Update, m_updatePage);
+    connect(m_updatePage, &UpdateSettingsPage::checkNowRequested, this, &SettingsDialog::checkNowRequested);
+    connect(m_updatePage, &UpdateSettingsPage::mirrorProbeRequested, this,
+        &SettingsDialog::mirrorProbeRequested);
     m_nav->setCurrentRow(0);
     refreshOkButton();
 }
@@ -64,6 +75,8 @@ void SettingsDialog::addPage(Page page, SettingsPage *widget)
     m_pages->addWidget(widget);
     m_pageByKey.insert(int(page), widget);
     connect(widget, &SettingsPage::commitAllowedChanged, this, &SettingsDialog::refreshOkButton);
+    // 每页只在这里记一次打开时的值，页自己的构造函数不再 capture。
+    widget->capture();
 }
 
 void SettingsDialog::setCurrentPage(Page page)
@@ -87,22 +100,56 @@ SettingsPage *SettingsDialog::page(Page page) const
     return m_pageByKey.value(int(page), nullptr);
 }
 
+QList<SettingsPage *> SettingsDialog::pagesInOrder() const
+{
+    QList<SettingsPage *> pages;
+    for (int i = 0; i < m_pages->count(); ++i) {
+        if (auto *page = qobject_cast<SettingsPage *>(m_pages->widget(i))) pages.append(page);
+    }
+    return pages;
+}
+
+bool SettingsDialog::commitAllowed() const
+{
+    for (const auto *page : pagesInOrder()) {
+        if (!page->canCommit()) return false;
+    }
+    return true;
+}
+
 void SettingsDialog::accept()
 {
-    for (auto *page : std::as_const(m_pageByKey)) page->commit();
+    // 回车、按钮之外的调用也会走到这里，所以闸要设在 accept 本身，不能只靠禁用按钮。
+    if (!commitAllowed()) return;
+    for (auto *page : pagesInOrder()) page->commit();
     if (m_context.preferences) m_context.preferences->sync();
     QDialog::accept();
 }
 
 void SettingsDialog::reject()
 {
-    for (auto *page : std::as_const(m_pageByKey)) page->revert();
+    for (auto *page : pagesInOrder()) page->revert();
     QDialog::reject();
+}
+
+void SettingsDialog::setUpdatesAvailable(bool available)
+{
+    m_context.updatesAvailable = available;
+    if (m_updatePage) m_updatePage->setUpdatesAvailable(available);
+}
+
+void SettingsDialog::refreshLastCheck()
+{
+    if (m_updatePage) m_updatePage->refreshLastCheck();
+}
+
+void SettingsDialog::showMirrorProbeResult(
+    const QString &prefix, bool ok, int elapsedMs, const QString &message)
+{
+    if (m_updatePage) m_updatePage->showMirrorProbeResult(prefix, ok, elapsedMs, message);
 }
 
 void SettingsDialog::refreshOkButton()
 {
-    bool allowed = true;
-    for (const auto *page : std::as_const(m_pageByKey)) allowed = allowed && page->canCommit();
-    m_buttons->button(QDialogButtonBox::Ok)->setEnabled(allowed);
+    m_buttons->button(QDialogButtonBox::Ok)->setEnabled(commitAllowed());
 }

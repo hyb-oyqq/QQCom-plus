@@ -7,32 +7,19 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
-namespace {
-
-QVBoxLayout *pageLayout(QWidget *page)
-{
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(16, 16, 16, 16);
-    layout->setSpacing(10);
-    return layout;
-}
-
-} // namespace
-
 // ---- 常规 ----
 
 GeneralSettingsPage::GeneralSettingsPage(const SettingsContext &context, QWidget *parent)
     : SettingsPage(parent), m_context(context)
 {
     setObjectName(QStringLiteral("settingsPageGeneral"));
-    auto *layout = pageLayout(this);
+    auto *layout = settingsPageLayout(this);
     auto *stayOnTop = new QCheckBox(tr("窗口置顶"), this);
     stayOnTop->setObjectName(QStringLiteral("settingsStayOnTop"));
     bindToggle(stayOnTop, context.stayOnTop);
     layout->addWidget(stayOnTop);
     layout->addStretch(1);
     m_snapshot.add(context.stayOnTop);
-    m_snapshot.capture();
 }
 
 QString GeneralSettingsPage::title() const { return tr("常规"); }
@@ -48,7 +35,7 @@ AppearanceSettingsPage::AppearanceSettingsPage(const SettingsContext &context, Q
     : SettingsPage(parent), m_context(context)
 {
     setObjectName(QStringLiteral("settingsPageAppearance"));
-    auto *layout = pageLayout(this);
+    auto *layout = settingsPageLayout(this);
     const auto radio = [this, layout](const QString &text, const QString &name, const QString &key) {
         auto *button = new QRadioButton(text, this);
         button->setObjectName(name);
@@ -62,8 +49,8 @@ AppearanceSettingsPage::AppearanceSettingsPage(const SettingsContext &context, Q
     m_dark = radio(tr("暗色"), QStringLiteral("settingsSchemeDark"), QStringLiteral("dark"));
     m_system = radio(tr("跟随系统"), QStringLiteral("settingsSchemeSystem"), QStringLiteral("system"));
     layout->addStretch(1);
-    capture();
-    showSelection(m_original);
+    // 原值由对话框加页时 capture() 记下；这里只让单选钮先指到当前外观。
+    showSelection(m_context.colorScheme ? m_context.colorScheme() : QStringLiteral("system"));
 }
 
 QString AppearanceSettingsPage::title() const { return tr("外观"); }
@@ -104,7 +91,7 @@ DisplaySettingsPage::DisplaySettingsPage(const SettingsContext &context, QWidget
     : SettingsPage(parent), m_traffic(context.traffic)
 {
     setObjectName(QStringLiteral("settingsPageDisplay"));
-    auto *layout = pageLayout(this);
+    auto *layout = settingsPageLayout(this);
     if (context.traffic) {
         const auto a = context.traffic->settingsActions();
         // 「显示前缀」必须第一个：快照还原时它先动，依赖它的开关才会恢复可用。
@@ -119,7 +106,6 @@ DisplaySettingsPage::DisplaySettingsPage(const SettingsContext &context, QWidget
         m_snapshot.add(action);
     }
     layout->addStretch(1);
-    capture();
 }
 
 QString DisplaySettingsPage::title() const { return tr("数据显示"); }

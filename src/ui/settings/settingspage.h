@@ -2,6 +2,7 @@
 #define SETTINGSPAGE_H
 
 #include <QString>
+#include <QVBoxLayout>
 #include <QWidget>
 
 // 设置窗口里的一页。统一的预览语义：页内控件一改就立刻作用到程序，
@@ -22,5 +23,14 @@ public:
 signals:
     void commitAllowedChanged();
 };
+
+// 各页共用的页边距与间距。
+inline QVBoxLayout *settingsPageLayout(QWidget *page)
+{
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(10);
+    return layout;
+}
 
 #endif

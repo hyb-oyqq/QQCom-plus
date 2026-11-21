@@ -71,9 +71,16 @@ public:
     PreferencesStore *preferencesStore() const { return m_preferences; }
     // 设置窗口：已开着就切页并带到前面，保留未确定的预览改动；否则新建（窗口模态，非阻塞）。
     SettingsDialog *openSettings(SettingsDialog::Page page = SettingsDialog::General);
+    // 更新服务是否接上了（组合根在 Windows 正常运行时设置）。决定设置里「立即检查」「测试」可否点。
+    void setUpdatesAvailable(bool available);
+    // 一次检查完成：记下时间与结果，设置窗口开着就刷新「上次检查」。
+    void recordUpdateCheck(const QString &summary);
+    // 镜像测试结果转给开着的设置窗口；窗口没开就丢弃。
+    void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
 
 signals:
     void updateCheckRequested();
+    void mirrorProbeRequested(const QString &prefix);
 
 protected:
     // 轮询只在窗口真实显示时运行；离屏实例（快照、自动化测试）不扫描硬件。
@@ -219,5 +226,6 @@ private:
     QToolButton *m_colorScheme = nullptr;
     QAction *m_schemeActions[3] = {};
     QPointer<SettingsDialog> m_settingsDialog;
+    bool m_updatesAvailable = false;
 };
 #endif // MAINWINDOW_H
