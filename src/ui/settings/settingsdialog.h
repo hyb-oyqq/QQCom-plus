@@ -52,7 +52,8 @@ public:
     void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
 
 signals:
-    void checkNowRequested();
+    // 更新页「立即检查」：带着页面上暂存、尚未「确定」的线路与前缀。
+    void checkNowRequested(const QString &routeKey, const QString &mirrorPrefix);
     void mirrorProbeRequested(const QString &prefix);
 
 private:

@@ -154,7 +154,7 @@ int main(int argc, char *argv[])
 
 #ifdef Q_OS_WIN
     // 自动升级只在正常可见运行时触发；快照和延迟探针不能访问网络或弹窗。
-    // QQCOM_DISABLE_UPDATE=1 只关掉启动后的自动检查，状态栏「检查更新」仍然可用。
+    // QQCOM_DISABLE_UPDATE=1 只关掉启动后的自动检查，设置 → 更新 →「立即检查」仍然可用。
     // --local-update-source 只服务本次进程的回环自测，不改正式清单地址，也不写配置。
     if (!parser.isSet("snapshot") && !parser.isSet("latency-probe")) {
         const QString simulatedVersion = parser.value("local-update-current-version");
@@ -180,19 +180,27 @@ int main(int argc, char *argv[])
             if (!overrideUrl.isEmpty()) overrideManifest = QUrl(overrideUrl);
         }
         PreferencesStore *prefs = w.preferencesStore();
-        auto currentSources = [prefs, overrideManifest] {
+        auto sourcesFor = [overrideManifest](const QString &routeKey, const QString &mirrorPrefix) {
             if (!overrideManifest.isEmpty()) return UpdateSources::direct(overrideManifest);
-            return resolveUpdateSources(
-                updateLineFromKey(prefs->value(QStringLiteral("update/route")).toString()),
+            return resolveUpdateSources(updateLineFromKey(routeKey), mirrorPrefix);
+        };
+        auto currentSources = [prefs, sourcesFor] {
+            return sourcesFor(prefs->value(QStringLiteral("update/route")).toString(),
                 prefs->value(QStringLiteral("update/mirror"), builtinMirrors().first().prefix).toString());
         };
         if (parser.isSet("accept-update")) updates->setAcceptUpdatesWithoutPrompt(true);
         QObject::connect(&w, &MainWindow::updateCheckRequested, updates, [updates, currentSources] {
             updates->checkForUpdates(currentSources(), UpdateService::CheckMode::Manual);
         });
+        // 设置窗口「立即检查」带着页面上暂存的线路与前缀：没点「确定」也按看着的那条线路查，
+        // 不写偏好；覆盖来源照样优先。
+        QObject::connect(&w, &MainWindow::updateCheckRequestedWith, updates,
+            [updates, sourcesFor](const QString &routeKey, const QString &mirrorPrefix) {
+                updates->checkForUpdates(sourcesFor(routeKey, mirrorPrefix), UpdateService::CheckMode::Manual);
+            });
         QObject::connect(updates, &UpdateService::advisory, &w,
                          [&w](const QString &text, int ms) { w.showStatusNote(text, ms); });
-        // 设置窗口的更新页：立即检查沿用 updateCheckRequested；镜像测试与上次检查结果经 MainWindow 往返。
+        // 设置窗口的更新页：镜像测试与上次检查结果经 MainWindow 往返。
         w.setUpdatesAvailable(true);
         QObject::connect(&w, &MainWindow::mirrorProbeRequested, updates, &UpdateService::probeMirror);
         QObject::connect(updates, &UpdateService::mirrorProbed, &w, &MainWindow::showMirrorProbeResult);

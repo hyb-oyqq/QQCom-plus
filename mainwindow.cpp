@@ -1228,7 +1228,7 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     auto *dialog = new SettingsDialog(context, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     m_settingsDialog = dialog;
-    connect(dialog, &SettingsDialog::checkNowRequested, this, &MainWindow::updateCheckRequested);
+    connect(dialog, &SettingsDialog::checkNowRequested, this, &MainWindow::updateCheckRequestedWith);
     connect(dialog, &SettingsDialog::mirrorProbeRequested, this, &MainWindow::mirrorProbeRequested);
     dialog->setCurrentPage(page);
     dialog->open();

@@ -79,7 +79,10 @@ public:
     void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
 
 signals:
+    // 按已保存的线路检查（设置窗口之外的入口用）。
     void updateCheckRequested();
+    // 设置窗口「立即检查」：按更新页上暂存、尚未「确定」的线路和规范化前缀检查这一次，不写偏好。
+    void updateCheckRequestedWith(const QString &routeKey, const QString &mirrorPrefix);
     void mirrorProbeRequested(const QString &prefix);
 
 protected:

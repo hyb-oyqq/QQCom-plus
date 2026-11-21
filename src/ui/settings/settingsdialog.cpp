@@ -18,7 +18,9 @@ SettingsDialog::SettingsDialog(const SettingsContext &context, QWidget *parent)
 {
     setObjectName(QStringLiteral("settingsDialog"));
     setWindowTitle(tr("设置"));
-    setMinimumSize(560, 400);
+    // 只定最小宽度，最小高度交给布局按页的内容算（见 addPage）。写死的高度会在页里
+    // 多出提示行时裁掉底部的说明。
+    setMinimumWidth(560);
 
     auto *root = new QVBoxLayout(this);
     auto *body = new QHBoxLayout;
@@ -74,6 +76,9 @@ void SettingsDialog::addPage(Page page, SettingsPage *widget)
 {
     auto *item = new QListWidgetItem(widget->title(), m_nav);
     item->setData(Qt::UserRole, int(page));
+    // 页里有自动换行的说明，按最小提示算高度会少算换行后的几行。纵向取建议高度为下限，
+    // 窗口最小高度就跟着最高的一页走，页里多出提示行时也跟着长。
+    widget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     m_pages->addWidget(widget);
     m_pageByKey.insert(int(page), widget);
     connect(widget, &SettingsPage::commitAllowedChanged, this, &SettingsDialog::refreshOkButton);

@@ -33,7 +33,8 @@ public:
     void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
 
 signals:
-    void checkNowRequested();
+    // 页面上暂存的线路键与规范化前缀（自定义且不合格时为空）。
+    void checkNowRequested(const QString &routeKey, const QString &mirrorPrefix);
     void mirrorProbeRequested(const QString &prefix);
 
 private:

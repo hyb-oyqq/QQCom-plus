@@ -141,6 +141,8 @@ QComboBox::down-arrow { image: url(:/icons/chevron-down.xpm); width: 10px; heigh
 QComboBox QAbstractItemView { background: white; selection-background-color: #1d4ed8; selection-color: #ffffff; border: 1px solid #a9b5c9; outline: none; }
 QPlainTextEdit { background: #ffffff; border: 1px solid #a9b5c9; border-radius: 5px; padding: 9px; selection-background-color: #1d4ed8; selection-color: #ffffff; }
 QCheckBox { spacing: 4px; color: #1f2a3d; }
+/* 依赖项关掉时选项要看得出置灰：字色与置灰按钮、输入框同一档。 */
+QCheckBox:disabled, QRadioButton:disabled { color: #7a8599; }
 /* 勾选态必须是"看得见的勾"而不是一块纯色块：用户反馈只填蓝底时分不清有没有勾上。
    勾画成三段折线的 SVG 内联图（data URI），随底色一起缩放，不依赖外部资源。 */
 QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #8b99b0; border-radius: 3px; background: #ffffff; }
@@ -152,6 +154,9 @@ QCheckBox::indicator:checked {
 }
 QCheckBox::indicator:checked:hover { background: #163fb3; }
 QCheckBox::indicator:disabled { background: #eceff5; border-color: #c3ccda; }
+/* 置灰但勾着的框：底色换成浅蓝灰并留着白勾。只写上一条的话浅灰底会盖掉勾选的蓝底，
+   白勾落在浅灰上看不见，勾着的框像没勾。必须排在上一条之后。 */
+QCheckBox::indicator:checked:disabled { background: #9fb1da; border-color: #8fa2cf; image: url(:/icons/check-white.svg); }
 /* 批量发送进度（用户钦定：要能看出"发到哪一条了"）。勾选状态用**颜色**区分：
    琥珀 = 正在发送这一条，绿色 = 这一轮已经发过。两者都只在勾选态上覆盖底色，
    白色勾始终保留——"发了没发"和"勾没勾"是两个维度，不能靠有没有勾来判断。

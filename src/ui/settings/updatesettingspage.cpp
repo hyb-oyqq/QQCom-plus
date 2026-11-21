@@ -80,14 +80,19 @@ UpdateSettingsPage::UpdateSettingsPage(PreferencesStore *preferences, const QStr
 
     auto *note = new QLabel(
         tr("镜像会代为转发 GitHub 上的更新信息和安装包。下载后仍核对大小和 SHA-256；"
-           "但更新信息也来自镜像时，镜像能同时换掉安装包和校验值。「自动」只在连不上 GitHub 时才用镜像。"),
+           "但更新信息也来自镜像时，镜像能同时换掉安装包和校验值。「自动」只在拿不到 GitHub 的更新信息时才用镜像。"),
         this);
     note->setObjectName(QStringLiteral("settingsMirrorNote"));
     note->setWordWrap(true);
     layout->addWidget(note);
     layout->addStretch(1);
 
-    connect(m_checkNow, &QPushButton::clicked, this, &UpdateSettingsPage::checkNowRequested);
+    connect(m_checkNow, &QPushButton::clicked, this, [this] {
+        // 按页面上看着的线路和镜像查这一次，与「测试」一样不等「确定」，也不写偏好。
+        // 一次检查最长十几秒：先显示正在检查，结果到了 refreshLastCheck() 再换掉。
+        m_lastCheck->setText(tr("正在检查…"));
+        emit checkNowRequested(selectedRouteKey(), currentPrefix());
+    });
     connect(m_test, &QPushButton::clicked, this, [this] {
         m_result->setText(tr("正在测试…"));
         emit mirrorProbeRequested(currentPrefix());
@@ -139,7 +144,11 @@ void UpdateSettingsPage::capture()
     // 记下生效值（含默认）：确定时只写改过的键，不把今天的默认值固化进配置。
     m_initialAutoCheck = m_autoCheck->isChecked();
     m_initialRoute = selectedRouteKey();
-    m_initialPrefix = currentPrefix();
+    // 存了值却规范化失败时，运行时只会直连，界面却显示第一个预置：记成"无"，
+    // 「确定」就会把显示的预置写回去，修好坏值，两边一致。
+    const bool storedBroken = m_preferences && m_preferences->contains(QStringLiteral("update/mirror"))
+                              && normalized.isEmpty();
+    m_initialPrefix = storedBroken ? QString() : currentPrefix();
 }
 
 void UpdateSettingsPage::commit()

@@ -66,6 +66,7 @@
 #include <QStyleOption>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStyleOptionComboBox>
 #include <QStyleOptionSpinBox>
@@ -9299,7 +9300,7 @@ private slots:
         window.setUpdatesAvailable(true); // 设置窗口已开着时同样生效
         QVERIFY(check->isEnabled() && test->isEnabled());
 
-        QSignalSpy checkSpy(&window, &MainWindow::updateCheckRequested);
+        QSignalSpy checkSpy(&window, &MainWindow::updateCheckRequestedWith);
         check->click();
         QCOMPARE(checkSpy.count(), 1);
 
@@ -9315,6 +9316,61 @@ private slots:
         QCOMPARE(result->text(), QStringLiteral("可用，0.4 秒"));
         window.showMirrorProbeResult(prefix, false, 0, QStringLiteral("超时"));
         QCOMPARE(result->text(), QStringLiteral("不可用：超时"));
+        dialog->reject();
+    }
+
+    // 「立即检查」按页面上暂存的线路与镜像走：还没点「确定」也算数，但不写偏好。
+    void settingsCheckNowUsesStagedLine()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        dialog->findChild<QRadioButton *>(QStringLiteral("settingsRouteMirror"))->setChecked(true);
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        auto *check = dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"));
+        auto *label = dialog->findChild<QLabel *>(QStringLiteral("settingsLastCheck"));
+        QVERIFY(combo && check && label);
+        QVERIFY(combo->count() > 2);
+        combo->setCurrentIndex(1);
+        QSignalSpy stagedSpy(&window, &MainWindow::updateCheckRequestedWith);
+        QSignalSpy savedSpy(&window, &MainWindow::updateCheckRequested);
+        check->click();
+        QCOMPARE(stagedSpy.count(), 1);
+        QCOMPARE(stagedSpy.at(0).at(0).toString(), QStringLiteral("mirror"));
+        QCOMPARE(stagedSpy.at(0).at(1).toString(), builtinMirrors().at(1).prefix);
+        QCOMPARE(savedSpy.count(), 0); // 不再按已保存的线路另查一次
+        // 一次检查最长十几秒，期间页面上要看得出正在查；结果回来后换成上次检查。
+        QCOMPARE(label->text(), QStringLiteral("正在检查…"));
+        QVERIFY(!window.preferencesStore()->contains(QStringLiteral("update/route")));
+        QVERIFY(!window.preferencesStore()->contains(QStringLiteral("update/mirror")));
+        window.recordUpdateCheck(QStringLiteral("已是最新版本"));
+        QVERIFY(label->text().startsWith(QStringLiteral("上次检查：")));
+
+        // 自定义镜像：带出去的是规范化后的前缀。
+        combo->setCurrentIndex(combo->count() - 1);
+        dialog->findChild<QLineEdit *>(QStringLiteral("settingsMirrorCustom"))
+            ->setText(QStringLiteral(" https://x.example "));
+        check->click();
+        QCOMPARE(stagedSpy.count(), 2);
+        QCOMPARE(stagedSpy.at(1).at(0).toString(), QStringLiteral("mirror"));
+        QCOMPARE(stagedSpy.at(1).at(1).toString(), QStringLiteral("https://x.example/"));
+        dialog->reject();
+        QVERIFY(!window.preferencesStore()->contains(QStringLiteral("update/route")));
+        QVERIFY(!window.preferencesStore()->contains(QStringLiteral("update/mirror")));
+        PreferencesStore onDisk(nullptr, settingsIniPath());
+        QVERIFY(!onDisk.contains(QStringLiteral("update/route")));
+    }
+
+    // 与 main.cpp 的顺序一致：更新服务先接上，之后才打开设置（经 SettingsContext::updatesAvailable）。
+    void settingsUpdateButtonsEnabledWhenServiceReadyBeforeOpen()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        QVERIFY(dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"))->isEnabled());
+        QVERIFY(dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror"))->isEnabled());
         dialog->reject();
     }
 
@@ -9390,6 +9446,14 @@ private slots:
         QVERIFY(dialog->findChild<QDialogButtonBox *>(QStringLiteral("settingsButtons"))
                     ->button(QDialogButtonBox::Ok)->isEnabled());
         dialog->reject();
+        QCOMPARE(window.preferencesStore()->value(QStringLiteral("update/mirror")).toString(),
+            QStringLiteral("not a url"));
+        // 运行时遇到坏值只会直连，界面却显示第一个预置：「确定」把显示的预置写回去，两边才一致。
+        dialog = window.openSettings(SettingsDialog::Update);
+        dialog->accept();
+        PreferencesStore check(nullptr, settingsIniPath());
+        QCOMPARE(check.value(QStringLiteral("update/mirror")).toString(), builtinMirrors().first().prefix);
+        QVERIFY(!check.contains(QStringLiteral("update/route")));
     }
 
     void settingsOkWithoutUpdateChangesWritesNoUpdateKeys()
@@ -9411,6 +9475,134 @@ private slots:
         auto *dialog = window.openSettings(SettingsDialog::Update);
         QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"))->isEnabled());
         QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror"))->isEnabled());
+        dialog->reject();
+    }
+
+    static QColor logicalPixel(const QImage &image, const QPoint &point)
+    {
+        const qreal ratio = image.devicePixelRatio();
+        return image.pixelColor(qRound(point.x() * ratio), qRound(point.y() * ratio));
+    }
+
+    static int colorDistance(const QColor &a, const QColor &b)
+    {
+        return qAbs(a.red() - b.red()) + qAbs(a.green() - b.green()) + qAbs(a.blue() - b.blue())
+            + qAbs(a.alpha() - b.alpha());
+    }
+
+    // 区域里出现最多的是底色，离底色最远的像素就是字的颜色（抗锯齿边缘离底色更近）。
+    static QColor inkColor(const QImage &image, const QRect &logical)
+    {
+        const qreal ratio = image.devicePixelRatio();
+        const QRect area = QRect(qRound(logical.x() * ratio), qRound(logical.y() * ratio),
+            qRound(logical.width() * ratio), qRound(logical.height() * ratio)).intersected(image.rect());
+        QHash<QRgb, int> counts;
+        for (int y = area.top(); y <= area.bottom(); ++y)
+            for (int x = area.left(); x <= area.right(); ++x) ++counts[image.pixel(x, y)];
+        QRgb background = 0;
+        int most = -1;
+        for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+            if (it.value() > most) {
+                most = it.value();
+                background = it.key();
+            }
+        }
+        const QColor base = QColor::fromRgba(background);
+        QColor ink = base;
+        int farthest = -1;
+        for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+            const QColor color = QColor::fromRgba(it.key());
+            const int distance = colorDistance(color, base);
+            if (distance > farthest) {
+                farthest = distance;
+                ink = color;
+            }
+        }
+        return ink;
+    }
+
+    void settingsDisabledCheckboxLooksDisabled_data()
+    {
+        QTest::addColumn<bool>("dark");
+        QTest::newRow("light") << false;
+        QTest::newRow("dark") << true;
+    }
+
+    // 依赖项关掉后复选框要看得出置灰：字变浅，勾着的仍看得出勾着，不能和没勾的一样。
+    void settingsDisabledCheckboxLooksDisabled()
+    {
+        QFETCH(bool, dark);
+        if (dark) AppTheme::setMode(AppTheme::Mode::Dark); // cleanup 再钉回亮色
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Display);
+        auto *prefix = dialog->findChild<QCheckBox *>(QStringLiteral("settings_prefix"));
+        auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settings_prefixTimestamp"));
+        QVERIFY(prefix && box);
+        QVERIFY(box->isEnabled() && box->isChecked());
+        QStyleOptionButton option;
+        option.initFrom(box);
+        const QRect indicator = box->style()->subElementRect(QStyle::SE_CheckBoxIndicator, &option, box);
+        QVERIFY(!indicator.isEmpty());
+        // 指示框左上四分之一处碰不到勾，只反映底色；指示框右边是文字。
+        const QPoint fill = indicator.topLeft() + QPoint(indicator.width() / 4, indicator.height() / 4);
+        const QRect text(indicator.right() + 1, 0, box->width() - indicator.right() - 1, box->height());
+        const QImage enabledChecked = box->grab().toImage();
+        prefix->setChecked(false);
+        QVERIFY(!box->isEnabled() && box->isChecked());
+        const QImage disabledChecked = box->grab().toImage();
+        box->setChecked(false);
+        const QImage disabledUnchecked = box->grab().toImage();
+        dialog->reject();
+
+        const QColor checkedFill = logicalPixel(disabledChecked, fill);
+        const QColor uncheckedFill = logicalPixel(disabledUnchecked, fill);
+        QVERIFY2(colorDistance(checkedFill, uncheckedFill) > 40,
+            qPrintable(QStringLiteral("置灰的勾选框与未勾选框底色几乎相同：%1 / %2")
+                           .arg(checkedFill.name(QColor::HexArgb), uncheckedFill.name(QColor::HexArgb))));
+        const QColor enabledInk = inkColor(enabledChecked, text);
+        const QColor disabledInk = inkColor(disabledChecked, text);
+        QVERIFY2(colorDistance(enabledInk, disabledInk) > 40,
+            qPrintable(QStringLiteral("置灰前后文字颜色几乎相同：%1 / %2")
+                           .arg(enabledInk.name(QColor::HexArgb), disabledInk.name(QColor::HexArgb))));
+    }
+
+    // 设置窗口初始大小和缩到最小时，每一页都完整显示（含自动换行的说明），
+    // 页里多出提示行时最小高度跟着长：最小高度按页的内容算，不写死。
+    void settingsDialogMinimumFitsEveryPage()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *pages = dialog->findChild<QStackedWidget *>(QStringLiteral("settingsPages"));
+        QVERIFY(pages && pages->count() == 6);
+        const auto shortfall = [pages] {
+            QString report;
+            for (int i = 0; i < pages->count(); ++i) {
+                QWidget *page = pages->widget(i);
+                int need = page->minimumSizeHint().height();
+                if (page->hasHeightForWidth()) need = qMax(need, page->heightForWidth(pages->width()));
+                if (pages->height() < need)
+                    report += QStringLiteral("%1 需要 %2，只有 %3；")
+                                  .arg(page->objectName()).arg(need).arg(pages->height());
+            }
+            return report;
+        };
+        QTRY_VERIFY2(shortfall().isEmpty(), qPrintable(shortfall()));
+        dialog->resize(1, 1);
+        QTRY_COMPARE(dialog->size(), dialog->minimumSize());
+        QTRY_VERIFY2(shortfall().isEmpty(), qPrintable(shortfall()));
+
+        // 自定义镜像填错：更新页多出一行错误提示，缩到最小也不能把底部的说明裁掉。
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        combo->setCurrentIndex(combo->count() - 1);
+        dialog->findChild<QLineEdit *>(QStringLiteral("settingsMirrorCustom"))
+            ->setText(QStringLiteral("http://x.example/"));
+        QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorError"))->isVisibleTo(dialog));
+        QTest::qWait(30); // 让布局请求先传到窗口，最小高度才会更新
+        dialog->resize(1, 1);
+        QTRY_COMPARE(dialog->size(), dialog->minimumSize());
+        QTRY_VERIFY2(shortfall().isEmpty(), qPrintable(shortfall()));
         dialog->reject();
     }
 
