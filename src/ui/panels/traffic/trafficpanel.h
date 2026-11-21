@@ -21,6 +21,7 @@ class FilterFlags;
 class ViewToggles;
 struct FilterFlagsState;
 class QAction;
+class QCheckBox;
 class QComboBox;
 class QFile;
 class QLabel;
@@ -68,6 +69,11 @@ public:
     // 文本编码时同时把当前格式切过去。持久化键 traffic/textFormat。
     PayloadCodec::Format textFormat() const { return m_textFormat; }
     void setTextFormat(PayloadCodec::Format format);
+    // 精简呈现（专家模式关闭）：顶栏只留「时间戳」「HEX 显示」两个复选框和保存、清空、扩展，
+    // 过滤相关控件全部藏起；显示条件旁路过滤条，A、B 全显示、RX/TX/转发全开、不按关键词筛。
+    // 旁路只改本次生效的条件，不改控件值，也不改写保存的过滤偏好；回到专家后全部恢复。
+    void setSimplePresentation(bool simple);
+    bool simplePresentation() const { return m_simple; }
     // 日志实际写入的目录。未手动指定时是程序目录下的 log 文件夹。
     QString logDirectory() const;
     // 改日志目录。文件名模板（基名、扩展名）保持不变，正在记录时立刻换一个新文件。
@@ -138,6 +144,10 @@ private:
     // 不再各自记"哪项在哪"。
     FilterFlagsState filterFlagsState() const;
     void updatePortVisibility();
+    // 精简复选框跟随各自的真源：时间戳跟 prefixTimestamp 动作的勾选与可用，HEX 显示跟显示格式。
+    // 同步时拦住复选框自己的信号，不回写。
+    void syncSimpleTimestamp();
+    void syncSimpleHexDisplay();
     void syncEventActions();
     void updateSummary();
     // 空数据区的两句说明。打开前缀时是收发记录；纯数据时只说接收，并写明 A、B 的颜色。
@@ -225,6 +235,11 @@ private:
     QAction *m_resetLogDirectoryAction = nullptr; // 恢复默认位置
     QSet<QUuid> m_visibleEndpoints;
     QPushButton *m_follow;
+    QPushButton *m_export = nullptr; // 精简时文字改「保存数据」
+    // 精简呈现：两个复选框平时藏在顶栏最前面，只在精简时出现。
+    bool m_simple = false;
+    QCheckBox *m_simpleTimestamp = nullptr;
+    QCheckBox *m_simpleHexDisplay = nullptr;
     QStackedWidget *m_stack;
     quint64 m_totalAccepted = 0; // 会话累计接收条数（含示例），文本历史随淘汰可超过模型上限
     // 被过滤条件挡下的条数：只有它能把"看到的不多"和"根本没收到"区分开。

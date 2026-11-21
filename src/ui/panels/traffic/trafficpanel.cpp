@@ -16,6 +16,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QBoxLayout>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -229,6 +230,26 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     m_viewToggles = new ViewToggles(this);
     m_viewToggles->bind(m_prefixAction, m_showAnsiAction, m_alwaysShowHexAction, m_autoWrapAction);
     top->insertWidget(top->indexOf(m_flags) + 1, m_viewToggles);
+
+    // 精简呈现的两个复选框：专家下藏着，精简时出现在顶栏最前面（见 setSimplePresentation）。
+    // 它们只是现有设置的另一处门面：时间戳就是 prefixTimestamp 动作，HEX 显示就是显示格式是否为 HEX。
+    m_simpleTimestamp = new QCheckBox(tr("时间戳"), this);
+    m_simpleTimestamp->setObjectName(QStringLiteral("simpleTimestamp"));
+    m_simpleTimestamp->setToolTip(m_prefixTimestampAction->toolTip());
+    m_simpleHexDisplay = new QCheckBox(tr("HEX 显示"), this);
+    m_simpleHexDisplay->setObjectName(QStringLiteral("simpleHexDisplay"));
+    m_simpleHexDisplay->setToolTip(tr("勾上按十六进制显示收发数据；取消后回到文本编码"));
+    for (auto *box : {m_simpleTimestamp, m_simpleHexDisplay}) box->setVisible(false);
+    top->insertWidget(0, m_simpleTimestamp);
+    top->insertWidget(1, m_simpleHexDisplay);
+    connect(m_simpleTimestamp, &QCheckBox::toggled, m_prefixTimestampAction, &QAction::setChecked);
+    connect(m_prefixTimestampAction, &QAction::changed, this, &TrafficPanel::syncSimpleTimestamp);
+    connect(m_simpleHexDisplay, &QCheckBox::toggled, this, [this](bool hex) {
+        setDisplayFormat(hex ? PayloadCodec::Format::Hex : m_textFormat);
+    });
+    connect(this, &TrafficPanel::displayFormatChanged, this, &TrafficPanel::syncSimpleHexDisplay);
+    syncSimpleTimestamp();
+    syncSimpleHexDisplay();
     // 记录到文件与导出都保留缓冲里的全部记录，含纯数据时屏幕上不显示的发送和事件。
     // 记录行跟随当前显示格式（HEX 模式记 HEX、文本模式记文本）。
     m_recordAction = new QAction(tr("记录到文件"), this);
@@ -258,11 +279,11 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     connect(m_resetLogDirectoryAction, &QAction::triggered, this, &TrafficPanel::resetLogDirectory);
     refreshLogLocation();
 
-    auto *exportButton = new QPushButton(tr("导出"));
-    exportButton->setObjectName("exportTraffic");
-    setMutedIcon(exportButton, QStringLiteral(":/icons/export.svg"), BarIconSize);
-    exportButton->setToolTip(tr("导出当前缓冲里的全部记录，含数据区没显示的发送、信息、警告、错误和状态"));
-    top->addWidget(exportButton);
+    m_export = new QPushButton(tr("导出"));
+    m_export->setObjectName("exportTraffic");
+    setMutedIcon(m_export, QStringLiteral(":/icons/export.svg"), BarIconSize);
+    m_export->setToolTip(tr("导出当前缓冲里的全部记录，含数据区没显示的发送、信息、警告、错误和状态"));
+    top->addWidget(m_export);
 
     m_follow = new QPushButton(tr("滚动"));
     m_follow->setObjectName("followTraffic");
@@ -433,15 +454,17 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     // Ctrl+F 聚焦关键词（必要时先展开）；Ctrl+Shift+F 展开/收起整条。
     auto *focusFilter = new QShortcut(QKeySequence::Find, this);
     connect(focusFilter, &QShortcut::activated, this, [this] {
+        if (m_simple) return; // 精简下过滤条整条藏着
         setFilterExpanded(true);
         m_filterToggle->setChecked(true);
         m_filterBar->focusKeywords();
     });
     auto *toggleFilter = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")), this);
-    connect(toggleFilter, &QShortcut::activated, this,
-        [this] { m_filterToggle->setChecked(!m_filterToggle->isChecked()); });
+    connect(toggleFilter, &QShortcut::activated, this, [this] {
+        if (!m_simple) m_filterToggle->setChecked(!m_filterToggle->isChecked());
+    });
     connect(clear, &QPushButton::clicked, this, &TrafficPanel::clearTraffic);
-    connect(exportButton, &QPushButton::clicked, this, &TrafficPanel::exportVisible);
+    connect(m_export, &QPushButton::clicked, this, &TrafficPanel::exportVisible);
     connect(m_follow, &QPushButton::toggled, this, [this](bool follow) {
         if (follow) m_text->scrollToBottom();
         savePreferences();
@@ -998,6 +1021,37 @@ void TrafficPanel::setTextFormat(PayloadCodec::Format format)
         setDisplayFormat(format);
 }
 
+void TrafficPanel::setSimplePresentation(bool simple)
+{
+    if (m_simple == simple) return;
+    m_simple = simple;
+    // 这些控件的值与已保存的偏好都不动，只是看不见；回到专家原样出现。
+    for (QWidget *widget : std::initializer_list<QWidget *>{m_format, m_filterToggle, m_portAButton,
+             m_portBButton, m_flags, m_viewToggles, m_follow})
+        widget->setVisible(!simple);
+    m_filterBar->setVisible(!simple && m_filterExpanded);
+    m_simpleTimestamp->setVisible(simple);
+    m_simpleHexDisplay->setVisible(simple);
+    m_export->setText(simple ? tr("保存数据") : tr("导出"));
+    // 条件按新模式重算，并让已有的行跟上：进精简时被关键词、方向挡掉的历史要出现，
+    // 回专家时重新按保存的过滤筛一遍。
+    updateFilter();
+    reprojectView(/*announce=*/false, /*applyCurrentConditions=*/true);
+}
+
+void TrafficPanel::syncSimpleTimestamp()
+{
+    const QSignalBlocker blocker(m_simpleTimestamp);
+    m_simpleTimestamp->setChecked(m_prefixTimestampAction->isChecked());
+    m_simpleTimestamp->setEnabled(m_prefixTimestampAction->isEnabled());
+}
+
+void TrafficPanel::syncSimpleHexDisplay()
+{
+    const QSignalBlocker blocker(m_simpleHexDisplay);
+    m_simpleHexDisplay->setChecked(currentDisplayFormat() == PayloadCodec::Format::Hex);
+}
+
 void TrafficPanel::loadPreferences()
 {
     if (!m_preferences) return;
@@ -1202,6 +1256,15 @@ void TrafficPanel::updateFilter()
     options.keywords = filter.keywords;
     options.excludes = filter.excludes;
     options.caseSensitive = filter.caseSensitive;
+    if (m_simple) {
+        // 精简旁路：看不见的过滤控件不该悄悄挡住数据。端点全显示、收发转发全开、不按关键词筛；
+        // 事件类别与显示选项仍按设置。只覆盖本次生效的条件——控件值和 savePreferences 读到的不变。
+        options.endpoints = {m_portAButton->property("endpoint").toUuid(),
+            m_portBButton->property("endpoint").toUuid()};
+        options.rx = options.tx = options.forwards = true;
+        options.keywords.clear();
+        options.excludes.clear();
+    }
     // 文本视图的到达时过滤用这一份条件的快照；写入点只有这里。
     m_filterOptions = options;
     // 条件的可执行形态在这里构造一次：正则预编译、格式快照一并定下。
@@ -1247,7 +1310,7 @@ void TrafficPanel::setFilterExpanded(bool expanded)
     m_filterExpanded = expanded;
     // 收起只隐藏第二行（内容条件）：判定器、记忆状态一律不动——
     // "折叠"是显示行为，不是"关闭过滤"；顶栏的方向开关与显示开关都不受影响。
-    m_filterBar->setVisible(expanded);
+    m_filterBar->setVisible(expanded && !m_simple);
     refreshFilterToggle();
     savePreferences();
 }

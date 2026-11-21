@@ -9341,6 +9341,135 @@ private slots:
         QCOMPARE(sender.textFormat(), PayloadCodec::Format::Utf8);
     }
 
+    void simpleTrafficToolbarAndFilterBypass()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        PreferencesStore store(nullptr, directory.filePath(QStringLiteral("preferences.ini")));
+        TrafficPanel panel;
+        PortDraft port;
+        panel.setPorts({port});
+        panel.setPreferences(&store);
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(1100, 400);
+        panel.show();
+        auto *text = panel.findChild<TrafficTextView *>();
+        auto *keywords = panel.findChild<QLineEdit *>(QStringLiteral("filterKeywords"));
+        auto *receive = panel.findChild<QPushButton *>(QStringLiteral("filterRx"));
+        auto *exportButton = panel.findChild<QPushButton *>(QStringLiteral("exportTraffic"));
+        QVERIFY(text && keywords && receive && exportButton);
+        const QStringList hidden{QStringLiteral("trafficFormat"), QStringLiteral("filterToggle"),
+            QStringLiteral("showPortA"), QStringLiteral("showPortB"), QStringLiteral("filterFlags"),
+            QStringLiteral("viewToggles"), QStringLiteral("followTraffic"), QStringLiteral("filterBar")};
+        const auto widget = [&panel](const QString &name) { return panel.findChild<QWidget *>(name); };
+        for (const auto &name : hidden) QVERIFY2(widget(name), qPrintable(QStringLiteral("缺控件：") + name));
+        const auto message = [&port](const QByteArray &bytes, Traffic::Direction direction) {
+            Traffic::Message result;
+            result.timestamp = QDateTime::currentDateTime();
+            result.source.endpointId = port.id;
+            result.direction = direction;
+            result.raw = bytes;
+            result.rawLength = bytes.size();
+            return result;
+        };
+
+        // 专家：关键词 zzz 已应用，RX 关闭。
+        keywords->setText(QStringLiteral("zzz"));
+        receive->setChecked(false);
+        for (const auto &name : hidden) QVERIFY2(widget(name)->isVisibleTo(&panel), qPrintable(name));
+        QVERIFY(!panel.findChild<QCheckBox *>(QStringLiteral("simpleTimestamp"))->isVisibleTo(&panel));
+        QVERIFY(!panel.findChild<QCheckBox *>(QStringLiteral("simpleHexDisplay"))->isVisibleTo(&panel));
+        QCOMPARE(exportButton->text(), QStringLiteral("导出"));
+
+        panel.setSimplePresentation(true);
+        QVERIFY(panel.simplePresentation());
+        for (const auto &name : hidden) QVERIFY2(!widget(name)->isVisibleTo(&panel), qPrintable(name));
+        auto *timestamp = panel.findChild<QCheckBox *>(QStringLiteral("simpleTimestamp"));
+        auto *hex = panel.findChild<QCheckBox *>(QStringLiteral("simpleHexDisplay"));
+        QVERIFY(timestamp && hex);
+        QVERIFY(timestamp->isVisibleTo(&panel));
+        QVERIFY(hex->isVisibleTo(&panel));
+        QCOMPARE(timestamp->text(), QStringLiteral("时间戳"));
+        QCOMPARE(hex->text(), QStringLiteral("HEX 显示"));
+        QCOMPARE(exportButton->text(), QStringLiteral("保存数据"));
+
+        // 旁路：关键词和 RX 关闭不起作用，数据照常出现，保存的偏好原样保留。
+        panel.appendMessage(message("hello", Traffic::Direction::Receive));
+        QTRY_VERIFY(text->toPlainText().contains(QStringLiteral("hello")));
+        QCOMPARE(store.value(QStringLiteral("filter/keywords")).toStringList(), QStringList{QStringLiteral("zzz")});
+        QVERIFY(!store.value(QStringLiteral("filter/rx")).toBool());
+
+        // 回到专家：控件恢复，原先的过滤重新生效（历史按它重放，hello 退出视图）。
+        panel.setSimplePresentation(false);
+        QVERIFY(!panel.simplePresentation());
+        for (const auto &name : hidden) QVERIFY2(widget(name)->isVisibleTo(&panel), qPrintable(name));
+        QVERIFY(!timestamp->isVisibleTo(&panel));
+        QVERIFY(!hex->isVisibleTo(&panel));
+        QCOMPARE(exportButton->text(), QStringLiteral("导出"));
+        QCOMPARE(keywords->text(), QStringLiteral("zzz"));
+        QVERIFY(!receive->isChecked());
+        QTRY_VERIFY(!text->toPlainText().contains(QStringLiteral("hello")));
+        panel.appendMessage(message("again", Traffic::Direction::Receive));
+        QTest::qWait(60);
+        QVERIFY(!text->toPlainText().contains(QStringLiteral("again")));
+        QCOMPARE(store.value(QStringLiteral("filter/keywords")).toStringList(), QStringList{QStringLiteral("zzz")});
+        QVERIFY(!store.value(QStringLiteral("filter/rx")).toBool());
+    }
+
+    void simpleTimestampFollowsPrefix()
+    {
+        TrafficPanel panel;
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(1100, 400);
+        panel.show();
+        panel.setSimplePresentation(true);
+        auto *timestamp = panel.findChild<QCheckBox *>(QStringLiteral("simpleTimestamp"));
+        auto *prefixTimestamp = panel.findChild<QAction *>(QStringLiteral("prefixTimestamp"));
+        auto *prefix = panel.findChild<QAction *>(QStringLiteral("prefix"));
+        QVERIFY(timestamp && prefixTimestamp && prefix);
+        QVERIFY(timestamp->isChecked());
+        QVERIFY(timestamp->isEnabled());
+
+        timestamp->click();
+        QVERIFY(!prefixTimestamp->isChecked());
+        QVERIFY(!timestamp->isChecked());
+        // 别处（设置窗口等）改动同一个动作，复选框跟着变。
+        prefixTimestamp->setChecked(true);
+        QVERIFY(timestamp->isChecked());
+
+        prefix->setChecked(false);
+        QVERIFY(!timestamp->isEnabled());
+        prefix->setChecked(true);
+        QVERIFY(timestamp->isEnabled());
+    }
+
+    void simpleHexDisplayWithNonTextFormat()
+    {
+        TrafficPanel panel;
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(1100, 400);
+        panel.show();
+        panel.setDisplayFormat(PayloadCodec::Format::Dec);
+        panel.setSimplePresentation(true);
+        auto *hex = panel.findChild<QCheckBox *>(QStringLiteral("simpleHexDisplay"));
+        QVERIFY(hex);
+        QVERIFY(!hex->isChecked());
+        QCOMPARE(panel.displayFormat(), PayloadCodec::Format::Dec);
+
+        hex->click();
+        QCOMPARE(panel.displayFormat(), PayloadCodec::Format::Hex);
+        QVERIFY(hex->isChecked());
+        hex->click();
+        QCOMPARE(panel.displayFormat(), panel.textFormat());
+        QVERIFY(!hex->isChecked());
+
+        // 显示格式在别处改变（设置窗口、专家下拉）时，勾选状态跟着变。
+        panel.setDisplayFormat(PayloadCodec::Format::Hex);
+        QVERIFY(hex->isChecked());
+        panel.setDisplayFormat(PayloadCodec::Format::Gbk);
+        QVERIFY(!hex->isChecked());
+    }
+
     void settingsTextFormatPreviewsAndCancels()
     {
         MainWindow window;
