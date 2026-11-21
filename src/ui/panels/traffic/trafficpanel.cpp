@@ -964,6 +964,29 @@ TrafficSettingsActions TrafficPanel::settingsActions() const
         m_showErrorAction, m_showStateAction, m_recordAction, m_openLogAction};
 }
 
+FilterFlagsState TrafficPanel::rememberedEventChoices() const
+{
+    // 前缀开着时记忆就是四个开关当前的勾选；关着时才是 m_eventChoices。
+    const auto flags = filterFlagsState();
+    FilterFlagsState choices;
+    choices.infos = flags.infos;
+    choices.warnings = flags.warnings;
+    choices.errors = flags.errors;
+    choices.states = flags.states;
+    return choices;
+}
+
+void TrafficPanel::setRememberedEventChoices(const FilterFlagsState &choices)
+{
+    // 前缀开着时记忆随开关本身走，没有独立状态可放。
+    if (m_eventOptionsActive) return;
+    m_eventChoices[0] = choices.infos;
+    m_eventChoices[1] = choices.warnings;
+    m_eventChoices[2] = choices.errors;
+    m_eventChoices[3] = choices.states;
+    updateFilter(); // 过滤条件与偏好都按记忆值重算并落盘
+}
+
 void TrafficPanel::setPreferences(PreferencesStore *store)
 {
     m_preferences = store;

@@ -4,6 +4,7 @@
 #include "settingspage.h"
 #include "settingsdialog.h"
 #include "settingstoggles.h"
+#include "ui/panels/traffic/filterflags.h"
 
 class QRadioButton;
 class QAction;
@@ -54,14 +55,17 @@ class DisplaySettingsPage final : public SettingsPage
 public:
     explicit DisplaySettingsPage(const SettingsContext &context, QWidget *parent = nullptr);
     QString title() const override;
-    void capture() override { m_snapshot.capture(); }
-    void revert() override { m_snapshot.revert(); }
+    void capture() override;
+    void revert() override;
     void restoreDefaults() override;
 
 private:
     // 与快照同一顺序，「显示前缀」最先。
     QList<QAction *> m_actions;
     ToggleSnapshot m_snapshot;
+    // 面板里记着的事件选择（关前缀期间的隐藏状态），取消时一并放回。
+    TrafficPanel *m_traffic = nullptr;
+    FilterFlagsState m_events;
 };
 
 #endif

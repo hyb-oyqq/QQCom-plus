@@ -45,6 +45,10 @@ public:
     explicit TrafficPanel(QWidget *parent = nullptr);
     ~TrafficPanel() override;
     TrafficSettingsActions settingsActions() const;
+    // 关掉「显示前缀」时四个事件开关被取消勾选，但面板记着之前的选择，重新打开前缀就恢复，
+    // 也随偏好落盘。设置窗口取消时要把它原样放回。只用 infos/warnings/errors/states 四项。
+    FilterFlagsState rememberedEventChoices() const;
+    void setRememberedEventChoices(const FilterFlagsState &choices);
     void setPorts(const QList<PortDraft> &ports);
     void loadExample(const QList<PortDraft> &ports);
     // 真实通信消息的统一入口。高频到达时先攒批再入模（见 m_flushTimer），

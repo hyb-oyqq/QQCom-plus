@@ -8929,6 +8929,31 @@ private slots:
         QCOMPARE(displayStates(traffic), before);
     }
 
+    void settingsCancelRestoresRememberedEventsWhenPrefixWasOff()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        const auto a = traffic->settingsActions();
+        // 先让记忆的选择不是全开：警告关，再关前缀，四个事件开关随之取消并置灰。
+        a.showWarning->setChecked(false);
+        a.prefix->setChecked(false);
+        QVERIFY(!a.showInfo->isEnabled());
+        auto *dialog = window.openSettings(SettingsDialog::Display);
+        dialog->findChild<QCheckBox *>(QStringLiteral("settings_prefix"))->setChecked(true);
+        // 预览里恢复出的记忆是 信息开、警告关；把信息也关掉。
+        QVERIFY(a.showInfo->isChecked() && !a.showWarning->isChecked());
+        dialog->findChild<QCheckBox *>(QStringLiteral("settings_showInfo"))->setChecked(false);
+        dialog->reject();
+        QVERIFY(!a.prefix->isChecked());
+        // 取消之后再打开前缀，记忆必须是打开设置之前的那份。
+        a.prefix->setChecked(true);
+        QVERIFY(a.showInfo->isChecked());
+        QVERIFY(!a.showWarning->isChecked());
+        QVERIFY(a.showError->isChecked());
+        QVERIFY(a.showState->isChecked());
+    }
+
     void settingsOkKeepsDisplayChangesAcrossRestart()
     {
         {

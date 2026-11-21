@@ -101,7 +101,7 @@ void AppearanceSettingsPage::showSelection(const QString &key)
 // ---- 数据显示 ----
 
 DisplaySettingsPage::DisplaySettingsPage(const SettingsContext &context, QWidget *parent)
-    : SettingsPage(parent)
+    : SettingsPage(parent), m_traffic(context.traffic)
 {
     setObjectName(QStringLiteral("settingsPageDisplay"));
     auto *layout = pageLayout(this);
@@ -119,10 +119,24 @@ DisplaySettingsPage::DisplaySettingsPage(const SettingsContext &context, QWidget
         m_snapshot.add(action);
     }
     layout->addStretch(1);
-    m_snapshot.capture();
+    capture();
 }
 
 QString DisplaySettingsPage::title() const { return tr("数据显示"); }
+
+void DisplaySettingsPage::capture()
+{
+    m_snapshot.capture();
+    if (m_traffic) m_events = m_traffic->rememberedEventChoices();
+}
+
+void DisplaySettingsPage::revert()
+{
+    m_snapshot.revert();
+    // 十个开关还原后，关前缀期间被预览改动的事件记忆还要放回，
+    // 否则下次打开前缀、重启后读到的都是取消掉的那次选择。
+    if (m_traffic) m_traffic->setRememberedEventChoices(m_events);
+}
 
 void DisplaySettingsPage::restoreDefaults()
 {
