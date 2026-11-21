@@ -40,7 +40,8 @@ signals:
     void mirrorProbed(const QString &prefix, bool ok, int elapsedMs, const QString &message);
 
 private:
-    void requestManifest(const QUrl &url);
+    // statusText 是请求发出时显示在状态栏的文字。
+    void requestManifest(const QUrl &url, const QString &statusText);
     // 自动线路直连失败后改用镜像清单。已用过或没有回退清单时返回 false。
     bool tryManifestFallback();
     void failCheck();

@@ -177,15 +177,16 @@ void UpdateService::checkForUpdates(const UpdateSources &sources, CheckMode mode
     }
     logUpdateProblem(QStringLiteral("check %1 as %2")
                          .arg(safeUrl(sources.manifest), m_currentVersion));
-    requestManifest(sources.manifest);
+    requestManifest(sources.manifest, tr("正在检查更新"));
 }
 
-void UpdateService::requestManifest(const QUrl &url)
+void UpdateService::requestManifest(const QUrl &url, const QString &statusText)
 {
     // 自动线路的直连只给 5 秒：直连不通时别让用户干等，尽快换镜像。
     const bool directWithFallback = !m_fallbackUsed && !m_sources.fallbackManifest.isEmpty();
     const int timeoutMs = directWithFallback ? AutoDirectManifestTimeoutMs : ManifestTimeoutMs;
-    emit advisory(tr("正在检查更新"), timeoutMs + StatusNoteMs);
+    // 状态栏只有一格，后发的会盖掉前面的：回退时直接显示「已改用镜像线路」，不再补一句「正在检查更新」。
+    emit advisory(statusText, timeoutMs + StatusNoteMs);
     QNetworkRequest request = httpsRequest(url, QStringLiteral("QQCom-plus/%1").arg(m_currentVersion),
                                            timeoutMs);
     // contents 接口按 Accept 决定返回 JSON 还是网页。不声明的话解出来的不是清单。
@@ -213,8 +214,7 @@ bool UpdateService::tryManifestFallback()
     m_manifestViaMirror = true;
     logUpdateProblem(QStringLiteral("direct manifest failed, retry via mirror %1")
                          .arg(safeUrl(m_sources.fallbackManifest)));
-    emit advisory(tr("已改用镜像线路"), StatusNoteMs);
-    requestManifest(m_sources.fallbackManifest);
+    requestManifest(m_sources.fallbackManifest, tr("已改用镜像线路"));
     return true;
 }
 
@@ -258,7 +258,13 @@ void UpdateService::handleManifest(QNetworkReply *reply)
     logUpdateProblem(QStringLiteral("manifest offers %1 size %2")
                          .arg(offer.version)
                          .arg(offer.size));
-    emit advisory(QString(), 1);
+    // 经镜像取得清单时，状态栏在确认框弹出前保留镜像提示，不清空。
+    if (m_fallbackUsed)
+        emit advisory(tr("已改用镜像线路"), StatusNoteMs);
+    else if (m_manifestViaMirror)
+        emit advisory(tr("更新信息来自镜像 %1").arg(mirrorDisplayName(m_sources.mirrorPrefix)), StatusNoteMs);
+    else
+        emit advisory(QString(), 1);
     emit checkCompleted(tr("发现新版本 %1").arg(offer.version));
     if (!m_acceptWithoutPrompt) {
         const QString text = tr("发现新版本 %1（%2）。是否现在更新？")

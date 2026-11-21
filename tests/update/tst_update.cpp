@@ -456,6 +456,15 @@ void UpdateManifestTest::autoLineRetriesManifestThroughMirror()
     QCOMPARE(done.first().first().toString(), QStringLiteral("已是最新版本"));
     QVERIFY(service.lastManifestViaMirror());
     QVERIFY(adviceContains(notes, QStringLiteral("已改用镜像线路")));
+    // 状态栏只有一格：镜像提示之后不能再被「正在检查更新」盖掉。
+    int mirrorNote = -1;
+    int lastChecking = -1;
+    for (int i = 0; i < notes.count(); ++i) {
+        const QString text = notes.at(i).value(0).toString();
+        if (text == QStringLiteral("已改用镜像线路")) mirrorNote = i;
+        if (text == QStringLiteral("正在检查更新")) lastChecking = i;
+    }
+    QVERIFY(mirrorNote > lastChecking);
     clearLoopbackUpdateOrigin();
 }
 
