@@ -1492,6 +1492,228 @@ private slots:
         QVERIFY(window.executeAutomationTool("qqcom_get_state", {}).value("expertMode").toBool());
     }
 
+    void simpleModeHidesExpertParts()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *a = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointA"));
+        auto *b = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointB"));
+        auto *bridge = window.findChild<QWidget *>(QStringLiteral("bridgeButton"));
+        auto *cliChip = window.findChild<QWidget *>(QStringLiteral("StatusCli"));
+        auto *cli = window.findChild<QToolButton *>(QStringLiteral("cliButton"));
+        auto *routeStatus = window.findChild<QLabel *>(QStringLiteral("RouteStatus"));
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *sender = window.findChild<SendPanel *>();
+        QVERIFY(a && b && bridge && cliChip && cli && routeStatus && traffic && sender);
+        const auto chips = window.findChildren<QWidget *>(QStringLiteral("EndpointChip"));
+        QCOMPARE(chips.size(), 2);
+        QLabel *bridgeKey = nullptr;
+        for (auto *label : window.findChildren<QLabel *>(QStringLiteral("StatusKey")))
+            if (label->text() == QStringLiteral("桥接")) bridgeKey = label;
+        QVERIFY(bridgeKey);
+        QList<QWidget *> separators;
+        for (auto *line : window.findChildren<QFrame *>(QStringLiteral("EndpointDivider")))
+            if (line->parentWidget() == a->parentWidget()) separators.append(line);
+        for (auto *line : window.findChildren<QFrame *>(QStringLiteral("BridgeDivider")))
+            separators.append(line);
+        QCOMPARE(separators.size(), 2);
+
+        const QList<QWidget *> expertOnly{b, bridge, cliChip, cli, routeStatus, bridgeKey, chips.at(1),
+            separators.at(0), separators.at(1)};
+        for (auto *widget : expertOnly)
+            QVERIFY2(widget->isVisibleTo(&window), qPrintable(widget->objectName()));
+        QVERIFY(!a->simplePresentation() && !b->simplePresentation());
+
+        window.applyExpertMode(false);
+        QTest::qWait(30);
+        for (auto *widget : expertOnly)
+            QVERIFY2(!widget->isVisibleTo(&window), qPrintable(widget->objectName()));
+        QVERIFY(a->isVisibleTo(&window));
+        QVERIFY(a->simplePresentation());
+        QVERIFY(chips.at(0)->isVisibleTo(&window));
+        // 发送区每次切换会连发几次高度变化：最终高度必须是当前模式的首选高度。
+        QTRY_COMPARE(sender->height(), sender->preferredHeight());
+        const int simpleHeight = sender->height();
+        QVERIFY(traffic->simplePresentation());
+        QVERIFY(sender->simplePresentation());
+        // 本地控制服务照常在：CLI 按钮只是看不见。
+        const auto simpleState = window.executeAutomationTool("qqcom_get_state", {});
+        QVERIFY(!simpleState.value("localControl").toObject().value("instanceId").toString().isEmpty());
+        QVERIFY(!simpleState.value("localControl").toObject().value("pipe").toString().isEmpty());
+
+        window.applyExpertMode(true);
+        QTest::qWait(30);
+        for (auto *widget : expertOnly)
+            QVERIFY2(widget->isVisibleTo(&window), qPrintable(widget->objectName()));
+        QVERIFY(!a->simplePresentation());
+        QVERIFY(!traffic->simplePresentation());
+        QVERIFY(!sender->simplePresentation());
+        QTRY_COMPARE(sender->height(), sender->preferredHeight());
+        QVERIFY(sender->height() != simpleHeight);
+    }
+
+    void modeSwitchKeepsEndpointAndHistory()
+    {
+        clearEndpointDrafts();
+        QUdpSocket probe, peer;
+        QVERIFY(probe.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+        const quint16 port = probe.localPort();
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        auto *selector = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointA"));
+        auto *model = window.findChild<TrafficModel *>();
+        auto *text = window.findChild<TrafficTextView *>(QStringLiteral("trafficText"));
+        QVERIFY(selector && model && text);
+        selector->findChild<QComboBox *>(QStringLiteral("portType"))->setCurrentIndex(PortDraft::Udp);
+        auto *bind = selector->findChild<QComboBox *>(QStringLiteral("udp.address"));
+        auto *bindPort = selector->findChild<QSpinBox *>(QStringLiteral("udp.port"));
+        auto *target = selector->findChild<QComboBox *>(QStringLiteral("udp.target"));
+        auto *targetPort = selector->findChild<QSpinBox *>(QStringLiteral("udp.targetPort"));
+        auto *action = selector->findChild<QPushButton *>(QStringLiteral("endpointAction"));
+        QVERIFY(bind && bindPort && target && targetPort && action);
+        if (bind->findData(QStringLiteral("127.0.0.1")) < 0)
+            bind->addItem(QStringLiteral("127.0.0.1"), QStringLiteral("127.0.0.1"));
+        bind->setCurrentIndex(bind->findData(QStringLiteral("127.0.0.1")));
+        bindPort->setValue(port);
+        target->setCurrentText(QStringLiteral("127.0.0.1"));
+        targetPort->setValue(peer.localPort());
+        probe.close();
+        action->click();
+        QTRY_VERIFY_WITH_TIMEOUT(action->property("open").toBool(), 5000);
+
+        for (int index = 0; index < 3; ++index)
+            QCOMPARE(peer.writeDatagram(QByteArray("rx-") + QByteArray::number(index), QHostAddress::LocalHost, port),
+                qint64(4));
+        const auto received = [model] {
+            int count = 0;
+            for (int row = 0; row < model->rowCount(); ++row)
+                if (model->record(row).direction == Traffic::Direction::Receive) ++count;
+            return count;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(received(), 3, 5000);
+        const auto counters = [&window] {
+            return window.executeAutomationTool("qqcom_get_state", {}).value("counters").toObject();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(counters().value("rxBytes").toString(), QStringLiteral("12"), 5000);
+        // 数据区里除了这 3 条收到的数据，还有打开端点时的状态行：总行数也要原样保留。
+        const int rows = model->rowCount();
+        const int lines = text->lineCount();
+        const QString before = text->toPlainText();
+        QVERIFY(before.contains(QStringLiteral("rx-2")));
+
+        const auto endpointState = [&window] {
+            return window.executeAutomationTool("qqcom_get_state", {}).value("endpoints").toArray().at(0)
+                .toObject().value("state").toString();
+        };
+        for (const bool expert : {false, true}) {
+            window.applyExpertMode(expert);
+            QTest::qWait(30);
+            QCOMPARE(endpointState(), QStringLiteral("open"));
+            QVERIFY(action->property("open").toBool());
+            QCOMPARE(model->rowCount(), rows);
+            QCOMPARE(received(), 3);
+            QCOMPARE(counters().value("rxBytes").toString(), QStringLiteral("12"));
+            QTRY_COMPARE(text->lineCount(), lines);
+            QVERIFY(text->toPlainText().contains(QStringLiteral("rx-2")));
+            // 精简下前缀可能不同；回到专家后文字应与切换前一致。
+            if (expert) QCOMPARE(text->toPlainText(), before);
+        }
+        // 切换之后连接仍然活着：再来一条照常收到。
+        QCOMPARE(peer.writeDatagram("rx-3", QHostAddress::LocalHost, port), qint64(4));
+        QTRY_COMPARE_WITH_TIMEOUT(received(), 4, 5000);
+        action->click();
+        QTRY_COMPARE_WITH_TIMEOUT(action->text(), QStringLiteral("绑  定"), 5000);
+    }
+
+    void modeSwitchKeepsExpandedCommandPanel()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.resize(1600, 900);
+        auto *toggle = window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"));
+        auto *panel = window.findChild<CommandPanel *>();
+        auto *splitter = window.findChild<QSplitter *>(QStringLiteral("horizontalSplitter"));
+        auto *bar = window.findChild<QFrame *>(QStringLiteral("EndpointBar"));
+        QVERIFY(toggle && panel && splitter && bar);
+        if (!toggle->isChecked()) toggle->setChecked(true);
+        QTest::qWait(50);
+        QVERIFY(panel->isExpanded());
+        QCOMPARE(splitter->indexOf(panel), 1);
+        const int barHeight = bar->height();
+        const int barWidth = bar->width();
+        const int columnWidth = splitter->widget(0)->width();
+        const int windowWidth = window.width();
+
+        window.applyExpertMode(false);
+        QTest::qWait(50);
+        QVERIFY(toggle->isChecked());
+        QVERIFY(panel->isExpanded());
+        QCOMPARE(splitter->indexOf(panel), 1);
+        QVERIFY(panel->isVisibleTo(&window));
+        QVERIFY(splitter->widget(0)->width() > 0);
+        QVERIFY(splitter->widget(1)->width() > 0);
+        // 精简下端口栏确实换了一套排法（少一个端点、没有桥接），回来时才有"回到切换前"可言。
+        QVERIFY(bar->height() != barHeight);
+
+        window.applyExpertMode(true);
+        QTest::qWait(50);
+        QVERIFY(toggle->isChecked());
+        QVERIFY(panel->isExpanded());
+        QCOMPARE(splitter->indexOf(panel), 1);
+        QVERIFY(splitter->widget(1)->width() > 0);
+        QCOMPARE(bar->height(), barHeight);
+        QCOMPARE(bar->width(), barWidth);
+        QCOMPARE(splitter->widget(0)->width(), columnWidth);
+        QCOMPARE(window.width(), windowWidth);
+
+        // 收起再展开仍然是原来的几何：快照没有被切换冲掉。
+        toggle->setChecked(false);
+        QTest::qWait(50);
+        toggle->setChecked(true);
+        QTest::qWait(50);
+        QCOMPARE(splitter->widget(0)->width(), columnWidth);
+        QCOMPARE(window.width(), windowWidth);
+    }
+
+    void simpleModeStartsFromStoredPreference()
+    {
+        {
+            const QString ini = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+                + QStringLiteral("/preferences.ini");
+            PreferencesStore store(nullptr, ini);
+            store.setValue(QString::fromLatin1(UiMode::ExpertModeKey), false);
+            store.sync();
+        }
+        MainWindow window;
+        showForSettings(window);
+        QVERIFY(!window.isExpertMode());
+        auto *a = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointA"));
+        auto *b = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointB"));
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *sender = window.findChild<SendPanel *>();
+        auto *toggle = window.findChild<QToolButton *>(QStringLiteral("expertMode"));
+        QVERIFY(a && b && traffic && sender && toggle);
+        QVERIFY(!toggle->isChecked());
+        QVERIFY(a->isVisibleTo(&window) && a->simplePresentation());
+        QVERIFY(!b->isVisibleTo(&window));
+        QVERIFY(!window.findChild<QWidget *>(QStringLiteral("bridgeButton"))->isVisibleTo(&window));
+        QVERIFY(!window.findChild<QWidget *>(QStringLiteral("StatusCli"))->isVisibleTo(&window));
+        QVERIFY(!window.findChild<QLabel *>(QStringLiteral("RouteStatus"))->isVisibleTo(&window));
+        QVERIFY(traffic->simplePresentation());
+        // 偏好在面板之后才读完：过滤条仍然收着，发送区仍停在手动页。
+        QVERIFY(!traffic->findChild<QWidget *>(QStringLiteral("filterBar"))->isVisibleTo(&window));
+        QVERIFY(!traffic->findChild<QWidget *>(QStringLiteral("filterToggle"))->isVisibleTo(&window));
+        QVERIFY(sender->simplePresentation());
+        auto *tabs = sender->findChild<QTabWidget *>(QStringLiteral("sendModeTabs"));
+        QVERIFY(tabs);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QVERIFY(!tabs->tabBar()->isVisibleTo(&window));
+        QCOMPARE(sender->targetMask(), 1);
+        // 发送区的最终高度是精简那一套，而不是中间态。
+        QTRY_COMPARE(sender->height(), sender->preferredHeight());
+    }
+
     void payload_data()
     {
         QTest::addColumn<int>("format");

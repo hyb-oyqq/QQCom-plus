@@ -141,6 +141,8 @@ private:
     // 扩展区折叠后把它移出横向分栏。分栏里只剩左列时，左右拖动条不存在，也不占宽度。
     void syncExtensionPanel(bool expanded);
     void updateRateLabels();
+    // 按模式切换界面：精简时藏起 B 端、桥接、B 的连接片和 CLI 入口，三个面板换精简呈现；专家时全部恢复。
+    void applyModeLayout(bool expert);
     void handleCommandSend(const CommandItem &command);
 
     Ui::MainWindow *ui;
@@ -184,6 +186,12 @@ private:
     // 若还没有用户拖过的宽度快照，用它当左列的起步宽度。不是窗口最小宽度。
     int m_leftColumnMinimumWidth = 0;
     RouteEditorWidget *m_bridge;
+    // 以下几块只在专家模式出现（精简模式藏起，见 applyModeLayout）。
+    QFrame *m_endpointDivider = nullptr;     // A/B 两个端点之间的横线
+    QFrame *m_bridgeDivider = nullptr;       // 端点列与桥接块之间的竖线
+    QWidget *m_endpointChips[2] = {};        // 状态栏的 A/B 连接片
+    QWidget *m_bridgeStatusGroup = nullptr;  // 状态栏的「分隔线 + 桥接 + 状态」整组
+    QWidget *m_cliChip = nullptr;            // 状态栏的 CLI 入口（本地控制服务不随它隐藏）
     TrafficPanel *m_traffic;
     SendPanel *m_sender;
     CommandPanel *m_commandPanel = nullptr;

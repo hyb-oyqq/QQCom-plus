@@ -224,10 +224,11 @@ MainWindow::MainWindow(QWidget *parent)
         connect(alerts, &EndpointAlertState::changed, this, &MainWindow::updateEndpointAlerts);
         connect(alerts, &EndpointAlertState::attentionRequested, this, &MainWindow::requestAlertAttention);
         if (m_selectors.size() > 1) {
-            auto *line = new QFrame;
-            line->setObjectName("EndpointDivider");
-            line->setFrameShape(QFrame::HLine);
-            endpointLayout->addWidget(line);
+            // 精简模式藏掉 B 时，A/B 之间的横线跟着藏。
+            m_endpointDivider = new QFrame;
+            m_endpointDivider->setObjectName("EndpointDivider");
+            m_endpointDivider->setFrameShape(QFrame::HLine);
+            endpointLayout->addWidget(m_endpointDivider);
         }
         endpointLayout->addWidget(selector);
         connect(selector, &PortSelectorWidget::configurationChanged, this, &MainWindow::refreshEndpoints);
@@ -261,10 +262,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_recoverTimer->setInterval(PortDraft::AutoRecoverRetryMs);
     connect(m_recoverTimer, &QTimer::timeout, this, &MainWindow::recoverEndpoints);
 
-    auto *bridgeDivider = new QFrame;
-    bridgeDivider->setObjectName("BridgeDivider");
-    bridgeDivider->setFrameShape(QFrame::VLine);
-    barLayout->addWidget(bridgeDivider);
+    m_bridgeDivider = new QFrame;
+    m_bridgeDivider->setObjectName("BridgeDivider");
+    m_bridgeDivider->setFrameShape(QFrame::VLine);
+    barLayout->addWidget(m_bridgeDivider);
     m_bridge = new RouteEditorWidget;
     barLayout->addWidget(m_bridge);
     // 端口条**不挂在根布局上**，而是稍后与数据区一起组成左侧列（见"左侧列"一段）。
@@ -497,13 +498,22 @@ MainWindow::MainWindow(QWidget *parent)
     m_trafficStatus->setObjectName(QStringLiteral("TrafficStatus"));
     m_trafficStatus->setAlignment(Qt::AlignVCenter);
     addCentered(m_trafficStatus);
-    addSep();
-    addCentered(makeKey(tr("桥接"), QStringLiteral("StatusKey")));
-    addGap(8);
+    // 桥接状态整组一起收放（精简模式不显示），分隔线和间距都在组内，不会留下空隙。
+    // 组内尺寸与平铺时一致：左边距 12 + 分隔线 + 12 + 「桥接」+ 8 + 状态。
+    m_bridgeStatusGroup = new QWidget;
+    m_bridgeStatusGroup->setObjectName(QStringLiteral("BridgeStatusGroup"));
+    auto *bridgeStatusLayout = new QHBoxLayout(m_bridgeStatusGroup);
+    bridgeStatusLayout->setContentsMargins(12, 0, 0, 0);
+    bridgeStatusLayout->setSpacing(0);
+    bridgeStatusLayout->addWidget(makeStatusSeparator(), 0, Qt::AlignVCenter);
+    bridgeStatusLayout->addSpacing(12);
+    bridgeStatusLayout->addWidget(makeKey(tr("桥接"), QStringLiteral("StatusKey")), 0, Qt::AlignVCenter);
+    bridgeStatusLayout->addSpacing(8);
     m_routeStatus = new QLabel(tr("未启动"));
     m_routeStatus->setObjectName(QStringLiteral("RouteStatus"));
     m_routeStatus->setAlignment(Qt::AlignVCenter);
-    addCentered(m_routeStatus);
+    bridgeStatusLayout->addWidget(m_routeStatus, 0, Qt::AlignVCenter);
+    addCentered(m_bridgeStatusGroup);
 
     // 弹簧把连接状态和动作顶到右边。临时提示插在弹簧和状态块之间，隐藏时不占位。
     auto *spring = new QWidget;
@@ -568,6 +578,7 @@ MainWindow::MainWindow(QWidget *parent)
         chipLayout->addWidget(name, 0, Qt::AlignVCenter);
         chipLayout->addWidget(state, 0, Qt::AlignVCenter);
         connections->layout()->addWidget(chip);
+        m_endpointChips[index] = chip;
     }
 
     // 所有动作共用样式属性，文字按钮和图标按钮都与状态块等高。
@@ -609,12 +620,13 @@ MainWindow::MainWindow(QWidget *parent)
     settingsChip->layout()->addWidget(settingsButton);
     tools->layout()->addWidget(settingsChip);
     connect(settingsButton, &QToolButton::clicked, this, [this] { openSettings(); });
-    auto *cliChip = makeActionChip(QStringLiteral("StatusCli"), 1, 1);
-    auto *cli = setupAutomation(cliChip);
+    // 精简模式只藏这一块；本地控制服务由 setupAutomation 创建，不受影响。
+    m_cliChip = makeActionChip(QStringLiteral("StatusCli"), 1, 1);
+    auto *cli = setupAutomation(m_cliChip);
     cli->setToolButtonStyle(Qt::ToolButtonTextOnly);
     prepareAction(cli);
-    cliChip->layout()->addWidget(cli);
-    tools->layout()->addWidget(cliChip);
+    m_cliChip->layout()->addWidget(cli);
+    tools->layout()->addWidget(m_cliChip);
 
     auto *schemeChip = makeActionChip(QStringLiteral("StatusScheme"), 1, 1);
     m_colorScheme = new QToolButton;
@@ -754,6 +766,8 @@ MainWindow::MainWindow(QWidget *parent)
         ? leftColumn->layout()->totalMinimumSize().width()
         : 0;
     releaseWindowSizeFloor();
+    // 面板的偏好都已读完、两处最小宽度也按专家排法量过之后，再按保存的模式落一次界面。
+    applyModeLayout(m_expertMode);
 }
 
 void MainWindow::restoreWindowState()
@@ -1327,7 +1341,25 @@ void MainWindow::applyExpertMode(bool expert)
         const QSignalBlocker blocker(m_expertToggle);
         m_expertToggle->setChecked(expert);
     }
+    applyModeLayout(expert);
     if (changed) emit expertModeChanged(expert);
+}
+
+void MainWindow::applyModeLayout(bool expert)
+{
+    const bool simple = !expert;
+    // 只改显示，不碰端点、数据和已保存的显示/过滤偏好：B 端若已打开仍在后台照常工作。
+    const QList<QWidget *> expertOnly{m_selectors.value(1), m_endpointDivider, m_bridgeDivider, m_bridge,
+        m_endpointChips[1], m_bridgeStatusGroup, m_cliChip};
+    for (QWidget *widget : expertOnly)
+        if (widget) widget->setVisible(expert);
+    // 看不见的 B 不该再闪任务栏；告警状态本身留着，回到专家时仍然在。
+    if (simple && m_endpointAlerts[1]) m_endpointAlerts[1]->acknowledge();
+    for (auto *selector : std::as_const(m_selectors)) selector->setSimplePresentation(simple);
+    m_traffic->setSimplePresentation(simple);
+    m_sender->setSimplePresentation(simple);
+    // 发送区每次切换会连发几次高度变化，这里按最终的首选高度再对齐一次（窗口显示之后才有意义）。
+    if (m_dataRatioApplied) fitSendPane(m_sender->preferredHeight());
 }
 
 void MainWindow::updateEndpointStatus()
