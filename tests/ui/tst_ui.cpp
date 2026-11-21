@@ -9470,6 +9470,207 @@ private slots:
         QVERIFY(!hex->isChecked());
     }
 
+    void simpleSendLayout()
+    {
+        SendPanel panel;
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(900, 300);
+        panel.show();
+        QTest::qWait(30);
+        auto *editor = panel.findChild<QPlainTextEdit *>(QStringLiteral("sendEditor"));
+        auto *format = panel.findChild<QComboBox *>(QStringLiteral("sendFormat"));
+        auto *targetA = panel.findChild<QPushButton *>(QStringLiteral("sendTargetA"));
+        auto *targetB = panel.findChild<QPushButton *>(QStringLiteral("sendTargetB"));
+        auto *send = panel.findChild<QPushButton *>(QStringLiteral("PrimaryButton"));
+        auto *clear = panel.findChild<QPushButton *>(QStringLiteral("simpleClearEditor"));
+        auto *hex = panel.findChild<QCheckBox *>(QStringLiteral("simpleHexSend"));
+        auto *repeat = panel.findChild<QCheckBox *>(QStringLiteral("repeatSending"));
+        auto *interval = panel.findChild<QSpinBox *>(QStringLiteral("repeatInterval"));
+        auto *suffix = panel.findChild<QComboBox *>(QStringLiteral("sendSuffix"));
+        auto *enter = panel.findChild<QPushButton *>(QStringLiteral("enterToSend"));
+        auto *tabs = panel.findChild<QTabWidget *>(QStringLiteral("sendModeTabs"));
+        QVERIFY(editor && format && targetA && targetB && send && clear && hex && repeat && interval
+                && suffix && enter && tabs);
+        QList<QLabel *> labels;
+        for (auto *label : panel.findChildren<QLabel *>())
+            if (label->text() == QStringLiteral("格式") || label->text() == QStringLiteral("末尾"))
+                labels.append(label);
+        QCOMPARE(labels.size(), 2);
+
+        // 专家：精简控件不出现，页签栏和全部专家控件在。
+        const QList<QWidget *> expertOnly{format, targetA, targetB, tabs->tabBar()};
+        QVERIFY(!panel.simplePresentation());
+        QVERIFY(!clear->isVisibleTo(&panel));
+        QVERIFY(!hex->isVisibleTo(&panel));
+        for (auto *widget : expertOnly) QVERIFY(widget->isVisibleTo(&panel));
+        const int expertHeight = panel.preferredHeight();
+        const QSize expertEditor = editor->size();
+        const int expertSendWidth = send->width();
+
+        tabs->setCurrentIndex(1);
+        panel.setSimplePresentation(true);
+        QTest::qWait(30);
+        QVERIFY(panel.simplePresentation());
+        QCOMPARE(tabs->currentIndex(), 0);
+        for (auto *widget : expertOnly) QVERIFY(!widget->isVisibleTo(&panel));
+        for (auto *label : labels)
+            QCOMPARE(label->isVisibleTo(&panel), label->text() == QStringLiteral("末尾"));
+        QVERIFY(clear->isVisibleTo(&panel));
+        QVERIFY(hex->isVisibleTo(&panel));
+        QCOMPARE(clear->text(), QStringLiteral("清  空"));
+        QCOMPARE(hex->text(), QStringLiteral("HEX 发送"));
+
+        const auto left = [&panel](QWidget *widget) { return widget->mapTo(&panel, QPoint(0, 0)).x(); };
+        const auto top = [&panel](QWidget *widget) { return widget->mapTo(&panel, QPoint(0, 0)).y(); };
+        QCOMPARE(left(clear), left(send));
+        QVERIFY(left(send) >= left(editor) + editor->width());
+        QVERIFY(top(send) < top(clear));
+        // 纵向撑开：两个按钮都比一行控件高，且上下相接、各占一半。
+        QVERIFY2(send->height() > 2 * hex->sizeHint().height(), qPrintable(QString::number(send->height())));
+        QVERIFY(qAbs(send->height() - clear->height()) <= 1);
+        for (QWidget *widget : std::initializer_list<QWidget *>{hex, repeat, interval, suffix, enter})
+            QVERIFY2(left(widget) >= left(send) + send->width(), qPrintable(widget->objectName()));
+        QVERIFY(panel.preferredHeight() <= expertHeight);
+
+        editor->setPlainText(QStringLiteral("abc"));
+        clear->click();
+        QVERIFY(editor->toPlainText().isEmpty());
+
+        // 回专家：专家控件回来，页签栏回来，原来停在哪一页还在那一页，几何与进精简之前一致。
+        panel.setSimplePresentation(false);
+        QTest::qWait(30);
+        QVERIFY(!panel.simplePresentation());
+        QCOMPARE(tabs->currentIndex(), 1);
+        QCOMPARE(panel.preferredHeight(), expertHeight);
+        tabs->setCurrentIndex(0);
+        for (auto *widget : expertOnly) QVERIFY(widget->isVisibleTo(&panel));
+        for (auto *label : labels) QVERIFY(label->isVisibleTo(&panel));
+        QVERIFY(!clear->isVisibleTo(&panel));
+        QVERIFY(!hex->isVisibleTo(&panel));
+        QCOMPARE(editor->size(), expertEditor);
+        QCOMPARE(send->width(), expertSendWidth);
+    }
+
+    void simpleHexSendFollowsSendFormat()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        PreferencesStore store(nullptr, directory.filePath(QStringLiteral("preferences.ini")));
+        store.setValue(QStringLiteral("send/format"), QStringLiteral("GBK"));
+        store.sync();
+        SendPanel panel;
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(900, 300);
+        panel.show();
+        // 先进精简、后加载偏好：勾选要跟上加载进来的格式，页签仍停在手动发送。
+        panel.setSimplePresentation(true);
+        auto *hex = panel.findChild<QCheckBox *>(QStringLiteral("simpleHexSend"));
+        auto *tabs = panel.findChild<QTabWidget *>(QStringLiteral("sendModeTabs"));
+        QVERIFY(hex && tabs);
+        QVERIFY(hex->isChecked());
+        panel.setPreferences(&store);
+        QCOMPARE(panel.sendFormat(), PayloadCodec::Format::Gbk);
+        QVERIFY(!hex->isChecked());
+        QVERIFY(panel.simplePresentation());
+        QCOMPARE(tabs->currentIndex(), 0);
+
+        // 非文本格式：未勾选；点一下是 HEX，再点回到文本编码。
+        panel.setSendFormat(PayloadCodec::Format::Dec);
+        QVERIFY(!hex->isChecked());
+        hex->click();
+        QCOMPARE(panel.sendFormat(), PayloadCodec::Format::Hex);
+        QVERIFY(hex->isChecked());
+        hex->click();
+        QCOMPARE(panel.sendFormat(), panel.textFormat());
+        QCOMPARE(panel.textFormat(), PayloadCodec::Format::Gbk);
+        QVERIFY(!hex->isChecked());
+        // 别处改格式，勾选跟着变。
+        panel.setSendFormat(PayloadCodec::Format::Hex);
+        QVERIFY(hex->isChecked());
+        panel.setSendFormat(PayloadCodec::Format::Utf8);
+        QVERIFY(!hex->isChecked());
+    }
+
+    void simpleSendForcesTargetAAndRestores()
+    {
+        SendPanel panel;
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(900, 300);
+        PortDraft a, b;
+        panel.setPorts({a, b});
+        panel.show();
+        auto *targetA = panel.findChild<QPushButton *>(QStringLiteral("sendTargetA"));
+        auto *targetB = panel.findChild<QPushButton *>(QStringLiteral("sendTargetB"));
+        QVERIFY(targetA && targetB);
+        QCOMPARE(panel.targetMask(), 1);
+        targetB->click();
+        QCOMPARE(panel.targetMask(), 3);
+
+        panel.setSimplePresentation(true);
+        QCOMPARE(panel.targetMask(), 1);
+        panel.setSimplePresentation(false);
+        QCOMPARE(panel.targetMask(), 3);
+
+        // 只选 B 同样能恢复，不会被"至少留一个目标"的规则吞掉。
+        targetA->click();
+        QCOMPARE(panel.targetMask(), 2);
+        panel.setSimplePresentation(true);
+        QCOMPARE(panel.targetMask(), 1);
+        panel.setSimplePresentation(false);
+        QCOMPARE(panel.targetMask(), 2);
+
+        // setTargetMask 按位设置，空掩码不被接受。
+        panel.setTargetMask(3);
+        QCOMPARE(panel.targetMask(), 3);
+        panel.setTargetMask(0);
+        QCOMPARE(panel.targetMask(), 3);
+        panel.setTargetMask(1);
+        QCOMPARE(panel.targetMask(), 1);
+    }
+
+    void sendRunningStateApi()
+    {
+        SendPanel panel;
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(900, 300);
+        panel.show();
+        PortDraft a;
+        panel.setPorts({a});
+        panel.setEndpointOpen(0, true);
+        auto *repeat = panel.findChild<QCheckBox *>(QStringLiteral("repeatSending"));
+        auto *interval = panel.findChild<QSpinBox *>(QStringLiteral("repeatInterval"));
+        QVERIFY(repeat && interval);
+        interval->setValue(20);
+        QSignalSpy sent(&panel, &SendPanel::sendRequested);
+
+        QVERIFY(!panel.isRepeating());
+        repeat->setChecked(true);
+        QVERIFY(panel.isRepeating());
+        QTRY_VERIFY(sent.count() >= 3);
+
+        panel.stopRepeat();
+        QVERIFY(!panel.isRepeating());
+        QVERIFY(!repeat->isChecked());
+        const int stopped = sent.count();
+        QTest::qWait(150);
+        QCOMPARE(sent.count(), stopped);
+        panel.stopRepeat(); // 已停下时再调无动作
+        QVERIFY(!panel.isRepeating());
+
+        // 没有传输时 stopFileTransfer 无副作用：状态、文字、忙碌标志都不变。
+        auto *status = panel.findChild<QLabel *>(QStringLiteral("fileTransferStatus"));
+        QVERIFY(status);
+        const QString before = status->text();
+        const QJsonObject state = panel.automationState();
+        QSignalSpy heights(&panel, &SendPanel::preferredHeightChanged);
+        QVERIFY(!panel.fileTransferBusy());
+        panel.stopFileTransfer();
+        QVERIFY(!panel.fileTransferBusy());
+        QCOMPARE(status->text(), before);
+        QCOMPARE(panel.automationState(), state);
+        QCOMPARE(heights.count(), 0);
+    }
+
     void settingsTextFormatPreviewsAndCancels()
     {
         MainWindow window;

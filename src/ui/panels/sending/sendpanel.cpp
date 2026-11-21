@@ -32,11 +32,12 @@ constexpr int GlyphSize = 14;
 
 // 三页共用一个高度，取内容最高的那一页。跟当前页走的话，手动发送和文件页
 // 差出一两行，切换标签时分隔条就会跳。
-int tallestPageHeight(const QTabWidget *tabs)
+// 精简呈现下页签栏藏起、当前页固定为手动发送，只算第一页。
+int tallestPageHeight(const QTabWidget *tabs, bool manualOnly = false)
 {
     int page = 0;
     if (!tabs) return 0;
-    for (int i = 0; i < tabs->count(); ++i) {
+    for (int i = 0; i < (manualOnly ? qMin(1, tabs->count()) : tabs->count()); ++i) {
         const QWidget *widget = tabs->widget(i);
         if (!widget) continue;
         page = qMax(page, qMax(widget->sizeHint().height(), widget->minimumSizeHint().height()));
@@ -49,19 +50,30 @@ class ModeTabs final : public QTabWidget
 public:
     explicit ModeTabs(QWidget *parent = nullptr) : QTabWidget(parent) {}
 
+    // 精简呈现：页签栏藏起，只算手动发送页。
+    void setManualOnly(bool manualOnly)
+    {
+        if (m_manualOnly == manualOnly) return;
+        m_manualOnly = manualOnly;
+        updateGeometry();
+    }
+
     QSize sizeHint() const override
     {
-        const int page = tallestPageHeight(this);
+        const int page = tallestPageHeight(this, m_manualOnly);
         int width = 0;
-        for (int i = 0; i < count(); ++i) {
+        for (int i = 0; i < (m_manualOnly ? qMin(1, count()) : count()); ++i) {
             if (const QWidget *widget = this->widget(i))
                 width = qMax(width, qMax(widget->sizeHint().width(), widget->minimumSizeHint().width()));
         }
-        const int bar = tabBar() ? tabBar()->sizeHint().height() : 0;
+        const int bar = tabBar() && !m_manualOnly ? tabBar()->sizeHint().height() : 0;
         return QSize(width, page + bar + 4);
     }
 
     QSize minimumSizeHint() const override { return sizeHint(); }
+
+private:
+    bool m_manualOnly = false;
 };
 
 } // namespace
@@ -144,6 +156,8 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     // 末尾文案用转义字面量（与指令面板的结尾符列同一套写法），比 CR/LF/CRLF 更直白：
     // 用户看到的就是实际会追加的字节。顺序必须与下方 lineEndings 一一对应，不能调换。
     m_suffix->addItems({tr("不追加"), QStringLiteral("+\\r"), QStringLiteral("+\\n"), QStringLiteral("+\\r\\n")});
+    m_formatLabel = new QLabel(tr("格式"));
+    m_suffixLabel = new QLabel(tr("末尾"));
 
     // 字节数（"25B"）与预览数据**合并在同一个标签里**：它们本来是一句话的两半，拆成两个控件后
     // 无论怎么对齐，在分数 DPR 下都可能有 1 物理像素的错位（用户反馈"没有底对齐"，并建议合并
@@ -204,47 +218,12 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
 
     auto *manualPage = new QWidget;
     manualPage->setObjectName(QStringLiteral("manualSendPage"));
-
-    // 右栏三行：怎么编码 → 定时、回车发送 → 发给谁。
-    // 两段等比例弹簧把正文高度减去三行之后的空白平分，所以行距相等。
-    // 第一行贴着正文上沿；最后一行落在预览那一行里，和字节数同一高度。
-    auto *encodeRow = new QHBoxLayout;
-    encodeRow->setContentsMargins(0, 0, 0, 0);
-    encodeRow->setSpacing(4);
-    encodeRow->addWidget(new QLabel(tr("格式")), 0, Qt::AlignVCenter);
-    encodeRow->addWidget(m_format, 0, Qt::AlignVCenter);
-    encodeRow->addStretch(1);
-    encodeRow->addWidget(new QLabel(tr("末尾")), 0, Qt::AlignVCenter);
-    encodeRow->addWidget(m_suffix, 0, Qt::AlignVCenter);
-
-    auto *repeatRow = new QHBoxLayout;
-    repeatRow->setContentsMargins(0, 0, 0, 0);
-    repeatRow->setSpacing(4);
-    // 定时、间隔、回车发送同一行。间隔紧跟定时。
-    repeatRow->addWidget(m_repeat, 0, Qt::AlignVCenter);
-    repeatRow->addWidget(m_interval, 0, Qt::AlignVCenter);
-    repeatRow->addWidget(m_enterToSend, 0, Qt::AlignVCenter);
-    repeatRow->addStretch(1);
-
-    auto *actionRow = new QHBoxLayout;
-    actionRow->setContentsMargins(0, 0, 0, 0);
-    actionRow->setSpacing(4);
-    for (auto *button : {m_targetA, m_targetB})
-        actionRow->addWidget(button, 0, Qt::AlignVCenter);
-    actionRow->addWidget(m_sendButton, 1, Qt::AlignVCenter);
-
-    auto *rightColumn = new QVBoxLayout;
-    rightColumn->setContentsMargins(0, 0, 0, 0);
-    rightColumn->setSpacing(0);
-    rightColumn->addLayout(encodeRow);
-    rightColumn->addStretch(1);
-    rightColumn->addLayout(repeatRow);
-    rightColumn->addStretch(1);
-    rightColumn->addLayout(actionRow);
+    m_manualPage = manualPage;
 
     // 字节数与最终内容预览贴着正文下方：它们回答的是"我到底要发什么"。
     // 富文本标签不理会垂直居中，所以套一层与按钮同高的容器，标签在容器里居中。
     auto *previewHost = new QWidget(manualPage);
+    m_previewHost = previewHost;
     previewHost->setObjectName(QStringLiteral("payloadPreviewRow"));
     previewHost->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     auto *previewRow = new QHBoxLayout(previewHost);
@@ -255,17 +234,25 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     // 提示只占自身宽度，右对齐贴着输入框右缘。不要伸进 A/B 和发送按钮那一列。
     previewRow->addWidget(m_enterHint, 0, Qt::AlignVCenter | Qt::AlignRight);
 
-    // 左栏拿全部剩余宽度（正文越宽越少折行），右栏取自身内容宽度。
-    // 右栏跨正文和预览两行，末行才能和预览齐平。
-    auto *content = new QGridLayout(manualPage);
-    // 与发送/接收文件页同一上边距，页签下面留出一截空隙。
-    content->setContentsMargins(0, 4, 0, 0);
-    content->setHorizontalSpacing(8);
-    content->setVerticalSpacing(4);
-    content->addWidget(m_editor, 0, 0);
-    content->addWidget(previewHost, 1, 0);
-    content->addLayout(rightColumn, 0, 1, 2, 1);
-    content->setColumnStretch(0, 1);
+    // 精简排法独有的两个控件：专家下不进任何布局，一直藏着（见 setSimplePresentation）。
+    // 「HEX 发送」只是发送格式的另一处门面：勾上 = HEX，取消 = 回到文本编码。两字按钮中间留空隙。
+    m_simpleClear = new QPushButton(tr("清  空"), manualPage);
+    m_simpleClear->setObjectName(QStringLiteral("simpleClearEditor"));
+    m_simpleClear->setToolTip(tr("清空输入框"));
+    m_simpleClear->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_simpleHexSend = new QCheckBox(tr("HEX 发送"), manualPage);
+    m_simpleHexSend->setObjectName(QStringLiteral("simpleHexSend"));
+    m_simpleHexSend->setToolTip(tr("勾上按十六进制解析输入内容；取消后回到文本编码"));
+    m_simpleClear->setVisible(false);
+    m_simpleHexSend->setVisible(false);
+    connect(m_simpleClear, &QPushButton::clicked, m_editor, &QPlainTextEdit::clear);
+    connect(m_simpleHexSend, &QCheckBox::toggled, this, [this](bool hex) {
+        setSendFormat(hex ? PayloadCodec::Format::Hex : m_textFormat);
+    });
+    connect(this, &SendPanel::sendFormatChanged, this, &SendPanel::syncSimpleHexSend);
+    syncSimpleHexSend();
+
+    buildExpertManualLayout();
 
     m_fileTransfer = new FileTransferWidget(this);
     m_tabs = new ModeTabs(this);
@@ -360,6 +347,184 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     updatePreview();
 }
 
+void SendPanel::buildExpertManualLayout()
+{
+    // 右栏三行：怎么编码 → 定时、回车发送 → 发给谁。
+    // 两段等比例弹簧把正文高度减去三行之后的空白平分，所以行距相等。
+    // 第一行贴着正文上沿；最后一行落在预览那一行里，和字节数同一高度。
+    auto *encodeRow = new QHBoxLayout;
+    encodeRow->setContentsMargins(0, 0, 0, 0);
+    encodeRow->setSpacing(4);
+    encodeRow->addWidget(m_formatLabel, 0, Qt::AlignVCenter);
+    encodeRow->addWidget(m_format, 0, Qt::AlignVCenter);
+    encodeRow->addStretch(1);
+    encodeRow->addWidget(m_suffixLabel, 0, Qt::AlignVCenter);
+    encodeRow->addWidget(m_suffix, 0, Qt::AlignVCenter);
+
+    auto *repeatRow = new QHBoxLayout;
+    repeatRow->setContentsMargins(0, 0, 0, 0);
+    repeatRow->setSpacing(4);
+    // 定时、间隔、回车发送同一行。间隔紧跟定时。
+    repeatRow->addWidget(m_repeat, 0, Qt::AlignVCenter);
+    repeatRow->addWidget(m_interval, 0, Qt::AlignVCenter);
+    repeatRow->addWidget(m_enterToSend, 0, Qt::AlignVCenter);
+    repeatRow->addStretch(1);
+
+    auto *actionRow = new QHBoxLayout;
+    actionRow->setContentsMargins(0, 0, 0, 0);
+    actionRow->setSpacing(4);
+    for (auto *button : {m_targetA, m_targetB})
+        actionRow->addWidget(button, 0, Qt::AlignVCenter);
+    actionRow->addWidget(m_sendButton, 1, Qt::AlignVCenter);
+
+    auto *rightColumn = new QVBoxLayout;
+    rightColumn->setContentsMargins(0, 0, 0, 0);
+    rightColumn->setSpacing(0);
+    rightColumn->addLayout(encodeRow);
+    rightColumn->addStretch(1);
+    rightColumn->addLayout(repeatRow);
+    rightColumn->addStretch(1);
+    rightColumn->addLayout(actionRow);
+
+    // 左栏拿全部剩余宽度（正文越宽越少折行），右栏取自身内容宽度。
+    // 右栏跨正文和预览两行，末行才能和预览齐平。
+    auto *content = new QGridLayout(m_manualPage);
+    // 与发送/接收文件页同一上边距，页签下面留出一截空隙。
+    content->setContentsMargins(0, 4, 0, 0);
+    content->setHorizontalSpacing(8);
+    content->setVerticalSpacing(4);
+    content->addWidget(m_editor, 0, 0);
+    content->addWidget(m_previewHost, 1, 0);
+    content->addLayout(rightColumn, 0, 1, 2, 1);
+    content->setColumnStretch(0, 1);
+}
+
+void SendPanel::buildSimpleManualLayout()
+{
+    // 中间一列：发送在上、清空在下，纵向撑开、各占一半。
+    auto *actionColumn = new QVBoxLayout;
+    actionColumn->setContentsMargins(0, 0, 0, 0);
+    actionColumn->setSpacing(4);
+    actionColumn->addWidget(m_sendButton, 1);
+    actionColumn->addWidget(m_simpleClear, 1);
+
+    // 右侧一列：定时 → HEX 发送 → 末尾 → 回车发送。行间的弹簧把多出的高度平分。
+    auto *repeatRow = new QHBoxLayout;
+    repeatRow->setContentsMargins(0, 0, 0, 0);
+    repeatRow->setSpacing(4);
+    repeatRow->addWidget(m_repeat, 0, Qt::AlignVCenter);
+    repeatRow->addWidget(m_interval, 0, Qt::AlignVCenter);
+    repeatRow->addStretch(1);
+
+    auto *hexRow = new QHBoxLayout;
+    hexRow->setContentsMargins(0, 0, 0, 0);
+    hexRow->addWidget(m_simpleHexSend, 0, Qt::AlignVCenter);
+    hexRow->addStretch(1);
+
+    auto *suffixRow = new QHBoxLayout;
+    suffixRow->setContentsMargins(0, 0, 0, 0);
+    suffixRow->setSpacing(4);
+    suffixRow->addWidget(m_suffixLabel, 0, Qt::AlignVCenter);
+    suffixRow->addWidget(m_suffix, 0, Qt::AlignVCenter);
+    suffixRow->addStretch(1);
+
+    auto *enterRow = new QHBoxLayout;
+    enterRow->setContentsMargins(0, 0, 0, 0);
+    enterRow->addWidget(m_enterToSend, 0, Qt::AlignVCenter);
+    enterRow->addStretch(1);
+
+    auto *rightColumn = new QVBoxLayout;
+    rightColumn->setContentsMargins(0, 0, 0, 0);
+    rightColumn->setSpacing(0);
+    rightColumn->addLayout(repeatRow);
+    rightColumn->addStretch(1);
+    rightColumn->addLayout(hexRow);
+    rightColumn->addStretch(1);
+    rightColumn->addLayout(suffixRow);
+    rightColumn->addStretch(1);
+    rightColumn->addLayout(enterRow);
+
+    // 网格的间距、边距与专家排法一致：左栏拿全部剩余宽度，两列都跨正文和预览两行。
+    auto *content = new QGridLayout(m_manualPage);
+    content->setContentsMargins(0, 4, 0, 0);
+    content->setHorizontalSpacing(8);
+    content->setVerticalSpacing(4);
+    content->addWidget(m_editor, 0, 0);
+    content->addWidget(m_previewHost, 1, 0);
+    content->addLayout(actionColumn, 0, 1, 2, 1);
+    content->addLayout(rightColumn, 0, 2, 2, 1);
+    content->setColumnStretch(0, 1);
+}
+
+void SendPanel::setSimplePresentation(bool simple)
+{
+    if (m_simple == simple) return;
+    m_simple = simple;
+    if (simple) {
+        // 记住专家下的目标与停留的页签，回来时原样恢复；精简下目标固定 A、页签固定手动发送。
+        m_expertTargetMask = targetMask();
+        m_expertTabIndex = m_tabs->currentIndex();
+        setTargetMask(1);
+        m_tabs->setCurrentIndex(0);
+    }
+    // 控件值与偏好都不动，只是看不见；回到专家原样出现。
+    for (QWidget *widget : {static_cast<QWidget *>(m_format), static_cast<QWidget *>(m_formatLabel),
+             static_cast<QWidget *>(m_targetA), static_cast<QWidget *>(m_targetB),
+             static_cast<QWidget *>(m_tabs->tabBar())})
+        widget->setVisible(!simple);
+    m_simpleClear->setVisible(simple);
+    m_simpleHexSend->setVisible(simple);
+    static_cast<ModeTabs *>(m_tabs)->setManualOnly(simple);
+    // 精简下发送按钮纵向撑开；专家下回到固定高度（高度本身由 unifyActionWidths 定）。
+    m_sendButton->setSizePolicy(QSizePolicy::Expanding, simple ? QSizePolicy::Expanding : QSizePolicy::Fixed);
+
+    // 同一批控件换一套布局：旧布局连同里面的子布局和弹簧一并删掉，控件本身不受影响。
+    delete m_manualPage->layout();
+    if (simple) buildSimpleManualLayout();
+    else buildExpertManualLayout();
+
+    if (!simple) {
+        setTargetMask(m_expertTargetMask);
+        m_tabs->setCurrentIndex(m_expertTabIndex);
+    }
+    // 宽高重新取齐，页高按新排法重算并通知外层。
+    unifyActionWidths();
+    m_tabs->updateGeometry();
+    updateGeometry();
+}
+
+void SendPanel::syncSimpleHexSend()
+{
+    // 跟随发送格式；同步时拦住复选框自己的信号，不回写。
+    const QSignalBlocker blocker(m_simpleHexSend);
+    m_simpleHexSend->setChecked(sendFormat() == PayloadCodec::Format::Hex);
+}
+
+bool SendPanel::isRepeating() const
+{
+    return m_repeat->isChecked();
+}
+
+void SendPanel::stopRepeat()
+{
+    m_repeat->setChecked(false);
+}
+
+void SendPanel::stopFileTransfer()
+{
+    if (m_fileTransfer) m_fileTransfer->stop();
+}
+
+void SendPanel::setTargetMask(int mask)
+{
+    mask &= 3;
+    if (mask == 0) return; // 至少留一个目标
+    // 缺 B 时 B 不可选（与 updateTargets 同一条规则）；B 落空就回到 A。
+    const bool b = (mask & 2) && m_targetB->isEnabled();
+    m_targetA->setChecked((mask & 1) || !b);
+    m_targetB->setChecked(b);
+}
+
 void SendPanel::setPorts(const QList<PortDraft> &ports)
 {
     m_ports = ports;
@@ -403,8 +568,17 @@ void SendPanel::unifyActionWidths()
         controlHeight = qMax(controlHeight, control->sizeHint().height());
     }
     if (controlHeight > 0) {
-        for (auto *control : controls)
-            if (control) control->setFixedHeight(controlHeight);
+        for (auto *control : controls) {
+            if (!control) continue;
+            // 精简排法里发送按钮纵向撑开：只守住一行的下限，不再钉死高度。
+            if (m_simple && control == m_sendButton) {
+                control->setMinimumHeight(controlHeight);
+                control->setMaximumHeight(QWIDGETSIZE_MAX);
+            } else {
+                control->setFixedHeight(controlHeight);
+            }
+        }
+        m_simpleClear->setMinimumHeight(controlHeight);
         // 底色外缘要和按钮外缘齐平。QLabel 的固定高度不含 QSS 边框，
         // 提示有 1px 边框，内容区要比按钮矮 2px，画出来才一样高。
         if (m_preview)
@@ -453,8 +627,12 @@ void SendPanel::syncManualToFilePages()
     if (fileH <= 0) return;
 
     const QMargins margins = grid->contentsMargins();
+    // 精简下只有手动发送一页，页高按右侧一列的需要来，不再对齐文件页。
+    const auto *rightColumn = m_simple ? grid->itemAtPosition(0, 2) : nullptr;
+    const int pageH = rightColumn
+        ? rightColumn->sizeHint().height() + margins.top() + margins.bottom() : fileH;
     const int previewH = qMax(preview->sizeHint().height(), preview->minimumSizeHint().height());
-    int editorH = fileH - margins.top() - margins.bottom() - grid->verticalSpacing() - previewH;
+    int editorH = pageH - margins.top() - margins.bottom() - grid->verticalSpacing() - previewH;
     const int lineFloor = m_editor->fontMetrics().lineSpacing()
         + 2 * (EditorPaddingPx + EditorDocumentMarginPx + m_editor->frameWidth());
     if (editorH < lineFloor) editorH = lineFloor;
@@ -463,7 +641,7 @@ void SendPanel::syncManualToFilePages()
     m_editor->setFixedHeight(editorH);
     // 布局自己还会加一点边，按差一次补回，页高才和文件页重合。
     for (int i = 0; i < 2; ++i) {
-        const int delta = fileH - manual->sizeHint().height();
+        const int delta = pageH - manual->sizeHint().height();
         if (delta == 0) break;
         editorH += delta;
         if (editorH < lineFloor) break;
@@ -678,8 +856,8 @@ void SendPanel::setTextFormat(PayloadCodec::Format format)
 
 int SendPanel::preferredHeight() const
 {
-    const int page = tallestPageHeight(m_tabs);
-    const int bar = m_tabs && m_tabs->tabBar() ? m_tabs->tabBar()->sizeHint().height() : 0;
+    const int page = tallestPageHeight(m_tabs, m_simple);
+    const int bar = m_tabs && m_tabs->tabBar() && !m_simple ? m_tabs->tabBar()->sizeHint().height() : 0;
     const auto margins = layout() ? layout()->contentsMargins() : QMargins();
     return page + bar + margins.top() + margins.bottom() + 8;
 }

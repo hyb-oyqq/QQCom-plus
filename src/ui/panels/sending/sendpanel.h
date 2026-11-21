@@ -49,7 +49,22 @@ public:
     void setRuntime(EndpointRuntime *runtime);
     void handleRawDataReceived(int index, const Traffic::Source &source, const QByteArray &payload);
     // 三个标签页里最高的那一页。高度不跟当前页走，切换时分栏不用重分配。
+    // 精简呈现下页签栏藏起，只算手动发送页。
     int preferredHeight() const;
+    // 精简呈现（专家模式关闭）：发送区只留手动发送。格式、目标 A/B、页签栏藏起，目标固定 A；
+    // 中间一列是上下撑开的「发  送」「清  空」，右侧一列是定时、「HEX 发送」、末尾、回车发送。
+    // 进入时记住当前目标与停留的页签，回到专家时恢复（只在内存里，目标本来就不持久化）。
+    // 控件值与已保存的偏好都不动，可以先于 setPreferences 调用。
+    void setSimplePresentation(bool simple);
+    bool simplePresentation() const { return m_simple; }
+    // 运行态：精简模式切换前要知道"还有什么在跑"，并能让它们停下。
+    bool isRepeating() const;
+    // 取消勾选定时发送（等同用户取消勾选）；没在定时发送时无动作。
+    void stopRepeat();
+    // 停止进行中的文件发送或接收；空闲时无动作。
+    void stopFileTransfer();
+    // 按位设置发送目标：位 1 = A，位 2 = B。不含任何可选目标的掩码被忽略（至少留一个目标）。
+    void setTargetMask(int mask);
     // 「回车发送成功后清空输入框」：设置窗口「发送」页绑定它，持久化键 send/clearOnEnter。
     QAction *clearOnEnterAction() const { return m_clearOnEnter; }
 
@@ -79,6 +94,10 @@ signals:
 
 private:
     void updatePreview();
+    // 手动发送页的两套排法：同一批控件，换一个布局重新摆。专家排法是原有布局的原样搬出。
+    void buildExpertManualLayout();
+    void buildSimpleManualLayout();
+    void syncSimpleHexSend();
     void updateTargets();
     void updateSendAvailability();
     // 目标 A、B 同宽。格式与末尾同宽。间隔按当前文字收紧，位数变了再加宽。
@@ -100,6 +119,16 @@ protected:
     QList<PortDraft> m_ports;
     QPushButton *m_targetA;
     QPushButton *m_targetB;
+    QWidget *m_manualPage = nullptr;
+    QWidget *m_previewHost = nullptr;
+    QLabel *m_formatLabel = nullptr;
+    QLabel *m_suffixLabel = nullptr;
+    // 精简排法独有的两个控件：专家下不进任何布局、不可见。
+    QPushButton *m_simpleClear = nullptr;
+    QCheckBox *m_simpleHexSend = nullptr;
+    bool m_simple = false;
+    int m_expertTargetMask = 1;
+    int m_expertTabIndex = 0;
     QComboBox *m_format;
     PayloadCodec::Format m_textFormat = PayloadCodec::Format::Utf8;
     QComboBox *m_suffix;

@@ -32,6 +32,8 @@ public:
     void setPreferences(PreferencesStore *store);
     void setEndpointOpen(int index, bool open);
     bool isBusy() const;
+    // 停止进行中的发送或接收；空闲时无动作（服务的 stop() 在非忙碌时直接返回）。
+    void stop();
 
 public slots:
     void rawDataReceived(int index, const Traffic::Source &source, const QByteArray &payload);

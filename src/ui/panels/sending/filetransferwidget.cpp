@@ -450,6 +450,11 @@ bool FileTransferWidget::isBusy() const
     return m_service && m_service->isBusy();
 }
 
+void FileTransferWidget::stop()
+{
+    if (m_service) m_service->stop();
+}
+
 void FileTransferWidget::setRuntime(EndpointRuntime *runtime)
 {
     m_service->setRuntime(runtime);
