@@ -272,11 +272,10 @@ void UpdateService::handleManifest(QNetworkReply *reply)
         QWidget *host = qobject_cast<QWidget *>(parent());
         QMessageBox box(QMessageBox::Information, tr("发现新版本"), text,
                         QMessageBox::Yes | QMessageBox::No, host ? host : QApplication::activeWindow());
-        QStringList info;
-        if (m_manifestViaMirror)
-            info << tr("更新信息来自镜像 %1").arg(mirrorDisplayName(m_sources.mirrorPrefix));
-        if (!offer.notesUrl.isEmpty()) info << offer.notesUrl;
-        if (!info.isEmpty()) box.setInformativeText(info.join(QLatin1Char('\n')));
+        // 补充说明里有清单给的内容（清单可能经镜像转发），按纯文本显示，不当富文本解释。
+        box.setTextFormat(Qt::PlainText);
+        const QString details = updatePromptDetails(m_manifestViaMirror, m_sources.mirrorPrefix, offer.notesUrl);
+        if (!details.isEmpty()) box.setInformativeText(details);
         if (box.exec() != QMessageBox::Yes) {
             m_busy = false;
             return;
@@ -408,6 +407,17 @@ void UpdateService::beginDownloadAttempt()
                          .arg(m_downloadAttempt)
                          .arg(DownloadMaxAttempts)
                          .arg(safeUrl(packageUrl)));
+    // 接上镜像前缀后的地址同样要过白名单。不合格就算这一次失败，走同样的重试与失败路径，不发请求。
+    if (!isAllowedUpdateUrl(packageUrl)) {
+        logUpdateProblem(QStringLiteral("package URL is not an allowed update URL"));
+        if (m_downloadAttempt < DownloadMaxAttempts) {
+            scheduleDownloadRetry(QStringLiteral("disallowed URL"));
+            return;
+        }
+        closeDownloadProgress();
+        fail(tr("下载失败。"));
+        return;
+    }
     QFile::remove(m_downloadPath);
 
     m_downloadFile = new QSaveFile(m_downloadPath, this);

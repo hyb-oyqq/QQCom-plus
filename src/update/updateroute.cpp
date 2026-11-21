@@ -2,6 +2,9 @@
 
 #include "updatemanifest.h"
 
+#include <QCoreApplication>
+#include <QStringList>
+
 UpdateLine updateLineFromKey(const QString &key)
 {
     if (key == QLatin1String("mirror")) return UpdateLine::Mirror;
@@ -86,4 +89,14 @@ QString packagePrefixForAttempt(const UpdateSources &sources, bool manifestViaMi
     if (manifestViaMirror) return sources.mirrorPrefix;
     if (attempt >= 2 && !sources.fallbackManifest.isEmpty()) return sources.mirrorPrefix;
     return QString();
+}
+
+QString updatePromptDetails(bool manifestViaMirror, const QString &mirrorPrefix, const QString &notesUrl)
+{
+    QStringList lines;
+    // 翻译上下文沿用 UpdateService：这句原先在那里，状态栏也用同一句。
+    if (manifestViaMirror)
+        lines << QCoreApplication::translate("UpdateService", "更新信息来自镜像 %1").arg(mirrorDisplayName(mirrorPrefix));
+    if (isHttpsUrl(QUrl(notesUrl))) lines << notesUrl;
+    return lines.join(QLatin1Char('\n'));
 }

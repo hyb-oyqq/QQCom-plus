@@ -51,4 +51,8 @@ UpdateSources resolveUpdateSources(UpdateLine line, const QString &mirrorPrefix)
 // 清单直连时第 1 次直连，之后只有存在回退清单才换镜像。
 QString packagePrefixForAttempt(const UpdateSources &sources, bool manifestViaMirror, int attempt);
 
+// 「发现新版本」确认框的补充说明：清单经镜像取得时先写明来源镜像，再附说明页地址。
+// 说明页地址来自清单，清单可能经镜像转发，只在是 HTTPS 地址时显示。没有可写的内容时返回空串。
+QString updatePromptDetails(bool manifestViaMirror, const QString &mirrorPrefix, const QString &notesUrl);
+
 #endif // UPDATEROUTE_H

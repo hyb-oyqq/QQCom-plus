@@ -150,6 +150,7 @@ private slots:
     void updateLineKeysRoundTrip();
     void builtinMirrorsAreNormalized();
     void mirrorDisplayNameIsHost();
+    void updatePromptDetailsDisclosesMirrorAndNotes();
     void autoLineRetriesManifestThroughMirror();
     void directSuccessDoesNotTouchMirror();
     void autoLineGivesUpAfterMirrorFails();
@@ -435,6 +436,26 @@ void UpdateManifestTest::builtinMirrorsAreNormalized()
 void UpdateManifestTest::mirrorDisplayNameIsHost()
 {
     QCOMPARE(mirrorDisplayName(QStringLiteral("https://ghfast.top/")), QStringLiteral("ghfast.top"));
+}
+
+void UpdateManifestTest::updatePromptDetailsDisclosesMirrorAndNotes()
+{
+    const QString mirror = QStringLiteral("https://ghfast.top/");
+    const QString notes = QStringLiteral("https://github.com/hyb-oyqq/QQCom-plus/releases/tag/v0.2.0");
+    // 经镜像：先写明来源镜像，再给说明页。
+    QCOMPARE(updatePromptDetails(true, mirror, notes),
+             QStringLiteral("更新信息来自镜像 ghfast.top\n") + notes);
+    QCOMPARE(updatePromptDetails(true, mirror, QString()), QStringLiteral("更新信息来自镜像 ghfast.top"));
+    // 直连：没有镜像那一行。
+    QCOMPARE(updatePromptDetails(false, QString(), notes), notes);
+    QCOMPARE(updatePromptDetails(false, mirror, notes), notes);
+    QCOMPARE(updatePromptDetails(false, QString(), QString()), QString());
+    // 说明页地址来自可能经镜像转发的清单：不是 HTTPS 地址的一律不显示。
+    QCOMPARE(updatePromptDetails(false, QString(), QStringLiteral("http://example.com/notes")), QString());
+    QCOMPARE(updatePromptDetails(false, QString(), QStringLiteral("<a href=\"https://x.example/\">点我</a>")),
+             QString());
+    QCOMPARE(updatePromptDetails(true, mirror, QStringLiteral("javascript:alert(1)")),
+             QStringLiteral("更新信息来自镜像 ghfast.top"));
 }
 
 void UpdateManifestTest::autoLineRetriesManifestThroughMirror()
