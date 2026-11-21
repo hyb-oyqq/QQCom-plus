@@ -102,6 +102,8 @@ QPushButton#endpointAction[open="true"] { background: #c0392b; border-color: #a7
 QPushButton#endpointAction[open="true"]:hover { background: #d44332; border-color: #d44332; }
 QPushButton#endpointAction[recovering="true"] { background: #facc15; border-color: #a16207; color: #713f12; }
 QPushButton#endpointAction[recovering="true"]:hover { background: #fde047; border-color: #854d0e; color: #713f12; }
+QPushButton#endpointAction[simple="true"] { min-width: 96px; font-size: 13px; font-weight: 700; }
+QLabel[simpleCaption="true"] { font-weight: 600; }
 QPushButton#bridgeButton:disabled { background: #3d4a6b; border-color: #2d3952; color: #5a6885; }
 QToolButton::menu-indicator { width: 0px; }
 QMenu { background: #242936; border: 1px solid #434d64; padding: 4px; color: #e8ecf1; }

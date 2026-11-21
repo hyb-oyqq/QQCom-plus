@@ -5,12 +5,14 @@
 #include "ui/common/payloadcodec.h"
 #include "ui/common/apptheme.h"
 #include "ui/common/styledialogs.h"
+#include "ui/common/stylehelpers.h"
 #include "ui/common/tintedicon.h"
 
 #include <QCheckBox>
 #include <QAbstractSocket>
 #include <QComboBox>
 #include <QAbstractItemView>
+#include <QBoxLayout>
 #include <QColor>
 #include <QEvent>
 #include <QHBoxLayout>
@@ -41,6 +43,15 @@ constexpr int AdvancedIconSize = 16;
 // Action buttons keep their text; the status glyph rides beside it at the usual icon size.
 constexpr int ActionIconSize = 14;
 
+// 标签与字段的格子：专家横排，间距等于原先页内的 8；精简竖排，标签贴着字段。
+constexpr int CellExpertSpacing = 8;
+constexpr int CellSimpleSpacing = 2;
+
+// 打开按钮的最小宽度。精简排法放大到 96（QSS 同值）；代码里也写一遍，
+// 因为样式表的 min-width 在属性回退时不一定把原最小宽度还回来。
+constexpr int ActionMinWidth = 78;
+constexpr int SimpleActionMinWidth = 96;
+
 // 短标签在定宽列里分散对齐：「串口」两个字拉开，右缘和「监听网卡」对齐。
 // 字距不能写进 QFont：全局 QSS 的 font-family 会在抛光时把 setFont 盖掉。
 class DistributedLabel final : public QLabel
@@ -48,12 +59,20 @@ class DistributedLabel final : public QLabel
 public:
     using QLabel::QLabel;
 
+    // 精简排法里标签放在字段上方，只是一行普通左对齐文字，不再拉开字距。
+    void setDistributed(bool distributed)
+    {
+        if (m_distributed == distributed) return;
+        m_distributed = distributed;
+        update();
+    }
+
 protected:
     void paintEvent(QPaintEvent *event) override
     {
         const QString t = text();
         const QRect box = contentsRect();
-        if (t.size() < 2 || box.width() <= 0) {
+        if (!m_distributed || t.size() < 2 || box.width() <= 0) {
             QLabel::paintEvent(event);
             return;
         }
@@ -88,6 +107,9 @@ protected:
             x += add;
         }
     }
+
+private:
+    bool m_distributed = true;
 };
 
 class BaudRateValidator final : public QValidator
@@ -274,6 +296,7 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
 
     // Main row: every parameter needed to connect stays on one line, no selection step.
     auto *row = new QHBoxLayout;
+    m_mainRow = row;
     row->setSpacing(5);
     m_badge = new QLabel;
     m_badge->setObjectName("EndpointBadge");
@@ -298,24 +321,35 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     // （右对齐、定宽）→ 尾部字段。两列标签按全局最宽者定宽，短标签在列宽里分散对齐，
     // 例如「串口」拉开后和「监听网卡」左右缘对齐。波特率与端口框不参加这一定宽：
     // 它们按当前文字收紧，右缘跟着这一行的右端，数字变长再把框撑开。
+    // 每对「标签 + 字段」装进一个无边距的格子：专家模式横排（间距与页内一致，位置不变），
+    // 精简模式竖排（标签在上），见 setSimplePresentation。
     enum Column { Lead, Trail, Plain };
-    QList<QLabel *> leadLabels;
-    QList<QLabel *> trailLabels;
     const auto addInlineLabel = [&](QHBoxLayout *target, const QString &text,
-                                    QWidget *field, Column column = Trail) {
+                                    QWidget *field, Column column = Trail,
+                                    const QString &simpleText = QString()) {
         QLabel *label = column == Plain ? new QLabel(text) : new DistributedLabel(text);
         label->setObjectName(field->objectName() + "Label");
         label->setBuddy(field);
         if (column == Lead) {
             label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            leadLabels.append(label);
+            m_leadLabels.append(label);
         } else if (column == Trail) {
             // 右对齐：标签文字贴着输入框，列宽仍取最宽的那一个。
             label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            trailLabels.append(label);
+            m_trailLabels.append(label);
         }
-        target->addWidget(label);
-        target->addWidget(field, column == Lead ? 1 : 0);
+        auto *cell = new QWidget;
+        auto *cellLayout = new QBoxLayout(QBoxLayout::LeftToRight, cell);
+        cellLayout->setContentsMargins(0, 0, 0, 0);
+        cellLayout->setSpacing(CellExpertSpacing);
+        cellLayout->addWidget(label);
+        cellLayout->addWidget(field, column == Lead ? 1 : 0);
+        // 格子的横向策略跟字段走：定宽字段的格子也定宽，拉伸字段的格子才跟着行拉伸。
+        QSizePolicy cellPolicy = cell->sizePolicy();
+        cellPolicy.setHorizontalPolicy(field->sizePolicy().horizontalPolicy());
+        cell->setSizePolicy(cellPolicy);
+        target->addWidget(cell, column == Lead ? 1 : 0);
+        m_captions.append({label, cellLayout, text, simpleText, label->alignment()});
     };
     auto makePage = [this](QStackedWidget *stack) {
         auto *page = new QWidget;
@@ -363,7 +397,7 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     addInlineLabel(udp, tr("监听网卡"), udpBind, Lead);
     auto *udpPort = addNumber("udp.port", 0, 65535);
     udpPort->setProperty("helpToolTip", tr("本地监听端口；设为 0 时由系统自动分配，打开后会在日志中显示实际端口。"));
-    addInlineLabel(udp, tr(":"), udpPort, Plain);
+    addInlineLabel(udp, tr(":"), udpPort, Plain, tr("监听端口"));
     auto *udpTarget = addAddress("udp.target");
     udpTarget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     udpTarget->setMinimumWidth(130);
@@ -372,22 +406,9 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     addInlineLabel(udp, tr("发送目标"), udpTarget, Lead);
     auto *udpTargetPort = addNumber("udp.targetPort", 1, 65535);
     udpTargetPort->setProperty("helpToolTip", tr("固定发送目标的 UDP 端口。"));
-    addInlineLabel(udp, tr(":"), udpTargetPort, Plain);
+    addInlineLabel(udp, tr(":"), udpTargetPort, Plain, tr("目标端口"));
 
-    const auto widestLabel = [](QList<QLabel *> &labels) {
-        int width = 0;
-        for (auto *label : labels) {
-            label->ensurePolished();
-            width = qMax(width, label->fontMetrics().horizontalAdvance(label->text()));
-        }
-        return width;
-    };
-    const int leadWidth = widestLabel(leadLabels);
-    for (auto *label : leadLabels)
-        label->setFixedWidth(leadWidth);
-    const int trailLabelWidth = widestLabel(trailLabels);
-    for (auto *label : trailLabels)
-        label->setFixedWidth(trailLabelWidth);
+    applyLabelColumns();
 
     m_advanced = new QToolButton;
     m_advanced->setObjectName("advancedToggle");
@@ -419,7 +440,7 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     // The button is the state: its text and colour cover closed/open, so no status label.
     m_action = new QPushButton;
     m_action->setObjectName("endpointAction");
-    m_action->setMinimumWidth(78);
+    m_action->setMinimumWidth(ActionMinWidth);
     m_action->setEnabled(false);
     m_action->setIconSize(QSize(ActionIconSize, ActionIconSize));
     // 动作只表达"意图"：开/关/取消都走 actionRequested，方向由组合根决定。
@@ -484,7 +505,8 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     udpMore->addStretch();
 
     // 接收组帧是所有端点共用的用户规则，挂在类型专属页之下。
-    advancedLayout->addWidget(buildFramingRow());
+    m_framingPanel = buildFramingRow();
+    advancedLayout->addWidget(m_framingPanel);
 
     layout->addWidget(m_advancedPanel);
     m_advancedPanel->hide();
@@ -521,6 +543,67 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     setAddressHistory({}, {});
     setDraft(PortDraft{});
     m_initialised = true;
+}
+
+void PortSelectorWidget::applyLabelColumns()
+{
+    // 前导/尾部两列按各自最宽的标签定宽；精简排法里标签在字段上方，不需要列宽。
+    const auto widestLabel = [](const QList<QLabel *> &labels) {
+        int width = 0;
+        for (auto *label : labels) {
+            label->ensurePolished();
+            width = qMax(width, label->fontMetrics().horizontalAdvance(label->text()));
+        }
+        return width;
+    };
+    // 列宽只在构造时量一次，回到专家排法时原样还回去：控件挂进窗口、样式抛光之后
+    // 再量会差几个像素，专家几何就不是"原来的"了。
+    if (m_leadWidth < 0) m_leadWidth = widestLabel(m_leadLabels);
+    if (m_trailWidth < 0) m_trailWidth = widestLabel(m_trailLabels);
+    const auto apply = [this](const QList<QLabel *> &labels, int width) {
+        for (auto *label : labels) {
+            if (m_simple) {
+                label->setMinimumWidth(0);
+                label->setMaximumWidth(QWIDGETSIZE_MAX);
+            } else {
+                label->setFixedWidth(width);
+            }
+        }
+    };
+    apply(m_leadLabels, m_leadWidth);
+    apply(m_trailLabels, m_trailWidth);
+}
+
+void PortSelectorWidget::setSimplePresentation(bool simple)
+{
+    if (m_simple == simple) return;
+    m_simple = simple;
+    for (const Caption &caption : std::as_const(m_captions)) {
+        caption.cell->setDirection(simple ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        caption.cell->setSpacing(simple ? CellSimpleSpacing : CellExpertSpacing);
+        if (auto *distributed = dynamic_cast<DistributedLabel *>(caption.label))
+            distributed->setDistributed(!simple);
+        if (!caption.simpleText.isEmpty())
+            caption.label->setText(simple ? caption.simpleText : caption.expertText);
+        caption.label->setAlignment(simple ? Qt::Alignment(Qt::AlignLeft | Qt::AlignVCenter)
+                                           : caption.expertAlignment);
+        setStyledProperty(caption.label, "simpleCaption", simple);
+    }
+    applyLabelColumns();
+    m_badge->setVisible(!simple);
+    m_framingPanel->setVisible(!simple);
+    syncAutoRecover();
+    // 类型框不带标签，竖排时跟字段的下沿对齐，不顶在标签旁边。
+    // 重新插入而不是 setAlignment(0)：后者会把默认的垂直居中变成顶对齐，专家几何就变了。
+    const int typeIndex = m_mainRow->indexOf(m_type);
+    m_mainRow->removeWidget(m_type);
+    m_mainRow->insertWidget(typeIndex, m_type, 0,
+                            simple ? Qt::Alignment(Qt::AlignBottom) : Qt::Alignment());
+    setStyledProperty(m_action, "simple", simple);
+    m_action->setMinimumWidth(simple ? SimpleActionMinWidth : ActionMinWidth);
+    fitHuggingFields();
+    unifyParameterHeights();
+    updateGeometry();
 }
 
 void PortSelectorWidget::fitHuggingFields()
@@ -584,7 +667,8 @@ void PortSelectorWidget::syncAutoRecover()
     // TCP 服务器没有可重拨的连接。勾选藏起来，草稿里也不再带这个标志，
     // 避免上次在别的类型上勾过之后切过来仍按 1 秒重试监听。
     const bool offered = m_type->currentData().toInt() != PortDraft::TcpServer;
-    m_autoRecover->setVisible(offered);
+    // 精简排法只是不显示控件，勾选值沿用；离开精简后按类型规则重新决定。
+    m_autoRecover->setVisible(offered && !m_simple);
     if (!offered && m_autoRecover->isChecked()) {
         const QSignalBlocker blocker(m_autoRecover);
         m_autoRecover->setChecked(false);

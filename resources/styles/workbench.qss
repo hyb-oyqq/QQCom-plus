@@ -121,6 +121,8 @@ QPushButton#endpointAction[open="true"]:hover { background: #a7301f; border-colo
 /* 等待自动恢复：黄色，点击取消本次等待。 */
 QPushButton#endpointAction[recovering="true"] { background: #facc15; border-color: #a16207; color: #713f12; }
 QPushButton#endpointAction[recovering="true"]:hover { background: #fde047; border-color: #854d0e; color: #713f12; }
+QPushButton#endpointAction[simple="true"] { min-width: 96px; font-size: 13px; font-weight: 700; }
+QLabel[simpleCaption="true"] { font-weight: 600; }
 QPushButton#bridgeButton:disabled { background: #b7c5e6; border-color: #a8b8dd; color: #f0f3fa; }
 QToolButton::menu-indicator { width: 0px; }
 QToolButton#advancedToggle { border: none; background: transparent; color: #647590; padding: 1px 2px; }

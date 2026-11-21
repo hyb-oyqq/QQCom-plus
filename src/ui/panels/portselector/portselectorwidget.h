@@ -7,6 +7,7 @@
 #include "domain/portdraft.h"
 #include "domain/serialportdescriptor.h"
 
+class QBoxLayout;
 class QCheckBox;
 class QComboBox;
 class QEvent;
@@ -49,6 +50,10 @@ public:
     // 组帧改动能不能下发。连接参数仍要断开再连，不经过这里。
     // 空结束符只存在于正在输入的半截 HEX，运行中的规则不能换成它。
     bool canApplyFraming() const;
+    // 精简排法：标签放到字段上方，徽章、自动恢复、接收组帧收起，打开按钮放大。
+    // 只改呈现，不动草稿；回到 false 即恢复专家排法。
+    void setSimplePresentation(bool simple);
+    bool simplePresentation() const { return m_simple; }
 
 signals:
     void configurationChanged();
@@ -71,6 +76,7 @@ private:
     void updateActionLabels();
     void updateAdvancedToggle();
     void refreshThemeIcons();
+    void applyLabelColumns(); // 前导/尾部标签列按最宽者定宽（精简时取消）
     void fitHuggingFields(); // 波特率、端口按当前文字收宽度
     void unifyParameterHeights(); // 下拉框和数字框同高，切换类型时行高和顶缘不变
     void selectSerialPort(const QString &portName);
@@ -94,6 +100,23 @@ private:
     QLabel *m_framingThresholdUnit = nullptr; // "字节" 单位标签：同上，跟随兜底设置一起置灰
     QSpinBox *m_framingThreshold = nullptr;
     QCheckBox *m_autoRecover = nullptr;
+    QWidget *m_framingPanel = nullptr;
+    // 每对「标签 + 字段」装在一个无边距的格子里：专家横排，精简竖排（标签在上）。
+    struct Caption
+    {
+        QLabel *label = nullptr;
+        QBoxLayout *cell = nullptr;
+        QString expertText;
+        QString simpleText; // 非空：精简时换用这行字（例如 ":" 前缀换成「监听端口」）
+        Qt::Alignment expertAlignment;
+    };
+    QList<Caption> m_captions;
+    QList<QLabel *> m_leadLabels;
+    QList<QLabel *> m_trailLabels;
+    QBoxLayout *m_mainRow = nullptr;
+    int m_leadWidth = -1; // 构造时量出的两列标签宽度
+    int m_trailWidth = -1;
+    bool m_simple = false;
     QCheckBox *m_framingKeepBoundary = nullptr;
     QCheckBox *m_framingLogHints = nullptr;
     QLabel *m_framingHint = nullptr; // 当前组帧方式的一行说明

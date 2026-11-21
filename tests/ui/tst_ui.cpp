@@ -4763,6 +4763,137 @@ private slots:
                            .arg(aTrail->width()).arg(bTrail->width())));
     }
 
+    // 精简排法：标签在字段上方、徽章/自动恢复/接收组帧收起，按钮放大。
+    void portSelectorSimpleShowsCaptionsAboveFields()
+    {
+        PortSelectorWidget selector;
+        selector.resize(900, 120);
+        selector.show();
+        QTest::qWait(30);
+        PortDraft draft;
+        draft.kind = PortDraft::Serial;
+        selector.setDraft(draft);
+        QVERIFY(!selector.simplePresentation());
+        selector.setSimplePresentation(true);
+        QVERIFY(selector.simplePresentation());
+        QTest::qWait(30);
+
+        const auto above = [&selector](const char *fieldName) {
+            auto *field = selector.findChild<QWidget *>(QString::fromLatin1(fieldName));
+            auto *label = selector.findChild<QLabel *>(QString::fromLatin1(fieldName) + QStringLiteral("Label"));
+            QVERIFY2(field && label, fieldName);
+            QVERIFY2(label->isVisible() && field->isVisible(), fieldName);
+            const QPoint labelTop = label->mapTo(&selector, QPoint(0, 0));
+            const QPoint fieldTop = field->mapTo(&selector, QPoint(0, 0));
+            QVERIFY2(labelTop.y() + label->height() <= fieldTop.y(),
+                     qPrintable(QStringLiteral("%1: 标签底边 %2 应不低于字段顶边 %3")
+                                    .arg(QString::fromLatin1(fieldName))
+                                    .arg(labelTop.y() + label->height()).arg(fieldTop.y())));
+            QCOMPARE(labelTop.x(), fieldTop.x());
+            QVERIFY(label->property("simpleCaption").toBool());
+        };
+        above("serial.port");
+        if (QTest::currentTestFailed()) return;
+        above("serial.baud");
+        if (QTest::currentTestFailed()) return;
+
+        auto *badge = selector.findChild<QLabel *>(QStringLiteral("EndpointBadge"));
+        auto *recover = selector.findChild<QCheckBox *>(QStringLiteral("autoRecover"));
+        QVERIFY(badge && recover);
+        QVERIFY(!badge->isVisible());
+        QVERIFY(!recover->isVisible());
+
+        draft.kind = PortDraft::TcpClient;
+        selector.setDraft(draft);
+        QTest::qWait(30);
+        QVERIFY(!recover->isVisible());
+
+        auto *advanced = selector.findChild<QToolButton *>(QStringLiteral("advancedToggle"));
+        QVERIFY(advanced && advanced->isVisible());
+        advanced->setChecked(true);
+        QTest::qWait(30);
+        auto *panel = selector.findChild<QWidget *>(QStringLiteral("advancedPanel"));
+        auto *framing = selector.findChild<QWidget *>(QStringLiteral("framingPanel"));
+        QVERIFY(panel && framing);
+        QVERIFY(panel->isVisible());
+        QVERIFY(!framing->isVisible());
+
+        auto *action = selector.findChild<QPushButton *>(QStringLiteral("endpointAction"));
+        QVERIFY(action);
+        QVERIFY(action->property("simple").toBool());
+        // UDP 的「:」前缀在精简排法里换成真正的说明文字，同样放在字段上方。
+        draft.kind = PortDraft::Udp;
+        selector.setDraft(draft);
+        QTest::qWait(30);
+        above("udp.port");
+        if (QTest::currentTestFailed()) return;
+        QCOMPARE(selector.findChild<QLabel *>(QStringLiteral("udp.portLabel"))->text(), QStringLiteral("监听端口"));
+        QCOMPARE(selector.findChild<QLabel *>(QStringLiteral("udp.targetPortLabel"))->text(), QStringLiteral("目标端口"));
+        selector.setSimplePresentation(false);
+        QCOMPARE(selector.findChild<QLabel *>(QStringLiteral("udp.portLabel"))->text(), QStringLiteral(":"));
+    }
+
+    void portSelectorReturnsToExpertGeometry()
+    {
+        PortSelectorWidget selector;
+        selector.resize(900, 120);
+        selector.show();
+        PortDraft draft;
+        draft.kind = PortDraft::Serial;
+        draft.autoRecover = true;
+        selector.setDraft(draft);
+        QTest::qWait(30);
+
+        const QStringList names = {
+            QStringLiteral("serial.port"), QStringLiteral("serial.baud"),
+            QStringLiteral("serial.portLabel"), QStringLiteral("serial.baudLabel"),
+            QStringLiteral("endpointAction"), QStringLiteral("EndpointBadge"),
+            QStringLiteral("autoRecover"), QStringLiteral("advancedToggle"),
+            QStringLiteral("portType")};
+        const auto snapshot = [&] {
+            QMap<QString, QRect> rects;
+            QMap<QString, bool> shown;
+            for (const QString &name : names) {
+                auto *w = selector.findChild<QWidget *>(name);
+                if (!w) {
+                    QTest::qFail(qPrintable(name + QStringLiteral(" missing")), __FILE__, __LINE__);
+                    continue;
+                }
+                rects.insert(name, QRect(w->mapTo(&selector, QPoint(0, 0)), w->size()));
+                shown.insert(name, w->isVisible());
+            }
+            return std::make_pair(rects, shown);
+        };
+        const auto before = snapshot();
+        QVERIFY(before.second.value(QStringLiteral("autoRecover")));
+        QVERIFY(before.second.value(QStringLiteral("EndpointBadge")));
+
+        selector.setSimplePresentation(true);
+        QTest::qWait(30);
+        selector.setSimplePresentation(false);
+        QTest::qWait(30);
+        QVERIFY(!selector.simplePresentation());
+        // 顶层窗口不会自己缩回，按同一尺寸再请求一次，最小尺寸若回到原值就收回原宽度。
+        selector.resize(900, 120);
+        QTest::qWait(30);
+
+        const auto after = snapshot();
+        for (const QString &name : names)
+            QVERIFY2(after.second.value(name) == before.second.value(name), qPrintable(name + QStringLiteral(" visibility")));
+        for (const QString &name : names) {
+            QVERIFY2(after.first.value(name) == before.first.value(name),
+                     qPrintable(QStringLiteral("%1 geometry %2,%3 %4x%5 != %6,%7 %8x%9").arg(name)
+                                    .arg(after.first.value(name).x()).arg(after.first.value(name).y())
+                                    .arg(after.first.value(name).width()).arg(after.first.value(name).height())
+                                    .arg(before.first.value(name).x()).arg(before.first.value(name).y())
+                                    .arg(before.first.value(name).width()).arg(before.first.value(name).height())));
+        }
+        auto *label = selector.findChild<QLabel *>(QStringLiteral("serial.portLabel"));
+        QVERIFY(!label->property("simpleCaption").toBool());
+        auto *action = selector.findChild<QPushButton *>(QStringLiteral("endpointAction"));
+        QVERIFY(!action->property("simple").toBool());
+    }
+
     // 串口行只有下拉框，网络行还有数字框。数字框不能因为内嵌编辑框再垫一层
     // 上边距而把整行撑高，四种类型的端口条和控件顶缘必须一样。
     void portRowsShareHeightAcrossKinds()
