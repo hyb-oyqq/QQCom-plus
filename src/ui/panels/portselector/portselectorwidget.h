@@ -109,11 +109,11 @@ private:
         QString expertText;
         QString simpleText; // 非空：精简时换用这行字（例如 ":" 前缀换成「监听端口」）
         Qt::Alignment expertAlignment;
+        bool simpleOnly = false; // 只在精简时显示的标签（类型框的「类型」）
     };
     QList<Caption> m_captions;
     QList<QLabel *> m_leadLabels;
     QList<QLabel *> m_trailLabels;
-    QBoxLayout *m_mainRow = nullptr;
     int m_leadWidth = -1; // 构造时量出的两列标签宽度
     int m_trailWidth = -1;
     bool m_simple = false;

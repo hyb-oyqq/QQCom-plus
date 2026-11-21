@@ -4797,6 +4797,16 @@ private slots:
         above("serial.baud");
         if (QTest::currentTestFailed()) return;
 
+        // 「类型」写在类型框上方、左缘对齐；专家排法里这条标签隐藏（见几何还原用例）。
+        auto *typeBox = selector.findChild<QComboBox *>(QStringLiteral("portType"));
+        auto *typeCaption = selector.findChild<QLabel *>(QStringLiteral("portTypeLabel"));
+        QVERIFY(typeBox && typeCaption);
+        QCOMPARE(typeCaption->text(), QStringLiteral("类型"));
+        QVERIFY(typeCaption->isVisible());
+        const QPoint typeCaptionTop = typeCaption->mapTo(&selector, QPoint(0, 0));
+        const QPoint typeBoxTop = typeBox->mapTo(&selector, QPoint(0, 0));
+        QVERIFY(typeCaptionTop.y() + typeCaption->height() <= typeBoxTop.y());
+        QCOMPARE(typeCaptionTop.x(), typeBoxTop.x());
         auto *badge = selector.findChild<QLabel *>(QStringLiteral("EndpointBadge"));
         auto *recover = selector.findChild<QCheckBox *>(QStringLiteral("autoRecover"));
         QVERIFY(badge && recover);
@@ -4836,62 +4846,95 @@ private slots:
     void portSelectorReturnsToExpertGeometry()
     {
         PortSelectorWidget selector;
-        selector.resize(900, 120);
+        selector.resize(900, 260);
         selector.show();
         PortDraft draft;
         draft.kind = PortDraft::Serial;
         draft.autoRecover = true;
         selector.setDraft(draft);
+        // 展开高级区：高级区的标签（数据位、客户端上限…）也要原样回来。
+        auto *toggle = selector.findChild<QToolButton *>(QStringLiteral("advancedToggle"));
+        QVERIFY(toggle);
+        toggle->setChecked(true);
         QTest::qWait(30);
 
-        const QStringList names = {
-            QStringLiteral("serial.port"), QStringLiteral("serial.baud"),
-            QStringLiteral("serial.portLabel"), QStringLiteral("serial.baudLabel"),
-            QStringLiteral("endpointAction"), QStringLiteral("EndpointBadge"),
-            QStringLiteral("autoRecover"), QStringLiteral("advancedToggle"),
-            QStringLiteral("portType")};
-        const auto snapshot = [&] {
-            QMap<QString, QRect> rects;
-            QMap<QString, bool> shown;
-            for (const QString &name : names) {
-                auto *w = selector.findChild<QWidget *>(name);
-                if (!w) {
-                    QTest::qFail(qPrintable(name + QStringLiteral(" missing")), __FILE__, __LINE__);
-                    continue;
+        // 记录一组控件的几何与可见性，切精简再切专家，两者必须逐项相等。
+        const auto roundTrip = [&selector](const QStringList &names) {
+            const auto snapshot = [&] {
+                QMap<QString, QRect> rects;
+                QMap<QString, bool> shown;
+                for (const QString &name : names) {
+                    auto *w = selector.findChild<QWidget *>(name);
+                    if (!w) {
+                        QTest::qFail(qPrintable(name + QStringLiteral(" missing")), __FILE__, __LINE__);
+                        continue;
+                    }
+                    rects.insert(name, QRect(w->mapTo(&selector, QPoint(0, 0)), w->size()));
+                    shown.insert(name, w->isVisible());
                 }
-                rects.insert(name, QRect(w->mapTo(&selector, QPoint(0, 0)), w->size()));
-                shown.insert(name, w->isVisible());
+                return std::make_pair(rects, shown);
+            };
+            selector.resize(900, 260); // 上一页撑大的顶层窗口不会自己缩回，先收到同一基准
+            QTest::qWait(30);
+            const auto before = snapshot();
+            selector.setSimplePresentation(true);
+            QTest::qWait(30);
+            selector.setSimplePresentation(false);
+            QTest::qWait(30);
+            // 顶层窗口不会自己缩回，按同一尺寸再请求一次，最小尺寸若回到原值就收回原宽度。
+            selector.resize(900, 260);
+            QTest::qWait(30);
+            const auto after = snapshot();
+            for (const QString &name : names)
+                QVERIFY2(after.second.value(name) == before.second.value(name),
+                         qPrintable(name + QStringLiteral(" visibility")));
+            for (const QString &name : names) {
+                if (!before.second.value(name)) continue; // 隐藏控件的几何没有意义
+                QVERIFY2(after.first.value(name) == before.first.value(name),
+                         qPrintable(QStringLiteral("%1 geometry %2,%3 %4x%5 != %6,%7 %8x%9").arg(name)
+                                        .arg(after.first.value(name).x()).arg(after.first.value(name).y())
+                                        .arg(after.first.value(name).width()).arg(after.first.value(name).height())
+                                        .arg(before.first.value(name).x()).arg(before.first.value(name).y())
+                                        .arg(before.first.value(name).width()).arg(before.first.value(name).height())));
             }
-            return std::make_pair(rects, shown);
         };
-        const auto before = snapshot();
-        QVERIFY(before.second.value(QStringLiteral("autoRecover")));
-        QVERIFY(before.second.value(QStringLiteral("EndpointBadge")));
 
-        selector.setSimplePresentation(true);
-        QTest::qWait(30);
-        selector.setSimplePresentation(false);
-        QTest::qWait(30);
+        // 串口页：主行加高级区的四个标签和字段。
+        auto *recover = selector.findChild<QCheckBox *>(QStringLiteral("autoRecover"));
+        auto *badge = selector.findChild<QLabel *>(QStringLiteral("EndpointBadge"));
+        QVERIFY(recover && badge && recover->isVisible() && badge->isVisible());
+        roundTrip({QStringLiteral("serial.port"), QStringLiteral("serial.baud"),
+                   QStringLiteral("serial.portLabel"), QStringLiteral("serial.baudLabel"),
+                   QStringLiteral("endpointAction"), QStringLiteral("EndpointBadge"),
+                   QStringLiteral("autoRecover"), QStringLiteral("advancedToggle"),
+                   QStringLiteral("portType"), QStringLiteral("portTypeLabel"),
+                   QStringLiteral("serial.bits"), QStringLiteral("serial.bitsLabel"),
+                   QStringLiteral("serial.parity"), QStringLiteral("serial.parityLabel"),
+                   QStringLiteral("serial.stop"), QStringLiteral("serial.stopLabel"),
+                   QStringLiteral("serial.flow"), QStringLiteral("serial.flowLabel")});
+        if (QTest::currentTestFailed()) return;
         QVERIFY(!selector.simplePresentation());
-        // 顶层窗口不会自己缩回，按同一尺寸再请求一次，最小尺寸若回到原值就收回原宽度。
-        selector.resize(900, 120);
-        QTest::qWait(30);
+        QVERIFY(!selector.findChild<QLabel *>(QStringLiteral("serial.portLabel"))->property("simpleCaption").toBool());
+        QVERIFY(!selector.findChild<QPushButton *>(QStringLiteral("endpointAction"))->property("simple").toBool());
 
-        const auto after = snapshot();
-        for (const QString &name : names)
-            QVERIFY2(after.second.value(name) == before.second.value(name), qPrintable(name + QStringLiteral(" visibility")));
-        for (const QString &name : names) {
-            QVERIFY2(after.first.value(name) == before.first.value(name),
-                     qPrintable(QStringLiteral("%1 geometry %2,%3 %4x%5 != %6,%7 %8x%9").arg(name)
-                                    .arg(after.first.value(name).x()).arg(after.first.value(name).y())
-                                    .arg(after.first.value(name).width()).arg(after.first.value(name).height())
-                                    .arg(before.first.value(name).x()).arg(before.first.value(name).y())
-                                    .arg(before.first.value(name).width()).arg(before.first.value(name).height())));
-        }
-        auto *label = selector.findChild<QLabel *>(QStringLiteral("serial.portLabel"));
-        QVERIFY(!label->property("simpleCaption").toBool());
-        auto *action = selector.findChild<QPushButton *>(QStringLiteral("endpointAction"));
-        QVERIFY(!action->property("simple").toBool());
+        // TCP 服务端页：「客户端上限」五个字不能被主行的列宽挤窄。
+        draft.kind = PortDraft::TcpServer;
+        selector.setDraft(draft);
+        QTest::qWait(30);
+        roundTrip({QStringLiteral("server.address"), QStringLiteral("server.port"),
+                   QStringLiteral("server.addressLabel"), QStringLiteral("server.portLabel"),
+                   QStringLiteral("server.clients"), QStringLiteral("server.clientsLabel"),
+                   QStringLiteral("portType"), QStringLiteral("portTypeLabel"),
+                   QStringLiteral("endpointAction")});
+        if (QTest::currentTestFailed()) return;
+
+        // TCP 客户端页：连接超时。
+        draft.kind = PortDraft::TcpClient;
+        selector.setDraft(draft);
+        QTest::qWait(30);
+        roundTrip({QStringLiteral("client.host"), QStringLiteral("client.port"),
+                   QStringLiteral("client.hostLabel"), QStringLiteral("client.portLabel"),
+                   QStringLiteral("client.timeout"), QStringLiteral("client.timeoutLabel")});
     }
 
     // 串口行只有下拉框，网络行还有数字框。数字框不能因为内嵌编辑框再垫一层

@@ -296,7 +296,6 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
 
     // Main row: every parameter needed to connect stays on one line, no selection step.
     auto *row = new QHBoxLayout;
-    m_mainRow = row;
     row->setSpacing(5);
     m_badge = new QLabel;
     m_badge->setObjectName("EndpointBadge");
@@ -312,7 +311,23 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
         m_type->addItem(portKindName(kind), kind);
     fitComboToItems(m_type);
     m_type->setToolTip(tr("端点类型；切换后参数随之更换"));
-    row->addWidget(m_type);
+    // 类型框也有自己的格子：精简排法里「类型」写在它上方；专家排法里标签隐藏，格子不占位置。
+    auto *typeCell = new QWidget;
+    auto *typeLayout = new QBoxLayout(QBoxLayout::LeftToRight, typeCell);
+    typeLayout->setContentsMargins(0, 0, 0, 0);
+    typeLayout->setSpacing(CellExpertSpacing);
+    auto *typeCaption = new QLabel(tr("类型"));
+    typeCaption->setObjectName(m_type->objectName() + "Label");
+    typeCaption->setBuddy(m_type);
+    typeCaption->hide();
+    typeLayout->addWidget(typeCaption);
+    typeLayout->addWidget(m_type);
+    QSizePolicy typePolicy = typeCell->sizePolicy();
+    typePolicy.setHorizontalPolicy(m_type->sizePolicy().horizontalPolicy());
+    typeCell->setSizePolicy(typePolicy);
+    row->addWidget(typeCell);
+    m_captions.append({typeCaption, typeLayout, typeCaption->text(), QString(),
+                       typeCaption->alignment(), true});
 
     m_pages = new QStackedWidget;
     row->addWidget(m_pages, 1);
@@ -323,7 +338,8 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     // 它们按当前文字收紧，右缘跟着这一行的右端，数字变长再把框撑开。
     // 每对「标签 + 字段」装进一个无边距的格子：专家模式横排（间距与页内一致，位置不变），
     // 精简模式竖排（标签在上），见 setSimplePresentation。
-    enum Column { Lead, Trail, Plain };
+    // Advanced：高级区的标签，右对齐、保持自然宽度，不参加主行的列宽。
+    enum Column { Lead, Trail, Plain, Advanced };
     const auto addInlineLabel = [&](QHBoxLayout *target, const QString &text,
                                     QWidget *field, Column column = Trail,
                                     const QString &simpleText = QString()) {
@@ -333,6 +349,8 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
         if (column == Lead) {
             label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
             m_leadLabels.append(label);
+        } else if (column == Advanced) {
+            label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         } else if (column == Trail) {
             // 右对齐：标签文字贴着输入框，列宽仍取最宽的那一个。
             label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -469,15 +487,15 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     advancedLayout->addWidget(m_advancedPages);
 
     auto *serialMore = makePage(m_advancedPages);
-    addInlineLabel(serialMore, tr("数据位"), addChoice("serial.bits", {"5", "6", "7", "8"}));
-    addInlineLabel(serialMore, tr("校验"), addChoice("serial.parity", {"None", "Even", "Odd", "Mark", "Space"}));
-    addInlineLabel(serialMore, tr("停止位"), addChoice("serial.stop", {"1", "1.5", "2"}));
-    addInlineLabel(serialMore, tr("流控"), addChoice("serial.flow", {"None", "RTS/CTS", "XON/XOFF"}));
+    addInlineLabel(serialMore, tr("数据位"), addChoice("serial.bits", {"5", "6", "7", "8"}), Advanced);
+    addInlineLabel(serialMore, tr("校验"), addChoice("serial.parity", {"None", "Even", "Odd", "Mark", "Space"}), Advanced);
+    addInlineLabel(serialMore, tr("停止位"), addChoice("serial.stop", {"1", "1.5", "2"}), Advanced);
+    addInlineLabel(serialMore, tr("流控"), addChoice("serial.flow", {"None", "RTS/CTS", "XON/XOFF"}), Advanced);
     serialMore->addStretch();
 
     auto *clientMore = makePage(m_advancedPages);
     auto *timeout = addNumber("client.timeout", 100, 60000);
-    addInlineLabel(clientMore, tr("连接超时"), timeout);
+    addInlineLabel(clientMore, tr("连接超时"), timeout, Advanced);
     // 单位放在输入框外：框内后缀会在清空输入时跟着数字一起消失，读数也不干净；
     // 框外灰调小标签与面板里其它说明文字同风格，紧贴输入框右侧。
     auto *timeoutUnit = new QLabel(tr("ms"));
@@ -486,7 +504,7 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
     clientMore->addStretch();
 
     auto *serverMore = makePage(m_advancedPages);
-    addInlineLabel(serverMore, tr("客户端上限"), addNumber("server.clients", 1, 64));
+    addInlineLabel(serverMore, tr("客户端上限"), addNumber("server.clients", 1, 64), Advanced);
     m_peerHint = new QLabel(tr("暂无客户端；启动监听后在此管理连接与发送目标。"));
     m_peerHint->setObjectName("Muted");
     serverMore->addWidget(m_peerHint);
@@ -583,6 +601,8 @@ void PortSelectorWidget::setSimplePresentation(bool simple)
         caption.cell->setSpacing(simple ? CellSimpleSpacing : CellExpertSpacing);
         if (auto *distributed = dynamic_cast<DistributedLabel *>(caption.label))
             distributed->setDistributed(!simple);
+        if (caption.simpleOnly)
+            caption.label->setVisible(simple);
         if (!caption.simpleText.isEmpty())
             caption.label->setText(simple ? caption.simpleText : caption.expertText);
         caption.label->setAlignment(simple ? Qt::Alignment(Qt::AlignLeft | Qt::AlignVCenter)
@@ -593,12 +613,6 @@ void PortSelectorWidget::setSimplePresentation(bool simple)
     m_badge->setVisible(!simple);
     m_framingPanel->setVisible(!simple);
     syncAutoRecover();
-    // 类型框不带标签，竖排时跟字段的下沿对齐，不顶在标签旁边。
-    // 重新插入而不是 setAlignment(0)：后者会把默认的垂直居中变成顶对齐，专家几何就变了。
-    const int typeIndex = m_mainRow->indexOf(m_type);
-    m_mainRow->removeWidget(m_type);
-    m_mainRow->insertWidget(typeIndex, m_type, 0,
-                            simple ? Qt::Alignment(Qt::AlignBottom) : Qt::Alignment());
     setStyledProperty(m_action, "simple", simple);
     m_action->setMinimumWidth(simple ? SimpleActionMinWidth : ActionMinWidth);
     fitHuggingFields();
