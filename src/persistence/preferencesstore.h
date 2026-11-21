@@ -23,6 +23,8 @@ public:
     QVariant value(const QString &key, const QVariant &fallback = {}) const;
     // 键是否写过。空字符串也算写过，不能用 value() 的空回退值来判断。
     bool contains(const QString &key) const;
+    // 底层配置里一个键都没有（全新安装）。
+    bool isEmpty() const;
     void setValue(const QString &key, const QVariant &value);
     // 删除一个键（清场用）。与 setValue(key, QVariant()) 不等价：后者留下 @Invalid()，
     // 读回来是"无效值"而不是"默认值"，toBool() 会得到 false。

@@ -68,6 +68,11 @@ bool PreferencesStore::contains(const QString &key) const
     return m_settings->contains(key);
 }
 
+bool PreferencesStore::isEmpty() const
+{
+    return m_settings->allKeys().isEmpty();
+}
+
 void PreferencesStore::setValue(const QString &key, const QVariant &value)
 {
     // 显示偏好不带 sync：QSettings 在自身析构（即应用退出）时统一落盘，

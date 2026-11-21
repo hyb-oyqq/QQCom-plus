@@ -9,6 +9,7 @@
 #include "ui/common/endpointalertstate.h"
 #include "ui/common/endpointformat.h"
 #include "ui/common/payloadcodec.h"
+#include "ui/common/uimode.h"
 #include "ui/panels/commands/commandpanel.h"
 #include "ui/panels/commands/commandtablewidget.h"
 #include "ui/panels/sending/sendpanel.h"
@@ -1386,6 +1387,109 @@ private slots:
         // 用例按浅色样式表里的具体颜色断言。进程钉在亮色上，不跟本机的深色系统走。
         // 外观用例会切走，cleanup 再钉回来。
         AppTheme::setMode(AppTheme::Mode::Light);
+    }
+
+    // 精简模式上线后，没有 window/expertMode 的新窗口会按配置内容判定。现有用例都按专家布局
+    // 断言，所以每个用例开始前把模式钉在专家；cleanup() 会把这个键清掉。
+    void init()
+    {
+        const QString ini = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            + QStringLiteral("/preferences.ini");
+        PreferencesStore store(nullptr, ini);
+        store.setValue(QString::fromLatin1(UiMode::ExpertModeKey), true);
+        store.sync();
+    }
+
+    void initialExpertModeFollowsStoredContent()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString key = QString::fromLatin1(UiMode::ExpertModeKey);
+        {
+            const QString ini = directory.filePath(QStringLiteral("empty.ini"));
+            PreferencesStore store(nullptr, ini);
+            QVERIFY(store.isEmpty());
+            QVERIFY(!UiMode::initialExpertMode(&store));
+            QVERIFY(store.contains(key));
+            QVERIFY(!store.value(key).toBool());
+            QVERIFY(!store.isEmpty());
+        }
+        {
+            const QString ini = directory.filePath(QStringLiteral("legacy.ini"));
+            PreferencesStore store(nullptr, ini);
+            store.setValue(QStringLiteral("endpoint/A"), QVariantMap{{QStringLiteral("kind"), 0}});
+            store.sync();
+            QVERIFY(!store.isEmpty());
+            QVERIFY(UiMode::initialExpertMode(&store));
+            QVERIFY(store.contains(key));
+            QVERIFY(store.value(key).toBool());
+        }
+        {
+            const QString ini = directory.filePath(QStringLiteral("saved-simple.ini"));
+            PreferencesStore store(nullptr, ini);
+            store.setValue(QStringLiteral("endpoint/A"), QVariantMap{{QStringLiteral("kind"), 0}});
+            store.setValue(key, false);
+            QVERIFY(!UiMode::initialExpertMode(&store));
+            QVERIFY(!store.value(key).toBool());
+        }
+        {
+            const QString ini = directory.filePath(QStringLiteral("saved-expert.ini"));
+            PreferencesStore store(nullptr, ini);
+            store.setValue(key, true);
+            QVERIFY(UiMode::initialExpertMode(&store));
+            QVERIFY(store.value(key).toBool());
+        }
+    }
+
+    void expertModeToggleInStatusBar()
+    {
+        const QString key = QString::fromLatin1(UiMode::ExpertModeKey);
+        {
+            MainWindow window;
+            showForSettings(window);
+            auto *toggle = window.findChild<QToolButton *>(QStringLiteral("expertMode"));
+            QVERIFY(toggle);
+            QCOMPARE(toggle->text(), QStringLiteral("专家模式"));
+            QCOMPARE(toggle->toolTip(), QStringLiteral("打开：全功能界面；关闭：精简界面"));
+            QVERIFY(toggle->isCheckable());
+            QVERIFY(toggle->isChecked());
+            QVERIFY(window.isExpertMode());
+
+            auto *pinChip = window.findChild<QWidget *>(QStringLiteral("StatusPin"));
+            auto *expertChip = window.findChild<QWidget *>(QStringLiteral("StatusExpert"));
+            QVERIFY(pinChip && expertChip);
+            QVERIFY(expertChip->isAncestorOf(toggle));
+            QCOMPARE(expertChip->height(), pinChip->height());
+            const int gap = expertChip->mapTo(&window, QPoint(0, 0)).x()
+                - pinChip->mapTo(&window, QPoint(pinChip->width(), 0)).x();
+            QCOMPARE(gap, 6);
+
+            QSignalSpy changes(&window, &MainWindow::expertModeChanged);
+            toggle->click();
+            QVERIFY(!window.isExpertMode());
+            QVERIFY(!toggle->isChecked());
+            QCOMPARE(changes.size(), 1);
+            QCOMPARE(changes.at(0).at(0).toBool(), false);
+            QVERIFY(!window.preferencesStore()->value(key).toBool());
+            window.preferencesStore()->sync();
+        }
+        // init() 只在用例开始写过一次：重建的窗口读到的是上面写下的 false。
+        MainWindow reopened;
+        QVERIFY(!reopened.isExpertMode());
+        auto *toggle = reopened.findChild<QToolButton *>(QStringLiteral("expertMode"));
+        QVERIFY(toggle && !toggle->isChecked());
+    }
+
+    void automationStateReportsExpertMode()
+    {
+        MainWindow window;
+        QVERIFY(window.executeAutomationTool("qqcom_get_state", {}).value("expertMode").toBool());
+        window.applyExpertMode(false);
+        const auto off = window.executeAutomationTool("qqcom_get_state", {});
+        QVERIFY(off.contains("expertMode"));
+        QVERIFY(!off.value("expertMode").toBool());
+        window.applyExpertMode(true);
+        QVERIFY(window.executeAutomationTool("qqcom_get_state", {}).value("expertMode").toBool());
     }
 
     void payload_data()
@@ -3247,7 +3351,7 @@ private slots:
                  // 收起 / 把窗口拖小之后不还原，下一个用例就在"面板已收起"的前提下断言。
                  // （commandPanel/expanded 由 CommandPanel::savePreferences 写入，属既有遗漏。）
                  "window/geometry", "window/width", "window/height", "window/stayOnTop",
-                 "window/colorScheme",
+                 "window/colorScheme", "window/expertMode",
                  "commandPanel/expanded", "commandPanel/contentWrap", "commandPanel/currentSet",
                  // 设置窗口的日志页与更新页会落盘这些键，不清掉会改变后续用例的默认状态。
                  "traffic/record", "traffic/recordPath",

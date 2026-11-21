@@ -12,6 +12,7 @@
 #include "ui/common/apptheme.h"
 #include "ui/common/endpointalertstate.h"
 #include "ui/common/tintedicon.h"
+#include "ui/common/uimode.h"
 #include "discovery/portdiscoveryservice.h"
 #include "persistence/preferencesstore.h"
 
@@ -27,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QSignalBlocker>
 #include <QImage>
 #include <QResizeEvent>
 #include <QSplitter>
@@ -196,6 +198,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     auto *preferences = new PreferencesStore(this);
     m_preferences = preferences;
+    // 必须早于任何面板的 setPreferences：它们会往偏好里写键，空配置就判不出来了。
+    m_expertMode = UiMode::initialExpertMode(preferences);
     auto *discovery = new PortDiscoveryService(this);
     m_discovery = discovery;
     const auto reloadHistory = [this, preferences] {
@@ -670,6 +674,25 @@ MainWindow::MainWindow(QWidget *parent)
         m_stayOnTop->setChecked(true);
     else
         setStayOnTop(false);
+
+    auto *expertChip = makeActionChip(QStringLiteral("StatusExpert"), 1, 1);
+    m_expertToggle = new QToolButton;
+    m_expertToggle->setObjectName(QStringLiteral("expertMode"));
+    m_expertToggle->setText(tr("专家模式"));
+    m_expertToggle->setToolTip(tr("打开：全功能界面；关闭：精简界面"));
+    m_expertToggle->setAccessibleName(tr("专家模式"));
+    m_expertToggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_expertToggle->setCheckable(true);
+    m_expertToggle->setChecked(m_expertMode);
+    prepareAction(m_expertToggle);
+    expertChip->layout()->addWidget(m_expertToggle);
+    tools->layout()->addWidget(expertChip);
+    // 被拒绝时把勾拨回去；拨回会再发一次 toggled，借 blockSignals 避开。
+    connect(m_expertToggle, &QToolButton::toggled, this, [this](bool checked) {
+        if (requestExpertMode(checked)) return;
+        const QSignalBlocker blocker(m_expertToggle);
+        m_expertToggle->setChecked(m_expertMode);
+    });
 
     ui->statusbar->addWidget(status, 1);
 
@@ -1285,6 +1308,25 @@ void MainWindow::setStayOnTop(bool on)
     }
     if (m_preferences)
         m_preferences->setValue(QStringLiteral("window/stayOnTop"), on);
+}
+
+bool MainWindow::requestExpertMode(bool expert)
+{
+    applyExpertMode(expert);
+    return true;
+}
+
+void MainWindow::applyExpertMode(bool expert)
+{
+    const bool changed = m_expertMode != expert;
+    m_expertMode = expert;
+    if (m_preferences)
+        m_preferences->setValue(QString::fromLatin1(UiMode::ExpertModeKey), expert);
+    if (m_expertToggle && m_expertToggle->isChecked() != expert) {
+        const QSignalBlocker blocker(m_expertToggle);
+        m_expertToggle->setChecked(expert);
+    }
+    if (changed) emit expertModeChanged(expert);
 }
 
 void MainWindow::updateEndpointStatus()

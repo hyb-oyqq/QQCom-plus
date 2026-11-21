@@ -121,7 +121,8 @@ QJsonObject MainWindow::automationState() const
                                  {"droppedBytes", QString::number(m_droppedBytes)}}},
         {"bridge", QJsonObject{{"enabled", link.enabled}, {"direction", QStringList{"A-to-B", "B-to-A", "both"}.value(link.direction)}}},
         {"send", m_sender->automationState()}, {"traffic", m_traffic->automationState()},
-        {"commandsExpanded", m_commandPanel && m_commandPanel->isExpanded()}};
+        {"commandsExpanded", m_commandPanel && m_commandPanel->isExpanded()},
+        {"expertMode", m_expertMode}};
 }
 
 QJsonObject MainWindow::executeAutomationTool(const QString &name, const QJsonObject &arguments)

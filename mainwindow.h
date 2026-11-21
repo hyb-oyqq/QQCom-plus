@@ -77,8 +77,15 @@ public:
     void recordUpdateCheck(const QString &summary);
     // 镜像测试结果转给开着的设置窗口；窗口没开就丢弃。
     void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+    // 当前界面模式：专家是全功能界面，否则是精简界面。
+    bool isExpertMode() const { return m_expertMode; }
+    // 用户发起的切换入口（状态栏开关）。可以被拒绝，返回是否已切换。
+    bool requestExpertMode(bool expert);
+    // 直接落实模式：记下状态与偏好、对齐状态栏开关并发出 expertModeChanged。不做任何拦截。
+    void applyExpertMode(bool expert);
 
 signals:
+    void expertModeChanged(bool expert);
     // 按已保存的线路检查（设置窗口之外的入口用）。
     void updateCheckRequested();
     // 设置窗口「立即检查」：按更新页上暂存、尚未「确定」的线路和规范化前缀检查这一次，不写偏好。
@@ -227,6 +234,8 @@ private:
     QFrame *m_endpointDot[2] = {nullptr, nullptr};
     QToolButton *m_stayOnTop = nullptr;
     QToolButton *m_colorScheme = nullptr;
+    QToolButton *m_expertToggle = nullptr;
+    bool m_expertMode = true;
     QAction *m_schemeActions[3] = {};
     QPointer<SettingsDialog> m_settingsDialog;
     bool m_updatesAvailable = false;

@@ -24,6 +24,7 @@ SOURCES += \
     $$PWD/common/endpointalertstate.cpp \
     $$PWD/common/endpointformat.cpp \
     $$PWD/common/styledialogs.cpp \
+    $$PWD/common/uimode.cpp \
     $$PWD/settings/settingsdialog.cpp \
     $$PWD/settings/basicsettingspages.cpp \
     $$PWD/settings/logsettingspage.cpp \
@@ -42,6 +43,7 @@ HEADERS += \
     $$PWD/common/rowmetrics.h \
     $$PWD/common/stylehelpers.h \
     $$PWD/common/styledialogs.h \
+    $$PWD/common/uimode.h \
     $$PWD/panels/commands/commandpanel.h \
     $$PWD/panels/commands/commandtablewidget.h \
     $$PWD/panels/commands/exportgroupsdialog.h \
