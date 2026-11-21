@@ -9,6 +9,7 @@ class PreferencesStore;
 class SettingsPage;
 class TrafficPanel;
 class QAbstractButton;
+class QAction;
 class QDialogButtonBox;
 class QListWidget;
 class QPushButton;
@@ -20,6 +21,8 @@ struct SettingsContext {
     PreferencesStore *preferences = nullptr;
     TrafficPanel *traffic = nullptr;
     QAbstractButton *stayOnTop = nullptr;
+    QAction *clearOnEnter = nullptr; // 发送区「回车清空」
+    QAction *commandWrap = nullptr;  // 快捷指令表「换行」
     std::function<QString()> colorScheme;                // "light" | "dark" | "system"
     std::function<void(const QString &)> setColorScheme; // 应用并保存
     QString currentVersion;       // 更新页显示

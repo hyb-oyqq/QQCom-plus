@@ -32,7 +32,7 @@ class QPushButton;
 class QStackedWidget;
 class QTimer;
 
-// 设置窗口绑定的显示命令（与面板菜单里是同一批 QAction，唯一真源）。
+// 设置窗口绑定的显示命令（与顶栏门面是同一批 QAction，唯一真源）。
 struct TrafficSettingsActions {
     QAction *prefix, *showAnsi, *prefixTimestamp, *prefixLength, *alwaysShowHex, *autoWrap,
         *showInfo, *showWarning, *showError, *showState, *record, *openLog;
@@ -124,7 +124,7 @@ private:
     // 折叠按钮的文字：状态 + 生效条件数，收起时也能一眼看出"当前在过滤"。
     void refreshFilterToggle();
     int activeFlagCount() const;
-    // 过滤开关的完整汇总：方向两项来自顶栏 FilterFlags，事件四项来自显示设置菜单的
+    // 过滤开关的完整汇总：方向两项来自顶栏 FilterFlags，事件四项来自设置窗口里的
     // QAction。两项分住两处是"顶栏腾位置"的结果，汇总只此一处——其余代码一律读它，
     // 不再各自记"哪项在哪"。
     FilterFlagsState filterFlagsState() const;
@@ -189,7 +189,7 @@ private:
     QAction *m_showWarningAction = nullptr;
     QAction *m_showErrorAction = nullptr;
     QAction *m_showStateAction = nullptr;
-    // 纯数据下菜单强制取消勾选，仍保存有前缀时的选择供恢复与持久化。
+    // 纯数据下命令强制取消勾选，仍保存有前缀时的选择供恢复与持久化。
     bool m_eventChoices[4] = {true, true, true, true}; // info / warning / error / state
     bool m_eventOptionsActive = true;
     // 指令面板切换按钮
@@ -197,7 +197,7 @@ private:
     // 折叠状态用显式标志而不是 isVisible()：窗口整体隐藏时 isVisible() 恒为假，
     // 记忆状态会跟着被读错。
     bool m_filterExpanded = true;
-    // A/B 端点开关紧挨过滤按钮，使能时为黄；其余显示选项在「设置」菜单。
+    // A/B 端点开关紧挨过滤按钮，使能时为黄；其余显示选项在设置窗口。
     QPushButton *m_portAButton;
     QPushButton *m_portBButton;
     // 行内容开关。关掉「显示前缀」后进入纯数据：行号、时间、长度、端口方向和 HEX 对照

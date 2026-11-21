@@ -8,6 +8,7 @@
 #include "domain/commanditem.h"
 #include "ui/common/styledialogs.h"
 #include "ui/common/tintedicon.h"
+#include <QAction>
 #include <QComboBox>
 #include <QDialog>
 #include <QHBoxLayout>
@@ -74,21 +75,19 @@ void CommandPanel::setupUi()
     m_renameSetButton->setObjectName(QStringLiteral("renameCommandSet"));
     m_importButton = new QPushButton(tr("导入"), m_topBarWidget);
     m_exportButton = new QPushButton(tr("导出"), m_topBarWidget);
-    // 跟监视区顶栏的「换行」同一套：勾选是琥珀，图标随勾选从灰换成深琥珀。
+    // 内容换行是低频项，只作为命令放在设置窗口「发送」页，分组栏不再占位置。
     // 默认不勾。指令列表以密行为主，长指令要折行时再打开。
-    m_wrapButton = new QPushButton(tr("换行"), m_topBarWidget);
-    m_wrapButton->setObjectName(QStringLiteral("commandContentWrap"));
-    m_wrapButton->setCheckable(true);
-    m_wrapButton->setIconSize(QSize(14, 14));
-    m_wrapButton->setToolTip(tr("发送框单行显示，过长内容末尾省略。点击后按列宽自动换行"));
-    bindToggleIcon(m_wrapButton, QStringLiteral(":/icons/wrap.svg"), 14);
+    m_wrapAction = new QAction(tr("快捷指令换行"), this);
+    m_wrapAction->setObjectName(QStringLiteral("commandContentWrap"));
+    m_wrapAction->setCheckable(true);
+    m_wrapAction->setToolTip(tr("发送框单行显示，过长内容末尾省略。勾选后按列宽自动换行"));
 
     connect(m_addSetButton, &QPushButton::clicked, this, &CommandPanel::onAddSetClicked);
     connect(m_removeSetButton, &QPushButton::clicked, this, &CommandPanel::onRemoveSetClicked);
     connect(m_renameSetButton, &QPushButton::clicked, this, &CommandPanel::onRenameSetClicked);
     connect(m_importButton, &QPushButton::clicked, this, &CommandPanel::onImportClicked);
     connect(m_exportButton, &QPushButton::clicked, this, &CommandPanel::onExportClicked);
-    connect(m_wrapButton, &QPushButton::toggled, this, &CommandPanel::onContentWrapToggled);
+    connect(m_wrapAction, &QAction::toggled, this, &CommandPanel::onContentWrapToggled);
 
     topBar->addWidget(new QLabel(tr("分组:"), m_topBarWidget));
     topBar->addWidget(m_setComboBox);
@@ -96,7 +95,6 @@ void CommandPanel::setupUi()
     topBar->addWidget(m_removeSetButton);
     topBar->addWidget(m_renameSetButton);
     topBar->addStretch();
-    topBar->addWidget(m_wrapButton);
     topBar->addWidget(m_importButton);
     topBar->addWidget(m_exportButton);
 
@@ -353,10 +351,10 @@ void CommandPanel::onExportClicked()
 void CommandPanel::onContentWrapToggled(bool wrap)
 {
     if (m_commandTable) m_commandTable->setContentWordWrap(wrap);
-    if (m_wrapButton) {
-        m_wrapButton->setToolTip(wrap
-            ? tr("发送框按列宽自动换行。点击后改回单行，过长内容末尾省略")
-            : tr("发送框单行显示，过长内容末尾省略。点击后按列宽自动换行"));
+    if (m_wrapAction) {
+        m_wrapAction->setToolTip(wrap
+            ? tr("发送框按列宽自动换行。取消勾选后改回单行，过长内容末尾省略")
+            : tr("发送框单行显示，过长内容末尾省略。勾选后按列宽自动换行"));
     }
     savePreferences();
 }
@@ -501,8 +499,8 @@ void CommandPanel::loadPreferences()
     setExpanded(expanded);
 
     // 没有记过时保持单行。记过的按上次的选择恢复。
-    if (m_wrapButton && m_wrapButton->isChecked() != wrap)
-        m_wrapButton->setChecked(wrap);
+    if (m_wrapAction && m_wrapAction->isChecked() != wrap)
+        m_wrapAction->setChecked(wrap);
 
     m_loading = false;
 }
@@ -519,6 +517,6 @@ void CommandPanel::savePreferences()
     // 保存当前选中的指令集
     m_preferences->setValue("commandPanel/currentSet",
                             m_setComboBox->currentData().toString());
-    if (m_wrapButton)
-        m_preferences->setValue(QStringLiteral("commandPanel/contentWrap"), m_wrapButton->isChecked());
+    if (m_wrapAction)
+        m_preferences->setValue(QStringLiteral("commandPanel/contentWrap"), m_wrapAction->isChecked());
 }

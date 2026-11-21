@@ -7,7 +7,6 @@
 #include "ui/common/combometrics.h"
 #include "ui/common/endpointformat.h"
 #include "ui/common/rowmetrics.h"
-#include "ui/common/stayopenmenu.h"
 #include "ui/common/tintedicon.h"
 #include "ui/common/apptheme.h"
 #include "ui/common/styledialogs.h"
@@ -26,7 +25,6 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSaveFile>
@@ -143,31 +141,27 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
 
     // 方向开关（RX / TX）就住在折叠按钮旁边（用户钦定）：它们**不进可折叠的第二行**，
     // 这样条件条收起来时这两个开关仍在原位。事件类型（信息/警告/错误/状态）在显示设置
-    // 菜单里——切换频次低得多，且与那批行内容开关同类，放一起更顺（用户钦定）。
+    // 设置窗口里——切换频次低得多，且与那批行内容开关同类，放一起更顺（用户钦定）。
     m_flags = new FilterFlags(this);
     top->addWidget(m_flags);
 
     // 顶栏剩下的按钮仍留在原来的视觉位置（右端）：中间的空档留给过滤条上的条件。
     top->addStretch(1);
 
-    // 日志设置：行内容开关收进菜单，顶栏只留一个入口。
+    // 行内容与日志的开关不再占顶栏：它们是设置窗口「数据显示」「日志」页里的命令，
+    // 这里只创建并持有 QAction（objectName、提示、联动不变），顶栏门面和设置页都绑在它们上。
     // 方向与事件开关不在这里——它们管的是"哪些行进来"，不是外观：方向常驻顶栏，
-    // 事件（信息/警告/错误/状态）与上面那批"显示哪些行类型"的项一起留在这个菜单里。
-    auto *settings = new QPushButton(tr("设置"));
-    settings->setObjectName("displaySettings");
-    setMutedIcon(settings, QStringLiteral(":/icons/cog.svg"), BarIconSize);
-    settings->setToolTip(tr("显示前缀、颜色、HEX、换行、信息、警告、错误、状态，以及记录到文件"));
-    auto *displayMenu = new StayOpenMenu(settings);
+    // 事件（信息/警告/错误/状态）与上面那批"显示哪些行类型"的项一起放在设置窗口里。
     // 行内容开关：控制台语义，全部在消息到达时生效，已固化的行不重排。
-    const auto rowToggle = [this, &displayMenu](const char *name, const QString &text, bool checked) {
-        auto *action = displayMenu->addAction(text);
+    const auto rowToggle = [this](const char *name, const QString &text, bool checked) {
+        auto *action = new QAction(text, this);
         action->setObjectName(QString::fromLatin1(name));
         action->setCheckable(true);
         action->setChecked(checked);
         connect(action, &QAction::toggled, this, &TrafficPanel::updateFilter);
         return action;
     };
-    // 菜单用完整名。顶栏四个按钮仍是短名，写在 ViewToggles::bind，避免把顶栏撑开。
+    // 设置窗口用完整名。顶栏四个按钮仍是短名，写在 ViewToggles::bind，避免把顶栏撑开。
     m_prefixAction = rowToggle("prefix", tr("显示前缀"), true);
     m_prefixAction->setToolTip(tr(
         "勾上后每条另起一行，并显示端口、收发方向、时间和长度。"
@@ -185,14 +179,12 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         "例如 ESC[36;22m 后面的字按青色显示，22 只取消加粗。"
         "关掉后，颜色前后缀按原文显示，正文不再上色。"
         "HEX 对照是这条记录的原始字节，不跟着屏幕上的替换字符和续接记号变。"));
-    displayMenu->addSeparator();
     m_prefixLineNumberAction = rowToggle("prefixLineNumber", tr("前缀行号"), true);
     m_prefixLineNumberAction->setVisible(false);
     m_prefixTimestampAction = rowToggle("prefixTimestamp", tr("前缀时间戳"), true);
     m_prefixTimestampAction->setToolTip(tr("每条记录显示到达时间，精确到毫秒"));
     m_prefixLengthAction = rowToggle("prefixLength", tr("前缀数据长度"), true);
     m_prefixLengthAction->setToolTip(tr("在方向后面显示本条字节数，写成 [12B]"));
-    displayMenu->addSeparator();
     m_alwaysShowHexAction = rowToggle("alwaysShowHex", tr("始终显示HEX"), false);
     m_alwaysShowHexAction->setToolTip(tr(
         "在数据行下面另起一行显示 HEX 对照。显示格式已经是 HEX 时不再重复。"
@@ -209,9 +201,8 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         m_text->setLineWrapping(wrap);
         savePreferences();
     });
-    displayMenu->addSeparator();
     // 事件类型开关。点了必须立刻作用到已经收到的行，不能等「应用过滤」。
-    // 前缀单字母与菜单顺序一致：I 信息、W 警告、E 错误、S 状态。
+    // 前缀单字母与设置窗口里的顺序一致：I 信息、W 警告、E 错误、S 状态。
     m_showInfoAction = rowToggle("showInfo", tr("显示信息"), true);
     m_showInfoAction->setToolTip(tr(
         "显示信息，前缀为 I。例如首次出现的 UDP 来源、接入的客户端，以及打开「提示日志」后的组帧说明。"
@@ -230,21 +221,16 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         "关闭「显示前缀」时取消勾选且不可选；打开前缀后恢复之前的选择。"));
 
     // 显示开关（前缀 / 颜色 / HEX / 换行）常驻顶栏，紧跟方向开关之后：
-    // 都是"随手切一下"的外观项目，频次高到不该藏在菜单里两步。顶上的是同一批
-    // QAction 的门面——菜单项照旧保留，两处永远一致（见 ViewToggles）。
+    // 都是"随手切一下"的外观项目，频次高到不该藏在设置窗口里两步。顶上的是同一批
+    // QAction 的门面——设置窗口「数据显示」页绑同一批命令，两处永远一致（见 ViewToggles）。
     // 插在 m_flags 之后而不是 addWidget：顶栏右端那批动作按钮的位置与顺序不动。
     // 颜色不跟前缀走：纯数据同样要决定转义是上色还是原文显示。
     m_viewToggles = new ViewToggles(this);
     m_viewToggles->bind(m_prefixAction, m_showAnsiAction, m_alwaysShowHexAction, m_autoWrapAction);
     top->insertWidget(top->indexOf(m_flags) + 1, m_viewToggles);
-    // 菜单项显示 tooltip：顶栏按钮文案为了省宽度已经收短，完整解释只在这里还留着，
-    // 不该让用户"按了才知道是什么意思"。
-    displayMenu->setToolTipsVisible(true);
-
-    displayMenu->addSeparator();
     // 记录到文件与导出都保留缓冲里的全部记录，含纯数据时屏幕上不显示的发送和事件。
     // 记录行跟随当前显示格式（HEX 模式记 HEX、文本模式记文本）。
-    m_recordAction = displayMenu->addAction(tr("记录到文件"));
+    m_recordAction = new QAction(tr("记录到文件"), this);
     m_recordAction->setObjectName("recordTraffic");
     m_recordAction->setCheckable(true);
     connect(m_recordAction, &QAction::toggled, this, [this](bool enabled) {
@@ -252,26 +238,24 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         savePreferences();
     });
     // 打开的是正在写的那一份，不是目录。没在记录时没有当前文件，这项不可点。
-    m_openLogAction = displayMenu->addAction(tr("打开当前日志"));
+    m_openLogAction = new QAction(tr("打开当前日志"), this);
     m_openLogAction->setObjectName(QStringLiteral("openCurrentLog"));
     m_openLogAction->setToolTip(tr("用系统默认程序打开正在写入的日志文件"));
     connect(m_openLogAction, &QAction::triggered, this, &TrafficPanel::openCurrentLog);
     refreshOpenLogAction();
     // 路径一旦写入偏好，再次勾选就不再询问，所以改目录必须有自己的入口。
     // 选的是文件夹：每次记录仍另存为带时间戳的新文件，基名和扩展名沿用当前模板。
-    m_logLocationAction = displayMenu->addAction(tr("日志位置…"));
+    m_logLocationAction = new QAction(tr("日志位置…"), this);
     m_logLocationAction->setObjectName(QStringLiteral("chooseLogDirectory"));
     connect(m_logLocationAction, &QAction::triggered, this, [this] {
         const QString dir = StyleDialogs::getExistingDirectory(this, tr("日志位置"), logDirectory());
         if (!dir.isEmpty()) setLogDirectory(dir);
     });
-    m_resetLogDirectoryAction = displayMenu->addAction(tr("恢复默认位置"));
+    m_resetLogDirectoryAction = new QAction(tr("恢复默认位置"), this);
     m_resetLogDirectoryAction->setObjectName(QStringLiteral("resetLogDirectory"));
     m_resetLogDirectoryAction->setToolTip(tr("改回程序目录下的 log 文件夹"));
     connect(m_resetLogDirectoryAction, &QAction::triggered, this, &TrafficPanel::resetLogDirectory);
     refreshLogLocation();
-    settings->setMenu(displayMenu);
-    top->addWidget(settings);
 
     auto *exportButton = new QPushButton(tr("导出"));
     exportButton->setObjectName("exportTraffic");
@@ -398,7 +382,7 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
 
     connect(m_filterBar, &FilterBar::changed, this, &TrafficPanel::updateFilter);
     connect(m_flags, &FilterFlags::changed, this, &TrafficPanel::updateFilter);
-    // 重置要把常驻顶栏的方向开关与菜单里的事件开关一并复位：条件分散在两个控件里，
+    // 重置要把常驻顶栏的方向开关与设置窗口里的事件开关一并复位：条件分散在两个控件里，
     // "回到不过滤"必须是整套动作，否则会留下半套条件。
     connect(m_filterBar, &FilterBar::resetRequested, this, [this] {
         m_flags->restore(DirectionFlags());
@@ -1005,7 +989,7 @@ void TrafficPanel::loadPreferences()
         m_format->setCurrentText(format);
     // 过滤条件：filter/* 是现在的键，旧版 traffic/rx|tx|errors 作为兜底——
     // 上一版把方向开关放在显示设置里，升级后不该让用户的开关状态凭空复位。
-    // 方向两项（RX/TX）回到顶栏控件；事件四项回到显示设置的 QAction——它们各住一处，
+    // 方向两项（RX/TX）回到顶栏控件；事件四项回到设置窗口里的 QAction——它们各住一处，
     // 但共用同一套 filter/* 键，所以"条件存在哪"与"开关画在哪"互不影响。
     DirectionFlags directions;
     directions.rx = m_preferences->value("filter/rx", m_preferences->value("traffic/rx", true)).toBool();
@@ -1148,7 +1132,7 @@ void TrafficPanel::updatePortVisibility()
 FilterFlagsState TrafficPanel::filterFlagsState() const
 {
     // 条件分散在两个控件里：方向（RX/TX）在顶栏的 FilterFlags，
-    // 事件类型（信息/警告/错误/状态）在显示设置菜单的 QAction。
+    // 事件类型（信息/警告/错误/状态）在设置窗口「数据显示」页的 QAction。
     // 汇总只此一处，其余代码一律读它，不再各自记"哪项在哪"。
     const auto directions = m_flags->directions();
     FilterFlagsState flags;
@@ -1215,7 +1199,7 @@ void TrafficPanel::updateFilter()
 
 void TrafficPanel::syncEventActions()
 {
-    if (!m_showStateAction) return; // 构造期菜单尚未建完。
+    if (!m_showStateAction) return; // 构造期命令尚未建完。
     const bool enabled = m_prefixAction->isChecked();
     const QList<QAction *> actions{m_showInfoAction, m_showWarningAction, m_showErrorAction, m_showStateAction};
     for (int i = 0; i < actions.size(); ++i) {

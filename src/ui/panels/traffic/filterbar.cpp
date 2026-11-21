@@ -134,7 +134,7 @@ FilterBar::FilterBar(QWidget *parent) : QWidget(parent)
             m_case->setChecked(false);
         }
         m_suspended = true;
-        // 方向开关（顶栏）、事件开关（显示设置菜单）都不在本行里：请面板把它们一并复位，
+        // 方向开关（顶栏）、事件开关（设置窗口）都不在本行里：请面板把它们一并复位，
         // 否则"重置"会留下半套条件，比不做还难解释。
         emit resetRequested();
     });

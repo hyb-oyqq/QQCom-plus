@@ -6,6 +6,7 @@
 #include <QWidget>
 #include <QUuid>
 
+class QAction;
 class QComboBox;
 class QPushButton;
 class QVBoxLayout;
@@ -32,6 +33,8 @@ public:
     // 展开时"内容完整可见"所需的最小宽度。主窗口用它算窗口最小宽度：
     // 窗口放不下两侧面板的最小宽度时，应该变大窗口而不是压缩内容（用户钦定）。
     int expandedMinimumWidth() const { return m_expandedMinimumWidth; }
+    // 指令表内容是否按列宽换行：设置窗口「发送」页绑定它，持久化键 commandPanel/contentWrap。
+    QAction *contentWrapAction() const { return m_wrapAction; }
 
 signals:
     // 把一条指令交给组合根去发。**不带目标参数**：目标是"发送区当前选中"这一件事，
@@ -76,7 +79,7 @@ private:
     QPushButton *m_renameSetButton = nullptr;
     QPushButton *m_importButton = nullptr;
     QPushButton *m_exportButton = nullptr;
-    QPushButton *m_wrapButton = nullptr;
+    QAction *m_wrapAction = nullptr;
 
     CommandTableWidget *m_commandTable = nullptr;
     CommandSendScheduler *m_scheduler = nullptr;

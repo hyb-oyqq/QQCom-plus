@@ -1926,12 +1926,10 @@ private slots:
         for (const auto &name : {QStringLiteral("showPortA"), QStringLiteral("showPortB"),
                  QStringLiteral("trafficFormat"), QStringLiteral("filterToggle"),
                  QStringLiteral("filterFlags"), QStringLiteral("viewToggles"),
-                 QStringLiteral("displaySettings"), QStringLiteral("exportTraffic"),
+                 QStringLiteral("exportTraffic"),
                  QStringLiteral("followTraffic"), QStringLiteral("clearTraffic"),
                  QStringLiteral("commandPanelToggle")})
             QVERIFY2(row->findChild<QWidget *>(name), qPrintable(QStringLiteral("缺顶栏元素：") + name));
-        QCOMPARE(window.findChild<QPushButton *>(QStringLiteral("displaySettings"))->text(),
-                 QStringLiteral("设置"));
         QVERIFY(window.findChild<QPushButton *>(QStringLiteral("followTraffic"))->isChecked());
         QVERIFY(!window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"))->isChecked());
         QVERIFY(!window.findChild<QPushButton *>(QStringLiteral("exportTraffic"))->icon().isNull());
@@ -2379,7 +2377,7 @@ private slots:
         loop->setChecked(false);
     }
 
-    // 快捷面板顶栏的「换行」：关着时发送框单行（长指令不把行撑高），
+    // 快捷指令换行（设置窗口「发送」页里的命令）：关着时发送框单行（长指令不把行撑高），
     // 开着时按列宽折行，长指令那一行明显高于短指令。选择要记住。
     void commandContentWrapToggle()
     {
@@ -2390,16 +2388,15 @@ private slots:
         panel.show();
         QTest::qWait(30);
 
-        auto *wrap = panel.findChild<QPushButton *>(QStringLiteral("commandContentWrap"));
+        auto *wrap = panel.findChild<QAction *>(QStringLiteral("commandContentWrap"));
         auto *table = panel.findChild<CommandTableWidget *>();
         QVERIFY(wrap && table);
         QVERIFY(wrap->isCheckable());
         QVERIFY(!wrap->isChecked());
-        QCOMPARE(wrap->text(), QStringLiteral("换行"));
-        QVERIFY(!wrap->icon().isNull());
+        QCOMPARE(wrap->text(), QStringLiteral("快捷指令换行"));
         QVERIFY(!table->contentWordWrap());
-        QVERIFY2(wrap->mapTo(&panel, QPoint()).y() < table->mapTo(&panel, QPoint()).y(),
-            "换行按钮应在指令表上方");
+        // 分组栏不再放换行按钮，设置窗口才有入口。
+        QVERIFY(!panel.findChild<QPushButton *>(QStringLiteral("commandContentWrap")));
 
         CommandSet set;
         set.name = QStringLiteral("折行");
@@ -2421,7 +2418,7 @@ private slots:
             qPrintable(QStringLiteral("不换行时两行应同高：短 %1 长 %2").arg(shortOff).arg(longOff)));
         QCOMPARE(grid->item(1, 2)->toolTip(), longCmd.content);
 
-        wrap->click();
+        wrap->trigger();
         QVERIFY(wrap->isChecked());
         QVERIFY(table->contentWordWrap());
         QTest::qWait(30);
@@ -2431,7 +2428,7 @@ private slots:
         // 折行只用在绘制上，单元格里存的仍是原文，不能混进零宽字符。
         QCOMPARE(table->commandSet().commands.at(1).content, longCmd.content);
 
-        wrap->click();
+        wrap->trigger();
         QVERIFY(!table->contentWordWrap());
         QTest::qWait(30);
         QVERIFY2(qAbs(grid->rowHeight(0) - grid->rowHeight(1)) <= 6,
@@ -2447,15 +2444,15 @@ private slots:
             PreferencesStore store(nullptr, dir.filePath(QStringLiteral("wrap.ini")));
             CommandPanel remembered;
             remembered.setPreferencesStore(&store);
-            auto *againWrap = remembered.findChild<QPushButton *>(QStringLiteral("commandContentWrap"));
+            auto *againWrap = remembered.findChild<QAction *>(QStringLiteral("commandContentWrap"));
             QVERIFY(againWrap);
             QVERIFY(!againWrap->isChecked());
-            againWrap->click();
+            againWrap->trigger();
             QCOMPARE(store.value(QStringLiteral("commandPanel/contentWrap")).toBool(), true);
 
             CommandPanel restored;
             restored.setPreferencesStore(&store);
-            auto *restoredWrap = restored.findChild<QPushButton *>(QStringLiteral("commandContentWrap"));
+            auto *restoredWrap = restored.findChild<QAction *>(QStringLiteral("commandContentWrap"));
             auto *restoredTable = restored.findChild<CommandTableWidget *>();
             QVERIFY(restoredWrap && restoredTable);
             QVERIFY(restoredWrap->isChecked());
@@ -3883,7 +3880,7 @@ private slots:
             auto *format = firstTraffic.findChild<QComboBox *>(QStringLiteral("trafficFormat"));
             auto *sendFormat = firstSender.findChild<QComboBox *>(QStringLiteral("sendFormat"));
             auto *enterToSend = firstSender.findChild<QPushButton *>(QStringLiteral("enterToSend"));
-            auto *clearOnEnter = firstSender.findChild<QPushButton *>(QStringLiteral("clearOnEnter"));
+            auto *clearOnEnter = firstSender.findChild<QAction *>(QStringLiteral("clearOnEnter"));
             auto *editor = firstSender.findChild<QPlainTextEdit *>(QStringLiteral("sendEditor"));
             QVERIFY(wrap && rx && format && sendFormat && enterToSend && clearOnEnter && editor);
             wrap->setChecked(false);
@@ -3908,7 +3905,7 @@ private slots:
             QCOMPARE(secondSender.findChild<QComboBox *>(QStringLiteral("sendFormat"))->currentText(),
                      QStringLiteral("GBK"));
             QCOMPARE(secondSender.findChild<QPushButton *>(QStringLiteral("enterToSend"))->isChecked(), true);
-            QCOMPARE(secondSender.findChild<QPushButton *>(QStringLiteral("clearOnEnter"))->isChecked(), true);
+            QCOMPARE(secondSender.findChild<QAction *>(QStringLiteral("clearOnEnter"))->isChecked(), true);
             QCOMPARE(secondSender.findChild<QPlainTextEdit *>(QStringLiteral("sendEditor"))->toPlainText(),
                      QStringLiteral("01 03 00 00 00 02 C4 0B"));
             // 清空也要记住。键存在且值为空时，不能退回示例正文。
@@ -4990,19 +4987,13 @@ private slots:
             qPrintable(QStringLiteral("回车发送应在正文右侧：x=%1，正文右缘=%2")
                            .arg(enterToSend->mapTo(&window, QPoint()).x())
                            .arg(editorRight)));
-        // 自动清空跟在回车发送右侧、同一行。没开回车发送时置灰，不另占一行。
-        auto *clearOnEnter = window.findChild<QPushButton *>(QStringLiteral("clearOnEnter"));
+        // 回车清空只剩命令，界面在设置窗口。没开回车发送时置灰。
+        auto *clearOnEnter = window.findChild<QAction *>(QStringLiteral("clearOnEnter"));
         auto *repeat = window.findChild<QCheckBox *>(QStringLiteral("repeatSending"));
         QVERIFY(clearOnEnter && repeat);
         QVERIFY(!clearOnEnter->isChecked());
         QVERIFY(!clearOnEnter->isEnabled());
         const int enterMid = enterToSend->mapTo(&window, QPoint()).y() + enterToSend->height() / 2;
-        const int clearMid = clearOnEnter->mapTo(&window, QPoint()).y() + clearOnEnter->height() / 2;
-        QVERIFY2(qAbs(enterMid - clearMid) <= 2,
-            qPrintable(QStringLiteral("自动清空应与回车发送同一行：%1 vs %2").arg(clearMid).arg(enterMid)));
-        QVERIFY2(clearOnEnter->mapTo(&window, QPoint()).x()
-                     >= enterToSend->mapTo(&window, QPoint()).x() + enterToSend->width(),
-            qPrintable(QStringLiteral("自动清空应在回车发送右侧")));
         QCOMPARE(enterToSend->text(), QStringLiteral("回车发送"));
         QCOMPARE(clearOnEnter->text(), QStringLiteral("回车清空"));
         QCOMPARE(repeat->text(), QStringLiteral("定时"));
@@ -8674,7 +8665,7 @@ private slots:
         // Alt+回车只换行，不再多发一拍。
         QCOMPARE(model->rowCount(), rowsBefore + 1);
 
-        auto *clearOnEnter = window.findChild<QPushButton *>(QStringLiteral("clearOnEnter"));
+        auto *clearOnEnter = window.findChild<QAction *>(QStringLiteral("clearOnEnter"));
         QVERIFY(clearOnEnter);
         QVERIFY(!clearOnEnter->isChecked());
         clearOnEnter->setChecked(true);
@@ -8876,7 +8867,7 @@ private slots:
         return states;
     }
 
-    void settingsDialogListsBasicPagesInOrder()
+    void settingsDialogListsAllPagesInOrder()
     {
         MainWindow window;
         showForSettings(window);
@@ -8886,16 +8877,97 @@ private slots:
         QCOMPARE(dialog->windowTitle(), QStringLiteral("设置"));
         auto *nav = dialog->findChild<QListWidget *>(QStringLiteral("settingsNav"));
         QVERIFY(nav);
-        QVERIFY(nav->count() >= 3);
-        QCOMPARE(nav->item(0)->text(), QStringLiteral("常规"));
-        QCOMPARE(nav->item(1)->text(), QStringLiteral("外观"));
-        QCOMPARE(nav->item(2)->text(), QStringLiteral("数据显示"));
-        QVERIFY(dialog->page(SettingsDialog::General));
-        QVERIFY(dialog->page(SettingsDialog::Appearance));
-        QVERIFY(dialog->page(SettingsDialog::Display));
+        QStringList titles;
+        for (int row = 0; row < nav->count(); ++row) titles.append(nav->item(row)->text());
+        QCOMPARE(titles, (QStringList{QStringLiteral("常规"), QStringLiteral("外观"),
+                             QStringLiteral("数据显示"), QStringLiteral("发送"),
+                             QStringLiteral("日志"), QStringLiteral("更新")}));
+        for (const auto page : {SettingsDialog::General, SettingsDialog::Appearance,
+                 SettingsDialog::Display, SettingsDialog::Send, SettingsDialog::Log,
+                 SettingsDialog::Update})
+            QVERIFY(dialog->page(page));
         QVERIFY(dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults")));
         QVERIFY(dialog->findChild<QDialogButtonBox *>(QStringLiteral("settingsButtons")));
         dialog->reject();
+    }
+
+    // 迁走的控件在主页上都不该再有；状态栏的「设置」是唯一入口。
+    void mainPageDropsMovedSettings()
+    {
+        MainWindow window;
+        showForSettings(window);
+        for (const auto &name : {QStringLiteral("displaySettings"), QStringLiteral("clearOnEnter"),
+                 QStringLiteral("commandContentWrap")})
+            QVERIFY2(!window.findChild<QPushButton *>(name), qPrintable(QStringLiteral("主页还留着：") + name));
+        QVERIFY(!window.findChild<QToolButton *>(QStringLiteral("checkUpdate")));
+
+        auto *chip = window.findChild<QWidget *>(QStringLiteral("StatusActions"));
+        QVERIFY(chip);
+        auto *button = chip->findChild<QToolButton *>(QStringLiteral("openSettings"));
+        QVERIFY(button);
+        QCOMPARE(button->text(), QStringLiteral("设置"));
+        QVERIFY(!button->icon().isNull());
+        QVERIFY(button->toolTip().startsWith(QStringLiteral("设置（当前版本 ")));
+        QVERIFY(!window.findChild<SettingsDialog *>());
+        button->click();
+        auto *dialog = window.findChild<SettingsDialog *>();
+        QVERIFY(dialog);
+        QVERIFY(dialog->isVisible());
+        dialog->reject();
+    }
+
+    void settingsSendPageBindsEnterOptions()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *enterToSend = window.findChild<QPushButton *>(QStringLiteral("enterToSend"));
+        auto *clearAction = window.findChild<QAction *>(QStringLiteral("clearOnEnter"));
+        auto *wrapAction = window.findChild<QAction *>(QStringLiteral("commandContentWrap"));
+        QVERIFY(enterToSend && clearAction && wrapAction);
+        QVERIFY(!enterToSend->isChecked());
+        QVERIFY(!clearAction->isChecked());
+        QVERIFY(!wrapAction->isChecked());
+
+        auto *dialog = window.openSettings(SettingsDialog::Send);
+        QCOMPARE(dialog->currentPage(), SettingsDialog::Send);
+        auto *clearBox = dialog->findChild<QCheckBox *>(QStringLiteral("settingsClearOnEnter"));
+        auto *wrapBox = dialog->findChild<QCheckBox *>(QStringLiteral("settingsCommandWrap"));
+        QVERIFY(clearBox && wrapBox);
+        QCOMPARE(clearBox->text(), QStringLiteral("回车清空"));
+        QCOMPARE(wrapBox->text(), QStringLiteral("快捷指令换行"));
+        // 「回车发送」没按下时「回车清空」没有入口，置灰。
+        QVERIFY(!clearBox->isEnabled());
+        enterToSend->setChecked(true);
+        QVERIFY(clearBox->isEnabled());
+
+        clearBox->setChecked(true);
+        wrapBox->setChecked(true);
+        QVERIFY(clearAction->isChecked());
+        QVERIFY(wrapAction->isChecked());
+        // 取消：两项都回到打开时的值。
+        dialog->reject();
+        QVERIFY(!clearAction->isChecked());
+        QVERIFY(!wrapAction->isChecked());
+
+        // 确定：保留，并落到原来的偏好键上。
+        dialog = window.openSettings(SettingsDialog::Send);
+        dialog->findChild<QCheckBox *>(QStringLiteral("settingsClearOnEnter"))->setChecked(true);
+        dialog->findChild<QCheckBox *>(QStringLiteral("settingsCommandWrap"))->setChecked(true);
+        dialog->accept();
+        QVERIFY(clearAction->isChecked());
+        QVERIFY(wrapAction->isChecked());
+        const PreferencesStore store;
+        QCOMPARE(store.value(QStringLiteral("send/clearOnEnter")).toBool(), true);
+        QCOMPARE(store.value(QStringLiteral("commandPanel/contentWrap")).toBool(), true);
+
+        // 「恢复默认」只作用于当前页：两项都不勾。
+        dialog = window.openSettings(SettingsDialog::Send);
+        dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"))->click();
+        QVERIFY(!clearAction->isChecked());
+        QVERIFY(!wrapAction->isChecked());
+        dialog->reject();
+        QVERIFY(clearAction->isChecked());
+        QVERIFY(wrapAction->isChecked());
     }
 
     void settingsDisplayPreviewsImmediately()

@@ -1,6 +1,7 @@
 #include "settingsdialog.h"
 #include "basicsettingspages.h"
 #include "logsettingspage.h"
+#include "sendsettingspage.h"
 #include "updatesettingspage.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "persistence/preferencesstore.h"
@@ -52,10 +53,11 @@ SettingsDialog::SettingsDialog(const SettingsContext &context, QWidget *parent)
             current->restoreDefaults();
     });
 
-    // 按枚举顺序加入；Send 随后续任务补上。
+    // 按枚举顺序加入。
     addPage(General, new GeneralSettingsPage(m_context));
     addPage(Appearance, new AppearanceSettingsPage(m_context));
     addPage(Display, new DisplaySettingsPage(m_context));
+    addPage(Send, new SendSettingsPage(m_context));
     const auto actions = m_context.traffic ? m_context.traffic->settingsActions() : TrafficSettingsActions{};
     addPage(Log, new LogSettingsPage(m_context.traffic, actions.record, actions.openLog));
     m_updatePage = new UpdateSettingsPage(

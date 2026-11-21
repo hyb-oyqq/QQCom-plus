@@ -584,20 +584,27 @@ MainWindow::MainWindow(QWidget *parent)
         layout->setSpacing(0);
         return chip;
     };
-#ifdef Q_OS_WIN
-    // 没有独立设置页。检查更新放在状态栏，和置顶一样是窗口级动作。
-    auto *updateChip = makeActionChip(QStringLiteral("StatusActions"), 1, 1);
-    auto *checkUpdate = new QToolButton;
-    checkUpdate->setObjectName(QStringLiteral("checkUpdate"));
-    checkUpdate->setText(tr("检查更新"));
-    checkUpdate->setToolTip(tr("检查更新（当前 %1）").arg(QStringLiteral(QQCOM_VERSION_STR)));
-    checkUpdate->setAccessibleName(tr("检查更新"));
-    checkUpdate->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    prepareAction(checkUpdate);
-    updateChip->layout()->addWidget(checkUpdate);
-    tools->layout()->addWidget(updateChip);
-    connect(checkUpdate, &QToolButton::clicked, this, &MainWindow::updateCheckRequested);
-#endif
+    // 设置入口放在状态栏，和外观、置顶一样是窗口级动作。检查更新已并入设置窗口「更新」页，
+    // 所以这里不再按平台隔开：设置窗口在所有平台都能打开。
+    auto *settingsChip = makeActionChip(QStringLiteral("StatusActions"), 1, 1);
+    auto *settingsButton = new QToolButton;
+    settingsButton->setObjectName(QStringLiteral("openSettings"));
+    settingsButton->setText(tr("设置"));
+    settingsButton->setToolTip(tr("设置（当前版本 %1）").arg(QStringLiteral(QQCOM_VERSION_STR)));
+    settingsButton->setAccessibleName(tr("设置"));
+    settingsButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    settingsButton->setIconSize(QSize(12, 12));
+    prepareAction(settingsButton);
+    // 图标颜色与外观、置顶按钮同一套，主题切换时重新着色。
+    const auto tintSettingsIcon = [settingsButton] {
+        const QColor color = AppTheme::isDark() ? QColor(0xe8, 0xee, 0xfb) : QColor(0x14, 0x32, 0x6f);
+        settingsButton->setIcon(tintedIcon(QStringLiteral(":/icons/cog.svg"), color, 12));
+    };
+    tintSettingsIcon();
+    connect(AppTheme::instance(), &AppTheme::schemeChanged, settingsButton, tintSettingsIcon);
+    settingsChip->layout()->addWidget(settingsButton);
+    tools->layout()->addWidget(settingsChip);
+    connect(settingsButton, &QToolButton::clicked, this, [this] { openSettings(); });
     auto *cliChip = makeActionChip(QStringLiteral("StatusCli"), 1, 1);
     auto *cli = setupAutomation(cliChip);
     cli->setToolButtonStyle(Qt::ToolButtonTextOnly);
@@ -1212,6 +1219,8 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     context.preferences = m_preferences;
     context.traffic = m_traffic;
     context.stayOnTop = m_stayOnTop;
+    context.clearOnEnter = m_sender ? m_sender->clearOnEnterAction() : nullptr;
+    context.commandWrap = m_commandPanel ? m_commandPanel->contentWrapAction() : nullptr;
     context.currentVersion = QStringLiteral(QQCOM_VERSION_STR);
     context.updatesAvailable = m_updatesAvailable;
     context.colorScheme = [] { return AppTheme::modeKey(AppTheme::mode()); };

@@ -27,6 +27,7 @@ SOURCES += \
     $$PWD/settings/settingsdialog.cpp \
     $$PWD/settings/basicsettingspages.cpp \
     $$PWD/settings/logsettingspage.cpp \
+    $$PWD/settings/sendsettingspage.cpp \
     $$PWD/settings/updatesettingspage.cpp \
     $$PWD/settings/settingstoggles.cpp
 
@@ -61,6 +62,7 @@ HEADERS += \
     $$PWD/settings/settingsdialog.h \
     $$PWD/settings/basicsettingspages.h \
     $$PWD/settings/logsettingspage.h \
+    $$PWD/settings/sendsettingspage.h \
     $$PWD/settings/updatesettingspage.h
 
 # 更新线路规则（updatemanifest/updateroute）随 UI 一并提供，设置窗口要用。

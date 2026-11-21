@@ -6,6 +6,7 @@
 #include "domain/portdraft.h"
 #include "domain/trafficmessage.h"
 
+class QAction;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -41,6 +42,8 @@ public:
     void handleRawDataReceived(int index, const Traffic::Source &source, const QByteArray &payload);
     // 三个标签页里最高的那一页。高度不跟当前页走，切换时分栏不用重分配。
     int preferredHeight() const;
+    // 「回车发送成功后清空输入框」：设置窗口「发送」页绑定它，持久化键 send/clearOnEnter。
+    QAction *clearOnEnterAction() const { return m_clearOnEnter; }
 
     // 发送目标的**唯一来源**：位 1 = A，位 2 = B（都选中 = 3）。
     // 旁路发送（指令面板的单点 / 批量发送）必须取它，不得自己另定一套目标规则——
@@ -94,9 +97,10 @@ protected:
     QLabel *m_preview;
     bool m_previewError = false;
     QPushButton *m_sendButton;
-    // 与 A/B 同一类可切换按钮。关掉回车发送时「回车清空」置灰，按下状态仍保留。
+    // 回车发送是与 A/B 同一类的可切换按钮。
+    // 回车清空只是命令，界面在设置窗口：关掉回车发送时置灰，勾选状态仍保留。
     QPushButton *m_enterToSend = nullptr;
-    QPushButton *m_clearOnEnter = nullptr;
+    QAction *m_clearOnEnter = nullptr;
     QCheckBox *m_repeat;
     QSpinBox *m_interval;
     QTimer *m_repeatTimer;

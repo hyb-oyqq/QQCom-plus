@@ -8,6 +8,7 @@
 #include "ui/common/tintedicon.h"
 #include "persistence/preferencesstore.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>
@@ -158,17 +159,16 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     // 底色由 QSS 画在标签上。标签默认不填背景，不打开这个属性色块出不来。
     m_preview->setAttribute(Qt::WA_StyledBackground, true);
 
-    // 回车发送、回车清空用可切换按钮，按下为黄，和 A/B 同一套。完整说法在悬停里。
+    // 回车发送用可切换按钮，按下为黄，和 A/B 同一套。完整说法在悬停里。
     m_enterToSend = new QPushButton(tr("回车发送"));
     m_enterToSend->setObjectName(QStringLiteral("enterToSend"));
     m_enterToSend->setCheckable(true);
     m_enterToSend->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_enterToSend->setToolTip(tr("按下后，在输入框按回车即发送。需要换行时按 Alt+回车"));
-    m_clearOnEnter = new QPushButton(tr("回车清空"));
+    // 回车清空是低频项，只作为命令放在设置窗口「发送」页，主页不占位置。
+    m_clearOnEnter = new QAction(tr("回车清空"), this);
     m_clearOnEnter->setObjectName(QStringLiteral("clearOnEnter"));
     m_clearOnEnter->setCheckable(true);
-    m_clearOnEnter->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    m_clearOnEnter->setAttribute(Qt::WA_AlwaysShowToolTips);
     m_enterHint = new QLabel(tr("回车发送，Alt+回车换行"));
     m_enterHint->setObjectName(QStringLiteral("enterToSendHint"));
     m_enterHint->setAttribute(Qt::WA_StyledBackground, true);
@@ -205,7 +205,7 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     auto *manualPage = new QWidget;
     manualPage->setObjectName(QStringLiteral("manualSendPage"));
 
-    // 右栏三行：怎么编码 → 定时、回车发送、回车清空 → 发给谁。
+    // 右栏三行：怎么编码 → 定时、回车发送 → 发给谁。
     // 两段等比例弹簧把正文高度减去三行之后的空白平分，所以行距相等。
     // 第一行贴着正文上沿；最后一行落在预览那一行里，和字节数同一高度。
     auto *encodeRow = new QHBoxLayout;
@@ -220,11 +220,10 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     auto *repeatRow = new QHBoxLayout;
     repeatRow->setContentsMargins(0, 0, 0, 0);
     repeatRow->setSpacing(4);
-    // 定时、间隔、回车发送、回车清空同一行。间隔紧跟定时。
+    // 定时、间隔、回车发送同一行。间隔紧跟定时。
     repeatRow->addWidget(m_repeat, 0, Qt::AlignVCenter);
     repeatRow->addWidget(m_interval, 0, Qt::AlignVCenter);
     repeatRow->addWidget(m_enterToSend, 0, Qt::AlignVCenter);
-    repeatRow->addWidget(m_clearOnEnter, 0, Qt::AlignVCenter);
     repeatRow->addStretch(1);
 
     auto *actionRow = new QHBoxLayout;
@@ -330,7 +329,7 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
         updateEnterToSendHint();
         savePreferences();
     });
-    connect(m_clearOnEnter, &QPushButton::toggled, this, &SendPanel::savePreferences);
+    connect(m_clearOnEnter, &QAction::toggled, this, &SendPanel::savePreferences);
     updateEnterToSendHint();
     connect(m_editor, &QPlainTextEdit::textChanged, this, &SendPanel::updatePreview);
     // 输入框内容与格式、行尾同一份偏好。加载期间 m_loading 会挡住这次回写。
@@ -379,7 +378,7 @@ void SendPanel::unifyActionWidths()
 {
     const QList<QWidget *> controls{
         m_format, m_suffix, m_interval, m_targetA, m_targetB, m_sendButton,
-        m_enterToSend, m_clearOnEnter};
+        m_enterToSend};
 
     // 下拉框按全部条目取宽，字体 / DPI / 翻译变化时跟着走。
     // 这些 sizeHint 按内容计算，不受下面写死的宽高影响，所以不必先清掉固定尺寸
@@ -421,7 +420,6 @@ void SendPanel::unifyActionWidths()
         if (button) button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     }
     unifyButtonWidths({m_targetA, m_targetB});
-    unifyButtonWidths({m_enterToSend, m_clearOnEnter});
     syncManualToFilePages();
 }
 
@@ -594,7 +592,7 @@ void SendPanel::updateEnterToSendHint()
     m_editor->setToolTip(on
         ? tr("回车发送当前内容。要在输入框里换行，按 Alt+回车")
         : QString());
-    // 没开回车发送时清空没有入口，置灰但保留勾选。提示在置灰时也要能看见。
+    // 没开回车发送时清空没有入口，置灰但保留勾选。
     if (!m_clearOnEnter) return;
     m_clearOnEnter->setEnabled(on);
     m_clearOnEnter->setToolTip(tr("回车清空：回车发送成功后清空输入框。点「发送」和定时发送不清空。"));
