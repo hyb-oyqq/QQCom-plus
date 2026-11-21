@@ -39,6 +39,7 @@ signals:
 private:
     // 当前选择对应的规范化前缀；自定义且不合格时为空。
     QString currentPrefix() const;
+    QString selectedRouteKey() const;
     bool customSelected() const;
     bool mirrorInUse() const; // 线路不是「只连 GitHub」
     void refreshMirrorControls();
@@ -46,6 +47,10 @@ private:
 
     PreferencesStore *m_preferences = nullptr;
     bool m_updatesAvailable = false;
+    // 打开时的生效值，commit 只写与之不同的键。
+    bool m_initialAutoCheck = true;
+    QString m_initialRoute;
+    QString m_initialPrefix;
     QLabel *m_lastCheck = nullptr;
     QPushButton *m_checkNow = nullptr;
     QCheckBox *m_autoCheck = nullptr;

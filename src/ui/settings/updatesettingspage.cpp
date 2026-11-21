@@ -116,15 +116,16 @@ void UpdateSettingsPage::capture()
     case UpdateLine::Auto: m_routeAuto->setChecked(true); break;
     }
 
-    // 存的前缀等于某个预置就选它；非空且不是预置则落在「自定义」；为空取第一个预置。
+    // 存的前缀等于某个预置就选它；合格但不是预置则落在「自定义」并填回；
+    // 为空或写坏（规范化失败）取第一个预置，免得一打开就因无效自定义地址卡住「确定」。
     const QString stored = read("update/mirror", QString()).toString();
     const QString normalized = normalizeMirrorPrefix(stored);
     int index = 0;
     QString customText;
-    if (!stored.trimmed().isEmpty()) {
+    if (!normalized.isEmpty()) {
         index = -1;
         for (int i = 0; i < m_mirror->count() - 1; ++i) {
-            if (!normalized.isEmpty() && m_mirror->itemData(i).toString() == normalized) index = i;
+            if (m_mirror->itemData(i).toString() == normalized) index = i;
         }
         if (index < 0) {
             index = m_mirror->count() - 1;
@@ -135,19 +136,33 @@ void UpdateSettingsPage::capture()
     m_mirror->setCurrentIndex(index);
     m_result->clear();
     refreshMirrorControls();
+    // 记下生效值（含默认）：确定时只写改过的键，不把今天的默认值固化进配置。
+    m_initialAutoCheck = m_autoCheck->isChecked();
+    m_initialRoute = selectedRouteKey();
+    m_initialPrefix = currentPrefix();
 }
 
 void UpdateSettingsPage::commit()
 {
     if (!m_preferences) return;
-    m_preferences->setValue(QStringLiteral("update/autoCheck"), m_autoCheck->isChecked());
-    const UpdateLine line = m_routeMirror->isChecked() ? UpdateLine::Mirror
-        : m_routeDirect->isChecked()                   ? UpdateLine::Direct
-                                                       : UpdateLine::Auto;
-    m_preferences->setValue(QStringLiteral("update/route"), updateLineKey(line));
+    if (m_autoCheck->isChecked() != m_initialAutoCheck)
+        m_preferences->setValue(QStringLiteral("update/autoCheck"), m_autoCheck->isChecked());
+    const QString route = selectedRouteKey();
+    const bool routeChanged = route != m_initialRoute;
+    if (routeChanged) m_preferences->setValue(QStringLiteral("update/route"), route);
     // 「只连 GitHub」时镜像不起作用，自定义框里的半截内容不写进去。
+    // 改到会用镜像的线路时，用户看着的那个镜像一并记下；其余情况只在镜像本身改了才写。
     const QString prefix = currentPrefix();
-    if (!prefix.isEmpty()) m_preferences->setValue(QStringLiteral("update/mirror"), prefix);
+    const bool routeUsesMirror = routeChanged && mirrorInUse();
+    if (!prefix.isEmpty() && (prefix != m_initialPrefix || routeUsesMirror))
+        m_preferences->setValue(QStringLiteral("update/mirror"), prefix);
+}
+
+QString UpdateSettingsPage::selectedRouteKey() const
+{
+    return updateLineKey(m_routeMirror->isChecked() ? UpdateLine::Mirror
+            : m_routeDirect->isChecked()            ? UpdateLine::Direct
+                                                    : UpdateLine::Auto);
 }
 
 void UpdateSettingsPage::restoreDefaults()

@@ -9065,10 +9065,11 @@ private slots:
     }
 
     // 建窗前把记录路径指到临时目录，勾选「记录到文件」时才不会写进程序目录下的 log。
-    static void seedRecordPath(const QTemporaryDir &directory)
+    static void seedRecordPath(const QTemporaryDir &directory, bool recordOn = false)
     {
         PreferencesStore seed(nullptr, settingsIniPath());
         seed.setValue(QStringLiteral("traffic/recordPath"), directory.filePath(QStringLiteral("traffic.log")));
+        if (recordOn) seed.setValue(QStringLiteral("traffic/record"), true);
         QVERIFY(seed.sync());
     }
 
@@ -9265,6 +9266,70 @@ private slots:
         label = dialog->findChild<QLabel *>(QStringLiteral("settingsLastCheck"));
         QVERIFY(label->text().contains(QStringLiteral("发现新版本")));
         dialog->reject();
+    }
+
+    void settingsLogTurnOffWithMoveLeavesNoFile()
+    {
+        QTemporaryDir from, to;
+        QVERIFY(from.isValid() && to.isValid());
+        seedRecordPath(from, true);
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *record = traffic->settingsActions().record;
+        QTRY_VERIFY(record->isChecked());
+        QVERIFY(!QDir(from.path()).entryList(QDir::Files).isEmpty()); // 记录中，源目录里有日志
+
+        // 关记录的同时换目录：新目录里不能留下只有表头的文件。
+        auto *dialog = window.openSettings(SettingsDialog::Log);
+        qobject_cast<LogSettingsPage *>(dialog->page(SettingsDialog::Log))->setPendingDirectory(to.path());
+        dialog->findChild<QCheckBox *>(QStringLiteral("settingsRecord"))->setChecked(false);
+        dialog->accept();
+        QVERIFY(!record->isChecked());
+        QCOMPARE(QDir::cleanPath(traffic->logDirectory()), QDir::cleanPath(to.path()));
+        QVERIFY(QDir(to.path()).entryList(QDir::Files).isEmpty());
+
+        // 「恢复默认」变体：记录中、关记录并改回默认位置，程序目录下的 log 不能多出文件。
+        const QDir defaultDir(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("log")));
+        const int before = defaultDir.entryList(QDir::Files).size();
+        record->setChecked(true);
+        QVERIFY(!QDir(to.path()).entryList(QDir::Files).isEmpty());
+        dialog = window.openSettings(SettingsDialog::Log);
+        dialog->findChild<QPushButton *>(QStringLiteral("settingsResetLogDirectory"))->click();
+        dialog->findChild<QCheckBox *>(QStringLiteral("settingsRecord"))->setChecked(false);
+        dialog->accept();
+        QVERIFY(!record->isChecked());
+        QCOMPARE(defaultDir.entryList(QDir::Files).size(), before);
+    }
+
+    void settingsCorruptStoredMirrorOpensAsFirstPreset()
+    {
+        {
+            PreferencesStore seed(nullptr, settingsIniPath());
+            seed.setValue(QStringLiteral("update/mirror"), QStringLiteral("not a url"));
+            QVERIFY(seed.sync());
+        }
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        QCOMPARE(combo->currentIndex(), 0);
+        QCOMPARE(combo->currentData().toString(), builtinMirrors().first().prefix);
+        QVERIFY(dialog->findChild<QDialogButtonBox *>(QStringLiteral("settingsButtons"))
+                    ->button(QDialogButtonBox::Ok)->isEnabled());
+        dialog->reject();
+    }
+
+    void settingsOkWithoutUpdateChangesWritesNoUpdateKeys()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::General);
+        dialog->accept();
+        PreferencesStore check(nullptr, settingsIniPath());
+        QVERIFY(!check.contains(QStringLiteral("update/autoCheck")));
+        QVERIFY(!check.contains(QStringLiteral("update/route")));
+        QVERIFY(!check.contains(QStringLiteral("update/mirror")));
     }
 
     void settingsUpdateButtonsNeedService()

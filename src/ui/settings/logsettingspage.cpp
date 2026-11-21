@@ -82,7 +82,11 @@ void LogSettingsPage::revert()
 
 void LogSettingsPage::commit()
 {
-    // 先换位置再开记录：同时改两项时，新文件直接建在新目录，不在旧目录留一个空文件。
+    // 一般先换位置再开记录：同时改两项时，新文件直接建在新目录，不在旧目录留一个空文件。
+    // 反过来关记录时要先关：记录开着时换目录会立刻在新目录建一个只有表头的文件。
+    const bool recordChanged = m_record && m_recordBox->isChecked() != m_recordInitial;
+    const bool turningOff = recordChanged && !m_recordBox->isChecked();
+    if (turningOff) m_record->setChecked(false);
     if (m_traffic) {
         if (m_pendingDefault) {
             m_traffic->resetLogDirectory();
@@ -92,7 +96,7 @@ void LogSettingsPage::commit()
             m_traffic->setLogDirectory(m_pendingDir);
         }
     }
-    if (m_record && m_recordBox->isChecked() != m_recordInitial) m_record->setChecked(m_recordBox->isChecked());
+    if (recordChanged && !turningOff) m_record->setChecked(true);
     m_pendingDir.clear();
     m_pendingDefault = false;
     m_recordInitial = m_record && m_record->isChecked();
