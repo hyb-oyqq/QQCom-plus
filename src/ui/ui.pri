@@ -23,7 +23,10 @@ SOURCES += \
     $$PWD/common/apptheme.cpp \
     $$PWD/common/endpointalertstate.cpp \
     $$PWD/common/endpointformat.cpp \
-    $$PWD/common/styledialogs.cpp
+    $$PWD/common/styledialogs.cpp \
+    $$PWD/settings/settingsdialog.cpp \
+    $$PWD/settings/basicsettingspages.cpp \
+    $$PWD/settings/settingstoggles.cpp
 
 HEADERS += \
     $$PWD/common/apptheme.h \
@@ -50,7 +53,11 @@ HEADERS += \
     $$PWD/panels/traffic/viewtoggles.h \
     $$PWD/panels/sending/sendpanel.h \
     $$PWD/panels/sending/filetransferwidget.h \
-    $$PWD/panels/routing/routeeditorwidget.h
+    $$PWD/panels/routing/routeeditorwidget.h \
+    $$PWD/settings/settingspage.h \
+    $$PWD/settings/settingstoggles.h \
+    $$PWD/settings/settingsdialog.h \
+    $$PWD/settings/basicsettingspages.h
 
 # 更新线路规则（updatemanifest/updateroute）随 UI 一并提供，设置窗口要用。
 include($$PWD/../update/updatecore.pri)

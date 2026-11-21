@@ -1,0 +1,67 @@
+#ifndef BASICSETTINGSPAGES_H
+#define BASICSETTINGSPAGES_H
+
+#include "settingspage.h"
+#include "settingsdialog.h"
+#include "settingstoggles.h"
+
+class QRadioButton;
+class QAction;
+
+// 常规：窗口置顶，跟状态栏的图钉按钮是同一个状态。
+class GeneralSettingsPage final : public SettingsPage
+{
+    Q_OBJECT
+public:
+    explicit GeneralSettingsPage(const SettingsContext &context, QWidget *parent = nullptr);
+    QString title() const override;
+    void capture() override { m_snapshot.capture(); }
+    void revert() override { m_snapshot.revert(); }
+    void restoreDefaults() override;
+
+private:
+    SettingsContext m_context;
+    ToggleSnapshot m_snapshot;
+};
+
+// 外观：亮色 / 暗色 / 跟随系统。点选即应用，取消时应用回打开时的值。
+class AppearanceSettingsPage final : public SettingsPage
+{
+    Q_OBJECT
+public:
+    explicit AppearanceSettingsPage(const SettingsContext &context, QWidget *parent = nullptr);
+    QString title() const override;
+    void capture() override;
+    void revert() override;
+    void restoreDefaults() override;
+
+private:
+    // 应用并让单选钮跟上；单选钮自己的 toggled 不再回头调用，避免重复应用。
+    void apply(const QString &key);
+    void showSelection(const QString &key);
+
+    SettingsContext m_context;
+    QString m_original;
+    QRadioButton *m_light = nullptr;
+    QRadioButton *m_dark = nullptr;
+    QRadioButton *m_system = nullptr;
+};
+
+// 数据显示：数据区里行内容与事件类型的十个开关，就是面板菜单里同一批命令。
+class DisplaySettingsPage final : public SettingsPage
+{
+    Q_OBJECT
+public:
+    explicit DisplaySettingsPage(const SettingsContext &context, QWidget *parent = nullptr);
+    QString title() const override;
+    void capture() override { m_snapshot.capture(); }
+    void revert() override { m_snapshot.revert(); }
+    void restoreDefaults() override;
+
+private:
+    // 与快照同一顺序，「显示前缀」最先。
+    QList<QAction *> m_actions;
+    ToggleSnapshot m_snapshot;
+};
+
+#endif

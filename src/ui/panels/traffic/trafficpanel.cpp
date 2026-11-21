@@ -957,6 +957,13 @@ void TrafficPanel::closeLogFile()
     refreshOpenLogAction();
 }
 
+TrafficSettingsActions TrafficPanel::settingsActions() const
+{
+    return {m_prefixAction, m_showAnsiAction, m_prefixTimestampAction, m_prefixLengthAction,
+        m_alwaysShowHexAction, m_autoWrapAction, m_showInfoAction, m_showWarningAction,
+        m_showErrorAction, m_showStateAction, m_recordAction, m_openLogAction};
+}
+
 void TrafficPanel::setPreferences(PreferencesStore *store)
 {
     m_preferences = store;
@@ -1191,9 +1198,13 @@ void TrafficPanel::syncEventActions()
     for (int i = 0; i < actions.size(); ++i) {
         auto *action = actions.at(i);
         if (m_eventOptionsActive) m_eventChoices[i] = action->isChecked();
-        const QSignalBlocker blocker(action);
+        {
+            const QSignalBlocker blocker(action);
+            action->setChecked(enabled && m_eventChoices[i]);
+        }
+        // 可用性放在拦截之外：设置窗口里的复选框靠 changed 跟上勾选与可用，
+        // 整个拦住它就会停在关前缀之前的样子。setEnabled 不发 toggled，不会回到过滤刷新。
         action->setEnabled(enabled);
-        action->setChecked(enabled && m_eventChoices[i]);
     }
     m_eventOptionsActive = enabled;
 }

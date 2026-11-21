@@ -32,12 +32,19 @@ class QPushButton;
 class QStackedWidget;
 class QTimer;
 
+// 设置窗口绑定的显示命令（与面板菜单里是同一批 QAction，唯一真源）。
+struct TrafficSettingsActions {
+    QAction *prefix, *showAnsi, *prefixTimestamp, *prefixLength, *alwaysShowHex, *autoWrap,
+        *showInfo, *showWarning, *showError, *showState, *record, *openLog;
+};
+
 class TrafficPanel : public QWidget
 {
     Q_OBJECT
 public:
     explicit TrafficPanel(QWidget *parent = nullptr);
     ~TrafficPanel() override;
+    TrafficSettingsActions settingsActions() const;
     void setPorts(const QList<PortDraft> &ports);
     void loadExample(const QList<PortDraft> &ports);
     // 真实通信消息的统一入口。高频到达时先攒批再入模（见 m_flushTimer），

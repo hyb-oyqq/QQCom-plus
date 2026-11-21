@@ -3,9 +3,11 @@
 
 #include <QMainWindow>
 #include <QIcon>
+#include <QPointer>
 #include <QSet>
 #include <QJsonObject>
 #include "domain/trafficmessage.h"
+#include "ui/settings/settingsdialog.h"
 #include "ui/panels/portselector/portselectorwidget.h"
 #include "transport/transporttypes.h"
 
@@ -67,6 +69,8 @@ public:
     void showStatusNote(const QString &text, int ms, bool alert = false, const QString &detail = {});
     // 偏好存储（更新线路等设置的读取入口）。构造完成后恒不为空。
     PreferencesStore *preferencesStore() const { return m_preferences; }
+    // 设置窗口：已开着就切页并带到前面，保留未确定的预览改动；否则新建（窗口模态，非阻塞）。
+    SettingsDialog *openSettings(SettingsDialog::Page page = SettingsDialog::General);
 
 signals:
     void updateCheckRequested();
@@ -214,5 +218,6 @@ private:
     QToolButton *m_stayOnTop = nullptr;
     QToolButton *m_colorScheme = nullptr;
     QAction *m_schemeActions[3] = {};
+    QPointer<SettingsDialog> m_settingsDialog;
 };
 #endif // MAINWINDOW_H

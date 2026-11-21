@@ -1196,6 +1196,28 @@ void MainWindow::setColorScheme(const QString &key, bool persist)
         m_preferences->setValue(QStringLiteral("window/colorScheme"), stored);
 }
 
+SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
+{
+    if (m_settingsDialog) {
+        m_settingsDialog->setCurrentPage(page);
+        m_settingsDialog->raise();
+        m_settingsDialog->activateWindow();
+        return m_settingsDialog;
+    }
+    SettingsContext context;
+    context.preferences = m_preferences;
+    context.traffic = m_traffic;
+    context.stayOnTop = m_stayOnTop;
+    context.colorScheme = [] { return AppTheme::modeKey(AppTheme::mode()); };
+    context.setColorScheme = [this](const QString &key) { setColorScheme(key, true); };
+    auto *dialog = new SettingsDialog(context, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    m_settingsDialog = dialog;
+    dialog->setCurrentPage(page);
+    dialog->open();
+    return dialog;
+}
+
 void MainWindow::setStayOnTop(bool on)
 {
     if (m_stayOnTop) {

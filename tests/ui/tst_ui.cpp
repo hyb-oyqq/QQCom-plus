@@ -15,6 +15,7 @@
 #include "ui/panels/traffic/filterbar.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/traffic/traffictextview.h"
+#include "ui/settings/settingsdialog.h"
 #include "discovery/portdiscoveryservice.h"
 #include "persistence/preferencesstore.h"
 
@@ -22,6 +23,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QPointer>
 #include <QClipboard>
 #include <QColor>
 #include <QComboBox>
@@ -8843,6 +8847,182 @@ private slots:
         const int fwd = log.indexOf(QStringLiteral("[B] TX+FWD"));
         QVERIFY2(rx >= 0 && fwd > rx,
             qPrintable(QStringLiteral("应先收到再转发：\n") + log));
+    }
+
+    // ---- 设置窗口：外壳 + 常规 / 外观 / 数据显示 ----
+    static void showForSettings(MainWindow &window)
+    {
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.resize(1280, 720);
+        window.show();
+        QTest::qWait(30);
+    }
+
+    // 十个显示开关的 (勾选, 可用)，顺序与设置页一致。
+    static QList<QPair<bool, bool>> displayStates(TrafficPanel *traffic)
+    {
+        const auto a = traffic->settingsActions();
+        QList<QPair<bool, bool>> states;
+        for (auto *action : {a.prefix, a.showAnsi, a.prefixTimestamp, a.prefixLength, a.alwaysShowHex,
+                 a.autoWrap, a.showInfo, a.showWarning, a.showError, a.showState})
+            states.append({action->isChecked(), action->isEnabled()});
+        return states;
+    }
+
+    void settingsDialogListsBasicPagesInOrder()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->objectName(), QStringLiteral("settingsDialog"));
+        QCOMPARE(dialog->windowTitle(), QStringLiteral("设置"));
+        auto *nav = dialog->findChild<QListWidget *>(QStringLiteral("settingsNav"));
+        QVERIFY(nav);
+        QVERIFY(nav->count() >= 3);
+        QCOMPARE(nav->item(0)->text(), QStringLiteral("常规"));
+        QCOMPARE(nav->item(1)->text(), QStringLiteral("外观"));
+        QCOMPARE(nav->item(2)->text(), QStringLiteral("数据显示"));
+        QVERIFY(dialog->page(SettingsDialog::General));
+        QVERIFY(dialog->page(SettingsDialog::Appearance));
+        QVERIFY(dialog->page(SettingsDialog::Display));
+        QVERIFY(dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults")));
+        QVERIFY(dialog->findChild<QDialogButtonBox *>(QStringLiteral("settingsButtons")));
+        dialog->reject();
+    }
+
+    void settingsDisplayPreviewsImmediately()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        QVERIFY(traffic);
+        auto *dialog = window.openSettings(SettingsDialog::Display);
+        auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settings_autoWrap"));
+        QVERIFY(box);
+        QVERIFY(traffic->settingsActions().autoWrap->isChecked());
+        box->setChecked(false);
+        QVERIFY(!traffic->settingsActions().autoWrap->isChecked());
+        dialog->reject();
+        QVERIFY(traffic->settingsActions().autoWrap->isChecked());
+    }
+
+    void settingsCancelRestoresDisplayAfterPrefixOff()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        const auto before = displayStates(traffic);
+        auto *dialog = window.openSettings(SettingsDialog::Display);
+        auto *prefix = dialog->findChild<QCheckBox *>(QStringLiteral("settings_prefix"));
+        auto *info = dialog->findChild<QCheckBox *>(QStringLiteral("settings_showInfo"));
+        auto *hex = dialog->findChild<QCheckBox *>(QStringLiteral("settings_alwaysShowHex"));
+        QVERIFY(prefix && info && hex);
+        prefix->setChecked(false);
+        QVERIFY(!info->isEnabled());
+        QVERIFY(!info->isChecked());
+        QVERIFY(!hex->isEnabled());
+        // 关前缀后 HEX 是置灰的；程序侧改它的勾选，模拟预览期间留下的脏状态。
+        traffic->settingsActions().alwaysShowHex->setChecked(true);
+        QVERIFY(hex->isChecked());
+        dialog->reject();
+        QCOMPARE(displayStates(traffic), before);
+    }
+
+    void settingsOkKeepsDisplayChangesAcrossRestart()
+    {
+        {
+            MainWindow window;
+            showForSettings(window);
+            auto *dialog = window.openSettings(SettingsDialog::Display);
+            auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settings_showAnsi"));
+            QVERIFY(box);
+            box->setChecked(false);
+            dialog->accept();
+        }
+        MainWindow again;
+        showForSettings(again);
+        auto *traffic = again.findChild<TrafficPanel *>();
+        QVERIFY(!traffic->settingsActions().showAnsi->isChecked());
+    }
+
+    void settingsRestoreDefaultsOnlyTouchesCurrentPage()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *pin = window.findChild<QToolButton *>(QStringLiteral("stayOnTop"));
+        QVERIFY(traffic && pin);
+        traffic->settingsActions().alwaysShowHex->setChecked(true);
+        pin->setChecked(true);
+        auto *dialog = window.openSettings(SettingsDialog::Display);
+        auto *restore = dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"));
+        QVERIFY(restore);
+        restore->click();
+        QVERIFY(!traffic->settingsActions().alwaysShowHex->isChecked());
+        QVERIFY(pin->isChecked());
+        dialog->reject();
+        pin->setChecked(false);
+    }
+
+    void settingsSchemePreviewAndCancel()
+    {
+        MainWindow window;
+        showForSettings(window);
+        QCOMPARE(AppTheme::mode(), AppTheme::Mode::Light);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *dark = dialog->findChild<QRadioButton *>(QStringLiteral("settingsSchemeDark"));
+        QVERIFY(dark);
+        dark->click();
+        QVERIFY(AppTheme::isDark());
+        dialog->reject();
+        QCOMPARE(AppTheme::mode(), AppTheme::Mode::Light);
+    }
+
+    void settingsStayOnTopFollowsStatusPin()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *pin = window.findChild<QToolButton *>(QStringLiteral("stayOnTop"));
+        QVERIFY(pin && !pin->isChecked());
+        auto *dialog = window.openSettings(SettingsDialog::General);
+        auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsStayOnTop"));
+        QVERIFY(box && !box->isChecked());
+        box->setChecked(true);
+        QVERIFY(pin->isChecked());
+        dialog->reject();
+        QVERIFY(!pin->isChecked());
+    }
+
+    void settingsEscapeActsAsCancel()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        const auto before = displayStates(traffic);
+        QPointer<SettingsDialog> dialog = window.openSettings(SettingsDialog::Display);
+        QVERIFY(dialog);
+        dialog->findChild<QCheckBox *>(QStringLiteral("settings_prefix"))->setChecked(false);
+        QVERIFY(!traffic->settingsActions().prefix->isChecked());
+        QTest::keyClick(dialog, Qt::Key_Escape);
+        QCOMPARE(displayStates(traffic), before);
+        QVERIFY(dialog.isNull() || !dialog->isVisible());
+    }
+
+    void openSettingsTwiceReusesDialog()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *first = window.openSettings();
+        first->findChild<QCheckBox *>(QStringLiteral("settings_autoWrap"))->setChecked(false);
+        auto *second = window.openSettings(SettingsDialog::Display);
+        QCOMPARE(second, first);
+        QVERIFY(!second->findChild<QCheckBox *>(QStringLiteral("settings_autoWrap"))->isChecked());
+        QCOMPARE(second->currentPage(), SettingsDialog::Display);
+        QCOMPARE(window.findChildren<SettingsDialog *>().size(), 1);
+        second->reject();
+        QVERIFY(traffic->settingsActions().autoWrap->isChecked());
     }
 };
 
