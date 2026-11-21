@@ -13,6 +13,7 @@
 #include "persistence/preferencesstore.h"
 #include "automation/capabilitycatalog.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QBoxLayout>
 #include <QComboBox>

@@ -22,7 +22,7 @@ class ViewToggles : public QWidget
 public:
     explicit ViewToggles(QWidget *parent = nullptr);
 
-    // 把四个按钮分别挂到命令上：勾选与可用性双向同步。顶栏文案用短名（菜单里写完整说明），
+    // 把四个按钮分别挂到命令上：勾选与可用性双向同步。顶栏文案用短名（设置窗口里写完整说明），
     // 提示取自命令。必须在 QAction 建好之后调用一次——按钮的显示状态由命令初始化。
     void bind(QAction *prefix, QAction *showAnsi, QAction *alwaysShowHex, QAction *autoWrap);
 

@@ -223,7 +223,7 @@ QStringList FilterBar::splitConditions(const QString &text)
 
 void FilterBar::refreshReset()
 {
-    // 外部（顶栏的方向开关 / 菜单里的事件开关）还有条件时重置也要可用——只关掉 RX 时
+    // 外部（顶栏的方向开关 / 设置窗口里的事件开关）还有条件时重置也要可用——只关掉 RX 时
     // 重置按钮必须是亮的，否则那半套条件就没有回到默认的入口。
     m_reset->setEnabled(m_resetAvailable || activeConditionCount() > 0);
 }

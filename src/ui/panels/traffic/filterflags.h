@@ -43,7 +43,7 @@ struct FilterFlagsState
 // 「转发」只管桥接产生的发送行是否出现在数据区，不停止转发。
 //
 // 事件类型开关（信息 / 警告 / 错误 / 状态）**不在这里**：它们与"行内容"选项同类，
-// 收进了显示设置的菜单（用户钦定），顶栏那个位置留给了显示开关（见 ViewToggles）。
+// 收进了设置窗口的「数据显示」页（用户钦定），顶栏那个位置留给了显示开关（见 ViewToggles）。
 class FilterFlags : public QWidget
 {
     Q_OBJECT

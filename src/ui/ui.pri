@@ -35,7 +35,6 @@ HEADERS += \
     $$PWD/common/apptheme.h \
     $$PWD/common/endpointalertstate.h \
     $$PWD/common/tintedicon.h \
-    $$PWD/common/stayopenmenu.h \
     $$PWD/common/endpointformat.h \
     $$PWD/common/bytesformat.h \
     $$PWD/common/combometrics.h \

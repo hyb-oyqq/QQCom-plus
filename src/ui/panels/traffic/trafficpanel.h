@@ -26,7 +26,6 @@ class QFile;
 class QLabel;
 class QTextStream;
 class QLineEdit;
-class QMenu;
 class PreferencesStore;
 class QPushButton;
 class QStackedWidget;

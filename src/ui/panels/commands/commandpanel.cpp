@@ -7,7 +7,6 @@
 #include "persistence/preferencesstore.h"
 #include "domain/commanditem.h"
 #include "ui/common/styledialogs.h"
-#include "ui/common/tintedicon.h"
 #include <QAction>
 #include <QComboBox>
 #include <QDialog>
@@ -17,7 +16,6 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QShowEvent>
-#include <QSize>
 #include <QTimer>
 #include <QVBoxLayout>
 

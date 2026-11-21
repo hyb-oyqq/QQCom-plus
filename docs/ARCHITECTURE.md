@@ -12,13 +12,14 @@
 | `src/discovery` | 在线程池枚举串口，合并重叠请求，发布变化快照 | 不操作界面；网卡枚举目前仍由端口控件完成 |
 | `src/persistence` | QSettings 偏好、地址历史及旧产品配置迁移 | 显示偏好延迟落盘，地址历史显式同步 |
 | `src/automation` | 原生 CLI、同用户命名管道、能力 Schema 和参数校验 | CLI 自动发现实例；不持有控件或通信实例 |
-| `src/update` | OTA 清单解析、下载和校验、更新器启动 | 稳定清单来自 GitHub；覆盖与重启由独立更新器执行 |
+| `src/update` | OTA 清单解析、下载和校验、更新器启动；更新线路与镜像推导 | 稳定清单来自 GitHub；覆盖与重启由独立更新器执行。`updatecore.pri`（updatemanifest + updateroute，只依赖 QtCore）由更新服务和设置窗口共用 |
 | `src/ui/common` | 编码、格式化、图标、尺寸与公共对话框 | 不重复实现业务文件格式 |
 | `src/ui/panels` | 端口、监视、发送、快捷指令、A/B 桥接 | 面板各自管理交互，主窗口接线 |
+| `src/ui/settings` | 设置窗口及常规、外观、数据显示、发送、日志、更新各页 | 各页绑定面板已有的命令和偏好，不另存一份状态；更新页的即时动作经主窗口转给更新服务 |
 | `resources` | QSS、图标和 Qt 资源 | 图标随资源一起提交 |
 | `tests` | core、ui、perf、stress | 与产品共享实际模块源码 |
 
-`QQCom.pro` 聚合 `src/ui/ui.pri`、`src/services.pri` 和 `src/update/update.pri`；服务层引入 domain/transport/app/discovery/persistence/automation 的 `.pri`。核心测试只引入服务层。根目录主窗口作为组合入口保留，无需为目录对称而搬动或创建空模块。
+`QQCom.pro` 聚合 `src/ui/ui.pri`、`src/services.pri` 和 `src/update/update.pri`；服务层引入 domain/transport/app/discovery/persistence/automation 的 `.pri`。`ui.pri` 与 `update.pri` 都引入 `src/update/updatecore.pri`，靠 `QQCOM_PRI` 防止重复加入。核心测试只引入服务层。根目录主窗口作为组合入口保留，无需为目录对称而搬动或创建空模块。
 
 ## 线程与数据流
 

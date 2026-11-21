@@ -22,7 +22,7 @@ constexpr int GlyphSize = 14;
 void bindToggleButton(QPushButton *button, QAction *action, const QString &shortText)
 {
     if (!button || !action) return;
-    // 顶栏必须用短名。菜单项和这里是同一个 QAction，菜单写完整说明后不能把长文案带上来。
+    // 顶栏必须用短名。设置窗口的同名项和这里是同一个 QAction，那边写完整说明，不能把长文案带上来。
     button->setText(shortText);
     button->setToolTip(action->toolTip());
     button->setChecked(action->isChecked());
