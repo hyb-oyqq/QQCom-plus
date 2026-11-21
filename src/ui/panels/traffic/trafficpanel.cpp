@@ -413,6 +413,10 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         reprojectView(/*announce=*/true, /*applyCurrentConditions=*/true);
     });
     connect(m_format, &QComboBox::currentIndexChanged, this, [this](int) {
+        // 文本编码先于 updateFilter 更新：updateFilter 会落盘。恢复偏好期间由 loadPreferences 自己定。
+        if (!m_loading && PayloadCodec::isTextFormat(currentDisplayFormat()))
+            m_textFormat = currentDisplayFormat();
+        emit displayFormatChanged(currentDisplayFormat());
         // 编码格式是"渲染规则"，和显示开关一样属于视图外观：切换会重建判定器
         // （渲染文本与 HEX 视图都按它构造），并排队一次重投影把已有内容一起换过来。
         updateFilter();
@@ -978,6 +982,22 @@ void TrafficPanel::setPreferences(PreferencesStore *store)
     loadPreferences();
 }
 
+void TrafficPanel::setDisplayFormat(PayloadCodec::Format format)
+{
+    const int index = PayloadCodec::formats().indexOf(format);
+    if (index >= 0) m_format->setCurrentIndex(index);
+}
+
+void TrafficPanel::setTextFormat(PayloadCodec::Format format)
+{
+    if (!PayloadCodec::isTextFormat(format)) return;
+    m_textFormat = format;
+    savePreferences();
+    // 当前格式本身就是文本编码时，文本编码就是当前格式：一并切过去。
+    if (PayloadCodec::isTextFormat(currentDisplayFormat()) && currentDisplayFormat() != format)
+        setDisplayFormat(format);
+}
+
 void TrafficPanel::loadPreferences()
 {
     if (!m_preferences) return;
@@ -988,6 +1008,10 @@ void TrafficPanel::loadPreferences()
     const auto format = m_preferences->value("traffic/format").toString();
     if (m_format->findText(format) >= 0)
         m_format->setCurrentText(format);
+    // 文本编码：当前格式是文本编码就取它，否则（HEX 等）取上次记住的，都没有则 UTF-8。
+    m_textFormat = PayloadCodec::isTextFormat(currentDisplayFormat())
+        ? currentDisplayFormat()
+        : PayloadCodec::textFormatFromName(m_preferences->value("traffic/textFormat").toString());
     // 过滤条件：filter/* 是现在的键，旧版 traffic/rx|tx|errors 作为兜底——
     // 上一版把方向开关放在显示设置里，升级后不该让用户的开关状态凭空复位。
     // 方向两项（RX/TX）回到顶栏控件；事件四项回到设置窗口里的 QAction——它们各住一处，
@@ -1093,6 +1117,7 @@ void TrafficPanel::savePreferences()
     m_preferences->setValue("filter/keywords", filter.keywords);
     m_preferences->setValue("filter/excludes", filter.excludes);
     m_preferences->setValue("traffic/format", m_format->currentText());
+    m_preferences->setValue("traffic/textFormat", PayloadCodec::formatName(m_textFormat));
     m_preferences->setValue("traffic/prefix", m_prefixAction->isChecked());
     m_preferences->setValue("traffic/prefixLineNumber", m_prefixLineNumberAction->isChecked());
     m_preferences->setValue("traffic/prefixTimestamp", m_prefixTimestampAction->isChecked());

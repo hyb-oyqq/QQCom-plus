@@ -1,6 +1,11 @@
 #ifndef SETTINGSPAGE_H
 #define SETTINGSPAGE_H
 
+#include "ui/common/payloadcodec.h"
+#include <QComboBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QSignalBlocker>
 #include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -31,6 +36,38 @@ inline QVBoxLayout *settingsPageLayout(QWidget *page)
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(10);
     return layout;
+}
+
+// 「文本编码」一行：标签 + UTF-8 / GBK / ASCII 下拉，数据显示页与发送页共用。
+inline QComboBox *addTextFormatRow(QVBoxLayout *layout, QWidget *page, const QString &objectName)
+{
+    auto *row = new QHBoxLayout;
+    row->setSpacing(10);
+    auto *label = new QLabel(QObject::tr("文本编码"), page);
+    auto *combo = new QComboBox(page);
+    combo->setObjectName(objectName);
+    for (const auto format : {PayloadCodec::Format::Utf8, PayloadCodec::Format::Gbk,
+             PayloadCodec::Format::Ascii})
+        combo->addItem(PayloadCodec::formatName(format), static_cast<int>(format));
+    label->setBuddy(combo);
+    row->addWidget(label);
+    row->addWidget(combo);
+    row->addStretch(1);
+    layout->addLayout(row);
+    return combo;
+}
+
+// 下拉里当前选中的文本编码。
+inline PayloadCodec::Format textFormatOf(const QComboBox *combo)
+{
+    return static_cast<PayloadCodec::Format>(combo->currentData().toInt());
+}
+
+// 让下拉显示 format，不触发 currentIndexChanged（预览已经由调用方做过）。
+inline void showTextFormat(QComboBox *combo, PayloadCodec::Format format)
+{
+    const QSignalBlocker blocker(combo);
+    combo->setCurrentIndex(combo->findData(static_cast<int>(format)));
 }
 
 #endif

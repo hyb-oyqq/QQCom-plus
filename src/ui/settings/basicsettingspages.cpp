@@ -105,6 +105,15 @@ DisplaySettingsPage::DisplaySettingsPage(const SettingsContext &context, QWidget
         layout->addWidget(box);
         m_snapshot.add(action);
     }
+    m_textFormat = addTextFormatRow(layout, this, QStringLiteral("settingsTrafficTextFormat"));
+    if (m_traffic) {
+        showTextFormat(m_textFormat, m_traffic->textFormat());
+        // 改动即时预览：当前显示的是文本编码时画面跟着换，显示 HEX 等格式时只改记忆。
+        connect(m_textFormat, &QComboBox::currentIndexChanged, this,
+            [this](int) { m_traffic->setTextFormat(textFormatOf(m_textFormat)); });
+    } else {
+        m_textFormat->setEnabled(false);
+    }
     layout->addStretch(1);
 }
 
@@ -113,19 +122,29 @@ QString DisplaySettingsPage::title() const { return tr("数据显示"); }
 void DisplaySettingsPage::capture()
 {
     m_snapshot.capture();
-    if (m_traffic) m_events = m_traffic->rememberedEventChoices();
+    if (!m_traffic) return;
+    m_events = m_traffic->rememberedEventChoices();
+    m_originalText = m_traffic->textFormat();
+    m_originalDisplay = m_traffic->displayFormat();
 }
 
 void DisplaySettingsPage::revert()
 {
     m_snapshot.revert();
+    if (!m_traffic) return;
     // 十个开关还原后，关前缀期间被预览改动的事件记忆还要放回，
     // 否则下次打开前缀、重启后读到的都是取消掉的那次选择。
-    if (m_traffic) m_traffic->setRememberedEventChoices(m_events);
+    m_traffic->setRememberedEventChoices(m_events);
+    // 先还原当前显示格式，再还原文本编码：显示 HEX 时预览只动了文本编码。
+    m_traffic->setDisplayFormat(m_originalDisplay);
+    m_traffic->setTextFormat(m_originalText);
+    showTextFormat(m_textFormat, m_originalText);
 }
 
 void DisplaySettingsPage::restoreDefaults()
 {
+    if (m_traffic) m_textFormat->setCurrentIndex(m_textFormat->findData(
+        static_cast<int>(PayloadCodec::Format::Utf8)));
     // 默认：始终显示 HEX 不勾，其余全勾。按列表顺序设，前缀先开，后面的开关才可用。
     for (auto *action : std::as_const(m_actions))
         action->setChecked(action->objectName() != QLatin1String("alwaysShowHex"));

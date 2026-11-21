@@ -66,6 +66,10 @@ private:
     // 面板里记着的事件选择（关前缀期间的隐藏状态），取消时一并放回。
     TrafficPanel *m_traffic = nullptr;
     FilterFlagsState m_events;
+    // 「文本编码」下拉与打开时的文本编码、当前显示格式（下拉不是命令，快照手写）。
+    QComboBox *m_textFormat = nullptr;
+    PayloadCodec::Format m_originalText = PayloadCodec::Format::Utf8;
+    PayloadCodec::Format m_originalDisplay = PayloadCodec::Format::Utf8;
 };
 
 #endif

@@ -13,13 +13,17 @@ class SendSettingsPage final : public SettingsPage
 public:
     explicit SendSettingsPage(const SettingsContext &context, QWidget *parent = nullptr);
     QString title() const override;
-    void capture() override { m_snapshot.capture(); }
-    void revert() override { m_snapshot.revert(); }
+    void capture() override;
+    void revert() override;
     void restoreDefaults() override;
 
 private:
     SettingsContext m_context;
     ToggleSnapshot m_snapshot;
+    // 「文本编码」下拉与打开时的文本编码、当前发送格式（下拉不是命令，快照手写）。
+    QComboBox *m_textFormat = nullptr;
+    PayloadCodec::Format m_originalText = PayloadCodec::Format::Utf8;
+    PayloadCodec::Format m_originalSend = PayloadCodec::Format::Utf8;
 };
 
 #endif

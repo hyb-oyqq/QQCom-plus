@@ -32,6 +32,14 @@ struct Parsed
 QList<Format> formats();
 QString formatName(Format format);
 
+// 「文本编码」只在 UTF-8 / GBK / ASCII 三者里选；HEX、DEC 等不算文本编码。
+inline bool isTextFormat(Format format)
+{
+    return format == Format::Utf8 || format == Format::Gbk || format == Format::Ascii;
+}
+// 按保存的格式名取文本编码，名字对不上（或不是文本编码）时用 fallback。
+Format textFormatFromName(const QString &name, Format fallback = Format::Utf8);
+
 // 发送侧：文本 -> 字节。lineEnding 是“末尾”选项产生的行尾字节，由调用方传入；
 // 输入超过 256 KiB 或结果超过 64 KiB 时报错。显示侧不使用该重载的第三个参数。
 Parsed parse(const QString &text, Format format, const QByteArray &lineEnding = {});

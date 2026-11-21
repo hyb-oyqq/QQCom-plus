@@ -198,6 +198,13 @@ QString formatName(Format format)
     return {};
 }
 
+Format textFormatFromName(const QString &name, Format fallback)
+{
+    for (const auto format : {Format::Utf8, Format::Gbk, Format::Ascii})
+        if (formatName(format) == name) return format;
+    return fallback;
+}
+
 Parsed parse(const QString &text, Format format, const QByteArray &lineEnding)
 {
     Parsed result;

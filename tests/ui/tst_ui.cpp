@@ -3341,7 +3341,8 @@ private slots:
                  // 实测 `sendPreviewRejectsInvalidInput` 因此间歇失败，报的是
                  // `"01 GG"` 被解析成 7 字节（5 字符 + CRLF）而不是"输入错误"。
                  // 这类用例大多**显式设置** format，不依赖残留值，所以清掉是安全的。
-                 "traffic/format", "send/format", "send/suffix", "send/enterToSend",
+                 "traffic/format", "send/format", "traffic/textFormat", "send/textFormat",
+                 "send/suffix", "send/enterToSend",
                  "send/clearOnEnter", "send/text",
                  "file/mode", "file/endpoint", "file/block", "file/direction",
                  "file/beforeId", "file/afterId", "file/beforeDelay", "file/afterDelay",
@@ -9073,6 +9074,183 @@ private slots:
         dialog->reject();
         QVERIFY(clearAction->isChecked());
         QVERIFY(wrapAction->isChecked());
+    }
+
+    void textFormatDefaultsFromSavedFormat()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        {
+            PreferencesStore store(nullptr, directory.filePath(QStringLiteral("gbk.ini")));
+            store.setValue(QStringLiteral("traffic/format"), QStringLiteral("GBK"));
+            store.setValue(QStringLiteral("send/format"), QStringLiteral("ASCII"));
+            TrafficPanel traffic;
+            traffic.setPreferences(&store);
+            QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Gbk);
+            QCOMPARE(traffic.displayFormat(), PayloadCodec::Format::Gbk);
+            SendPanel sender;
+            sender.setPreferences(&store);
+            QCOMPARE(sender.textFormat(), PayloadCodec::Format::Ascii);
+            QCOMPARE(sender.sendFormat(), PayloadCodec::Format::Ascii);
+        }
+        {
+            PreferencesStore store(nullptr, directory.filePath(QStringLiteral("hex.ini")));
+            store.setValue(QStringLiteral("traffic/format"), QStringLiteral("HEX"));
+            store.setValue(QStringLiteral("send/format"), QStringLiteral("HEX"));
+            TrafficPanel traffic;
+            traffic.setPreferences(&store);
+            QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Utf8);
+            QCOMPARE(traffic.displayFormat(), PayloadCodec::Format::Hex);
+            SendPanel sender;
+            sender.setPreferences(&store);
+            QCOMPARE(sender.textFormat(), PayloadCodec::Format::Utf8);
+            QCOMPARE(sender.sendFormat(), PayloadCodec::Format::Hex);
+        }
+        {
+            // 已存的文本格式优先于当前格式：HEX 显示时仍记着 GBK。
+            PreferencesStore store(nullptr, directory.filePath(QStringLiteral("both.ini")));
+            store.setValue(QStringLiteral("traffic/format"), QStringLiteral("HEX"));
+            store.setValue(QStringLiteral("traffic/textFormat"), QStringLiteral("GBK"));
+            TrafficPanel traffic;
+            traffic.setPreferences(&store);
+            QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Gbk);
+            QCOMPARE(traffic.displayFormat(), PayloadCodec::Format::Hex);
+        }
+    }
+
+    void choosingTextEncodingUpdatesTextFormat()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        PreferencesStore store(nullptr, directory.filePath(QStringLiteral("preferences.ini")));
+        TrafficPanel traffic;
+        traffic.setPreferences(&store);
+        auto *format = traffic.findChild<QComboBox *>(QStringLiteral("trafficFormat"));
+        QVERIFY(format);
+        QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Utf8);
+        format->setCurrentText(QStringLiteral("GBK"));
+        QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Gbk);
+        QCOMPARE(store.value(QStringLiteral("traffic/textFormat")).toString(), QStringLiteral("GBK"));
+        format->setCurrentText(QStringLiteral("HEX"));
+        QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Gbk);
+        QCOMPARE(traffic.displayFormat(), PayloadCodec::Format::Hex);
+
+        QSignalSpy changes(&traffic, &TrafficPanel::displayFormatChanged);
+        traffic.setDisplayFormat(PayloadCodec::Format::Ascii);
+        QCOMPARE(changes.count(), 1);
+        QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Ascii);
+        // 文本格式只接受三种文本编码，其余值被忽略。
+        traffic.setTextFormat(PayloadCodec::Format::Base64);
+        QCOMPARE(traffic.textFormat(), PayloadCodec::Format::Ascii);
+        QCOMPARE(traffic.displayFormat(), PayloadCodec::Format::Ascii);
+        // 当前格式本身是文本编码时，设置文本格式同时切换当前格式。
+        traffic.setTextFormat(PayloadCodec::Format::Gbk);
+        QCOMPARE(traffic.displayFormat(), PayloadCodec::Format::Gbk);
+
+        SendPanel sender;
+        sender.setPreferences(&store);
+        auto *sendFormat = sender.findChild<QComboBox *>(QStringLiteral("sendFormat"));
+        QVERIFY(sendFormat);
+        QSignalSpy sendChanges(&sender, &SendPanel::sendFormatChanged);
+        sendFormat->setCurrentText(QStringLiteral("GBK"));
+        QCOMPARE(sendChanges.count(), 1);
+        QCOMPARE(sender.textFormat(), PayloadCodec::Format::Gbk);
+        QCOMPARE(store.value(QStringLiteral("send/textFormat")).toString(), QStringLiteral("GBK"));
+        sendFormat->setCurrentText(QStringLiteral("HEX"));
+        QCOMPARE(sender.textFormat(), PayloadCodec::Format::Gbk);
+        sender.setTextFormat(PayloadCodec::Format::Ascii);
+        QCOMPARE(sender.sendFormat(), PayloadCodec::Format::Hex);
+        QCOMPARE(sender.textFormat(), PayloadCodec::Format::Ascii);
+        sender.setTextFormat(PayloadCodec::Format::Dec);
+        QCOMPARE(sender.textFormat(), PayloadCodec::Format::Ascii);
+        sender.setSendFormat(PayloadCodec::Format::Utf8);
+        QCOMPARE(sender.textFormat(), PayloadCodec::Format::Utf8);
+    }
+
+    void settingsTextFormatPreviewsAndCancels()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        QVERIFY(traffic);
+        QCOMPARE(traffic->displayFormat(), PayloadCodec::Format::Utf8);
+
+        auto *dialog = window.openSettings(SettingsDialog::Display);
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsTrafficTextFormat"));
+        QVERIFY(combo);
+        QCOMPARE(combo->currentText(), QStringLiteral("UTF-8"));
+        combo->setCurrentText(QStringLiteral("GBK"));
+        QCOMPARE(traffic->displayFormat(), PayloadCodec::Format::Gbk);
+        dialog->reject();
+        QCOMPARE(traffic->displayFormat(), PayloadCodec::Format::Utf8);
+        QCOMPARE(traffic->textFormat(), PayloadCodec::Format::Utf8);
+
+        // 显示 HEX 时只改文本编码，不动当前显示；取消后文本编码回到打开时的值。
+        traffic->setDisplayFormat(PayloadCodec::Format::Hex);
+        dialog = window.openSettings(SettingsDialog::Display);
+        combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsTrafficTextFormat"));
+        QVERIFY(combo);
+        QCOMPARE(combo->currentText(), QStringLiteral("UTF-8"));
+        combo->setCurrentText(QStringLiteral("GBK"));
+        QCOMPARE(traffic->displayFormat(), PayloadCodec::Format::Hex);
+        QCOMPARE(traffic->textFormat(), PayloadCodec::Format::Gbk);
+        dialog->reject();
+        QCOMPARE(traffic->displayFormat(), PayloadCodec::Format::Hex);
+        QCOMPARE(traffic->textFormat(), PayloadCodec::Format::Utf8);
+
+        // 「恢复默认」把下拉放回 UTF-8。
+        traffic->setTextFormat(PayloadCodec::Format::Ascii);
+        dialog = window.openSettings(SettingsDialog::Display);
+        combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsTrafficTextFormat"));
+        QCOMPARE(combo->currentText(), QStringLiteral("ASCII"));
+        dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"))->click();
+        QCOMPARE(combo->currentText(), QStringLiteral("UTF-8"));
+        QCOMPARE(traffic->textFormat(), PayloadCodec::Format::Utf8);
+        dialog->reject();
+        QCOMPARE(traffic->textFormat(), PayloadCodec::Format::Ascii);
+    }
+
+    void settingsSendTextFormatAppliesOnOk()
+    {
+        {
+            MainWindow window;
+            showForSettings(window);
+            auto *sender = window.findChild<SendPanel *>();
+            QVERIFY(sender);
+            QCOMPARE(sender->textFormat(), PayloadCodec::Format::Utf8);
+            auto *dialog = window.openSettings(SettingsDialog::Send);
+            auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsSendTextFormat"));
+            QVERIFY(combo);
+            // 发送区默认是 HEX：只改文本编码的记忆，当前发送格式不动。
+            QCOMPARE(sender->sendFormat(), PayloadCodec::Format::Hex);
+            combo->setCurrentText(QStringLiteral("ASCII"));
+            QCOMPARE(sender->textFormat(), PayloadCodec::Format::Ascii);
+            QCOMPARE(sender->sendFormat(), PayloadCodec::Format::Hex);
+            dialog->reject();
+            QCOMPARE(sender->textFormat(), PayloadCodec::Format::Utf8);
+            QCOMPARE(sender->sendFormat(), PayloadCodec::Format::Hex);
+
+            // 发送格式本身是文本编码时，预览直接换发送格式，取消后换回。
+            sender->setSendFormat(PayloadCodec::Format::Utf8);
+            dialog = window.openSettings(SettingsDialog::Send);
+            dialog->findChild<QComboBox *>(QStringLiteral("settingsSendTextFormat"))
+                ->setCurrentText(QStringLiteral("GBK"));
+            QCOMPARE(sender->sendFormat(), PayloadCodec::Format::Gbk);
+            dialog->reject();
+            QCOMPARE(sender->sendFormat(), PayloadCodec::Format::Utf8);
+            QCOMPARE(sender->textFormat(), PayloadCodec::Format::Utf8);
+            sender->setSendFormat(PayloadCodec::Format::Hex);
+
+            dialog = window.openSettings(SettingsDialog::Send);
+            dialog->findChild<QComboBox *>(QStringLiteral("settingsSendTextFormat"))
+                ->setCurrentText(QStringLiteral("ASCII"));
+            dialog->accept();
+            QCOMPARE(sender->textFormat(), PayloadCodec::Format::Ascii);
+        }
+        MainWindow reopened;
+        auto *sender = reopened.findChild<SendPanel *>();
+        QVERIFY(sender);
+        QCOMPARE(sender->textFormat(), PayloadCodec::Format::Ascii);
     }
 
     void settingsDisplayPreviewsImmediately()

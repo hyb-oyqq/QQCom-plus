@@ -3,6 +3,7 @@
 
 #include <QWidget>
 #include <QJsonObject>
+#include "ui/common/payloadcodec.h"
 #include "domain/portdraft.h"
 #include "domain/trafficmessage.h"
 
@@ -37,6 +38,13 @@ public:
     void setPayload(const QByteArray &bytes);
     // 组合根注入的偏好存储：编码格式、行尾和手动输入框在会话间保持用户上次的选择。
     void setPreferences(PreferencesStore *store);
+    // 当前发送格式（发送区格式下拉的值）。
+    PayloadCodec::Format sendFormat() const;
+    void setSendFormat(PayloadCodec::Format format);
+    // 「文本编码」：UTF-8 / GBK / ASCII 之一，发送 HEX 等格式时也保留用户上次的文本格式。
+    // 规则与 TrafficPanel::textFormat 相同；持久化键 send/textFormat。
+    PayloadCodec::Format textFormat() const { return m_textFormat; }
+    void setTextFormat(PayloadCodec::Format format);
     ~SendPanel() override;
     void setRuntime(EndpointRuntime *runtime);
     void handleRawDataReceived(int index, const Traffic::Source &source, const QByteArray &payload);
@@ -66,6 +74,8 @@ signals:
     // scheduled 参数表示是否为定时发送（false 为手动发送）
     void sendRequested(const QByteArray &payload, int targetMask, bool scheduled = false);
     void preferredHeightChanged(int height);
+    // 发送格式变了（下拉选择、setSendFormat 或 setPayload 切到 HEX）。
+    void sendFormatChanged(PayloadCodec::Format format);
 
 private:
     void updatePreview();
@@ -91,6 +101,7 @@ protected:
     QPushButton *m_targetA;
     QPushButton *m_targetB;
     QComboBox *m_format;
+    PayloadCodec::Format m_textFormat = PayloadCodec::Format::Utf8;
     QComboBox *m_suffix;
     QPlainTextEdit *m_editor;
     QLabel *m_enterHint = nullptr;

@@ -60,6 +60,14 @@ public:
     bool isReprojecting() const { return m_projection.has_value(); }
     // 组合根注入的偏好存储；为空时全部显示选项不落盘（示例预览等场景）。
     void setPreferences(PreferencesStore *store);
+    // 数据区当前的显示格式（顶栏格式下拉的值）。
+    PayloadCodec::Format displayFormat() const { return currentDisplayFormat(); }
+    void setDisplayFormat(PayloadCodec::Format format);
+    // 「文本编码」：UTF-8 / GBK / ASCII 之一，记住用户上次用的文本格式，显示 HEX 等格式时也保留。
+    // 当前格式变成其中之一时它跟着更新；setTextFormat 忽略其他值，且当前格式本身就是
+    // 文本编码时同时把当前格式切过去。持久化键 traffic/textFormat。
+    PayloadCodec::Format textFormat() const { return m_textFormat; }
+    void setTextFormat(PayloadCodec::Format format);
     // 日志实际写入的目录。未手动指定时是程序目录下的 log 文件夹。
     QString logDirectory() const;
     // 改日志目录。文件名模板（基名、扩展名）保持不变，正在记录时立刻换一个新文件。
@@ -85,6 +93,8 @@ signals:
     void performanceChanged(const QString &text);
     // 指令面板切换信号
     void commandPanelToggled(bool expanded);
+    // 显示格式变了（下拉选择或 setDisplayFormat）。
+    void displayFormatChanged(PayloadCodec::Format format);
 private:
     void updateFilter();
     // 重投影：把**已应用**的过滤条件与**当前**显示设置重新作用到模型缓冲里的全部记录上。
@@ -176,6 +186,7 @@ private:
     TrafficTextView *m_text = nullptr; // 唯一显示视图：JCom 式文本框逐行追加
     QLabel *m_empty = nullptr;
     QComboBox *m_format;
+    PayloadCodec::Format m_textFormat = PayloadCodec::Format::Utf8;
     // 过滤入口：顶栏的折叠按钮（原搜索框的位置）+ 紧挨着它的方向开关与显示开关。
     // 三类开关常驻顶栏（不进可折叠的第二行）：它们的调频次都高于关键词，收起条件条
     // 时也要能点。分工不同——方向管"哪些行进来"，显示开关管"每行长什么样"。

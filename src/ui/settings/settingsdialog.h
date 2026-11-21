@@ -6,6 +6,7 @@
 #include <functional>
 
 class PreferencesStore;
+class SendPanel;
 class SettingsPage;
 class TrafficPanel;
 class QAbstractButton;
@@ -20,6 +21,7 @@ class UpdateSettingsPage;
 struct SettingsContext {
     PreferencesStore *preferences = nullptr;
     TrafficPanel *traffic = nullptr;
+    SendPanel *sender = nullptr;     // 发送区：「文本编码」
     QAbstractButton *stayOnTop = nullptr;
     QAction *clearOnEnter = nullptr; // 发送区「回车清空」
     QAction *commandWrap = nullptr;  // 快捷指令表「换行」

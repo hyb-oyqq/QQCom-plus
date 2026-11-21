@@ -336,8 +336,15 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     connect(m_editor, &QPlainTextEdit::textChanged, this, &SendPanel::savePreferences);
     connect(m_format, &QComboBox::currentIndexChanged, this, &SendPanel::updatePreview);
     connect(m_suffix, &QComboBox::currentIndexChanged, this, &SendPanel::updatePreview);
+    // 文本编码要先于落盘更新；恢复偏好期间由 loadPreferences 自己定。
+    connect(m_format, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (!m_loading && PayloadCodec::isTextFormat(sendFormat()))
+            m_textFormat = sendFormat();
+    });
     // 两个选择器任一变化即落盘；加载偏好期间由 m_loading 抑制（见 loadPreferences）。
     connect(m_format, &QComboBox::currentIndexChanged, this, &SendPanel::savePreferences);
+    connect(m_format, &QComboBox::currentIndexChanged, this,
+        [this](int) { emit sendFormatChanged(sendFormat()); });
     connect(m_suffix, &QComboBox::currentIndexChanged, this, &SendPanel::savePreferences);
     for (auto *button : {m_targetA, m_targetB}) {
         connect(button, &QPushButton::toggled, this, &SendPanel::updateSendAvailability);
@@ -634,13 +641,39 @@ void SendPanel::setPayload(const QByteArray &bytes)
 {
     // 阻断三个控件的中间信号，整次"填入发送区"只解析一次。
     // 信号被挡住后 textChanged 不会自己落盘，这里显式保存一次。
-    const QSignalBlocker formatBlocker(m_format), suffixBlocker(m_suffix), editorBlocker(m_editor);
-    m_format->setCurrentIndex(PayloadCodec::formats().indexOf(PayloadCodec::Format::Hex));
-    m_suffix->setCurrentIndex(0);
-    m_editor->setPlainText(PayloadCodec::render(bytes, PayloadCodec::Format::Hex));
-    updatePreview();
+    const auto previousFormat = sendFormat();
+    {
+        const QSignalBlocker formatBlocker(m_format), suffixBlocker(m_suffix), editorBlocker(m_editor);
+        m_format->setCurrentIndex(PayloadCodec::formats().indexOf(PayloadCodec::Format::Hex));
+        m_suffix->setCurrentIndex(0);
+        m_editor->setPlainText(PayloadCodec::render(bytes, PayloadCodec::Format::Hex));
+        updatePreview();
+        savePreferences();
+        m_editor->setFocus();
+    }
+    // 格式下拉的信号被挡住了，外部（精简模式的「HEX 发送」）要靠这根信号跟上。
+    if (previousFormat != PayloadCodec::Format::Hex) emit sendFormatChanged(PayloadCodec::Format::Hex);
+}
+
+PayloadCodec::Format SendPanel::sendFormat() const
+{
+    return PayloadCodec::formats().value(m_format->currentIndex(), PayloadCodec::Format::Hex);
+}
+
+void SendPanel::setSendFormat(PayloadCodec::Format format)
+{
+    const int index = PayloadCodec::formats().indexOf(format);
+    if (index >= 0) m_format->setCurrentIndex(index);
+}
+
+void SendPanel::setTextFormat(PayloadCodec::Format format)
+{
+    if (!PayloadCodec::isTextFormat(format)) return;
+    m_textFormat = format;
     savePreferences();
-    m_editor->setFocus();
+    // 当前格式本身就是文本编码时，文本编码就是当前格式：一并切过去。
+    if (PayloadCodec::isTextFormat(sendFormat()) && sendFormat() != format)
+        setSendFormat(format);
 }
 
 int SendPanel::preferredHeight() const
@@ -674,6 +707,10 @@ void SendPanel::loadPreferences()
     const auto format = m_preferences->value("send/format").toString();
     if (m_format->findText(format) >= 0)
         m_format->setCurrentText(format);
+    // 文本编码：当前格式是文本编码就取它，否则（HEX 等）取上次记住的，都没有则 UTF-8。
+    m_textFormat = PayloadCodec::isTextFormat(sendFormat())
+        ? sendFormat()
+        : PayloadCodec::textFormatFromName(m_preferences->value("send/textFormat").toString());
     m_suffix->setCurrentIndex(m_preferences->value("send/suffix", 0).toInt());
     m_enterToSend->setChecked(m_preferences->value(QStringLiteral("send/enterToSend"), false).toBool());
     m_clearOnEnter->setChecked(m_preferences->value(QStringLiteral("send/clearOnEnter"), false).toBool());
@@ -689,6 +726,7 @@ void SendPanel::savePreferences()
 {
     if (!m_preferences || m_loading) return;
     m_preferences->setValue("send/format", m_format->currentText());
+    m_preferences->setValue("send/textFormat", PayloadCodec::formatName(m_textFormat));
     m_preferences->setValue("send/suffix", m_suffix->currentIndex());
     m_preferences->setValue(QStringLiteral("send/enterToSend"), m_enterToSend->isChecked());
     m_preferences->setValue(QStringLiteral("send/clearOnEnter"), m_clearOnEnter->isChecked());

@@ -1241,6 +1241,7 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     SettingsContext context;
     context.preferences = m_preferences;
     context.traffic = m_traffic;
+    context.sender = m_sender;
     context.stayOnTop = m_stayOnTop;
     context.clearOnEnter = m_sender ? m_sender->clearOnEnterAction() : nullptr;
     context.commandWrap = m_commandPanel ? m_commandPanel->contentWrapAction() : nullptr;
