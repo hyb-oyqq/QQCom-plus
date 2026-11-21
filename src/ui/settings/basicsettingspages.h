@@ -6,23 +6,32 @@
 #include "settingstoggles.h"
 #include "ui/panels/traffic/filterflags.h"
 
+class QCheckBox;
 class QRadioButton;
 class QAction;
 
-// 常规：窗口置顶，跟状态栏的图钉按钮是同一个状态。
+// 常规：窗口置顶（跟状态栏的图钉按钮是同一个状态）和专家模式。
+// 置顶即时生效；专家模式有副作用（停功能、换界面），只暂存在勾选框里，确定时才落实。
 class GeneralSettingsPage final : public SettingsPage
 {
     Q_OBJECT
 public:
     explicit GeneralSettingsPage(const SettingsContext &context, QWidget *parent = nullptr);
     QString title() const override;
-    void capture() override { m_snapshot.capture(); }
-    void revert() override { m_snapshot.revert(); }
+    void capture() override;
+    void revert() override;
+    void commit() override;
+    // 只恢复窗口置顶；专家模式不是「默认值」问题，恢复默认不碰它。
     void restoreDefaults() override;
+    bool confirmCommit() override;
 
 private:
+    // 勾选框显示 expert，不当作用户操作。
+    void showExpert(bool expert);
+
     SettingsContext m_context;
     ToggleSnapshot m_snapshot;
+    QCheckBox *m_expert = nullptr;
 };
 
 // 外观：亮色 / 暗色 / 跟随系统。点选即应用，取消时应用回打开时的值。

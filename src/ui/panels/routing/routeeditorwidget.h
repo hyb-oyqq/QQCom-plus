@@ -18,6 +18,8 @@ public:
     explicit RouteEditorWidget(QWidget *parent = nullptr);
     void setEndpoints(const QList<PortDraft> &ports, bool ready);
     BridgeLink link() const;
+    // 停止已建立的桥接（与再点一次「停止桥接」相同）；没有建立时无动作。
+    void stopBridge();
 signals:
     void bridgeChanged(const BridgeLink &link);
 private:

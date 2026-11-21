@@ -128,6 +128,9 @@ void SettingsDialog::accept()
 {
     // 回车、按钮之外的调用也会走到这里，所以闸要设在 accept 本身，不能只靠禁用按钮。
     if (!commitAllowed()) return;
+    // 先问完再提交：任何一页不同意，就一页都不提交、窗口留着。
+    for (auto *page : pagesInOrder())
+        if (!page->confirmCommit()) return;
     for (auto *page : pagesInOrder()) page->commit();
     if (m_context.preferences) m_context.preferences->sync();
     QDialog::accept();

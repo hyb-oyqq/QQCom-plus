@@ -384,10 +384,18 @@ void CommandPanel::onSendCommand(const CommandItem &cmd)
     // 编码与结尾符在 MainWindow::handleCommandSend 里按统一规则处理，目标取发送区
     // 当前选择。命令面板不碰字节、不碰目标——它是"内容与时机"的来源，仅此而已。
     ++m_pendingSingleSends;
-    QTimer::singleShot(qMax(0, cmd.delayMs), this, [this, cmd] {
+    QTimer::singleShot(qMax(0, cmd.delayMs), this, [this, cmd, epoch = m_singleSendEpoch] {
+        if (epoch != m_singleSendEpoch) return; // 已被 stopBatchSend 取消，计数也已清零
         --m_pendingSingleSends;
         emit sendCommand(cmd);
     });
+}
+
+void CommandPanel::stopBatchSend()
+{
+    onBatchSendStopRequested();
+    ++m_singleSendEpoch;
+    m_pendingSingleSends = 0;
 }
 
 void CommandPanel::onBatchSendStopRequested()

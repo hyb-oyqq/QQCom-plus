@@ -18,11 +18,52 @@ GeneralSettingsPage::GeneralSettingsPage(const SettingsContext &context, QWidget
     stayOnTop->setObjectName(QStringLiteral("settingsStayOnTop"));
     bindToggle(stayOnTop, context.stayOnTop);
     layout->addWidget(stayOnTop);
+    m_expert = new QCheckBox(tr("专家模式"), this);
+    m_expert->setObjectName(QStringLiteral("settingsExpertMode"));
+    m_expert->setToolTip(tr("打开：全功能界面；关闭：精简界面"));
+    m_expert->setEnabled(bool(context.expertMode));
+    showExpert(context.expertMode ? context.expertMode() : true);
+    layout->addWidget(m_expert);
     layout->addStretch(1);
     m_snapshot.add(context.stayOnTop);
 }
 
 QString GeneralSettingsPage::title() const { return tr("常规"); }
+
+void GeneralSettingsPage::showExpert(bool expert)
+{
+    const QSignalBlocker blocker(m_expert);
+    m_expert->setChecked(expert);
+}
+
+void GeneralSettingsPage::capture()
+{
+    m_snapshot.capture();
+    showExpert(m_context.expertMode ? m_context.expertMode() : true);
+}
+
+void GeneralSettingsPage::revert()
+{
+    m_snapshot.revert();
+    // 勾选框只是暂存，取消只需放回当前的实际模式，对主窗口没有任何动作。
+    showExpert(m_context.expertMode ? m_context.expertMode() : true);
+}
+
+bool GeneralSettingsPage::confirmCommit()
+{
+    // 只有「专家 → 精简」需要问：被拒绝就把勾选放回去，窗口留着让用户重新决定。
+    const bool current = m_context.expertMode ? m_context.expertMode() : true;
+    if (!current || m_expert->isChecked()) return true;
+    if (!m_context.confirmLeaveExpert || m_context.confirmLeaveExpert()) return true;
+    showExpert(true);
+    return false;
+}
+
+void GeneralSettingsPage::commit()
+{
+    if (!m_context.expertMode || !m_context.setExpertMode) return;
+    if (m_expert->isChecked() != m_context.expertMode()) m_context.setExpertMode(m_expert->isChecked());
+}
 
 void GeneralSettingsPage::restoreDefaults()
 {

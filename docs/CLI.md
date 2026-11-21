@@ -10,6 +10,12 @@ QQCom-plus 提供原生 JSON CLI，能执行本机终端命令的 AI 可操作�
 
 窗口关闭、重启或返回 `no_instance` 后，AI 应先通过同一入口执行 `instances`，不带旧的 `--instance` 筛选。对候选窗口执行 `state --instance <候选 ID> --no-start` 只读查询，根据程序路径、端点类型和设备参数与已知目标及任务要求核对。能够唯一确认目标时，自动更新 instance ID 并继续；只有一个在线窗口也需要核对，确认目标前仅执行发现和只读查询。没有在线窗口时，先检查 QQCom-plus 进程及 `describe` 返回的发现目录，仍未找到再请用户打开目标窗口。只有无法唯一确认目标时，才请用户选择窗口，必要时重新复制接入说明。
 
+## 精简模式与专家模式
+
+CLI 在两种模式下都可用。专家模式下窗口右下角有「CLI」入口；精简模式隐藏这个入口，本地控制服务照常运行，`describe`、`instances` 和各项工具不受影响，也可以直接从程序目录运行 `qqcom-plus-cli.cmd`。`state` 返回当前模式：`expertMode` 为 `true` 是专家模式，`false` 是精简模式。
+
+精简模式下界面只显示 A 端，数据区显示全部记录（过滤旁路）；`state` 里的过滤字段仍报告已保存的过滤设置，不随旁路变化。`qqcom_query_traffic` 本来就独立于界面过滤，不受影响。在精简模式下用 `open B` 打开 B 端，窗口会自动切回专家模式，状态栏提示「B 端已打开，已切换到专家模式」；打开 A 不改变模式。`configure B` 只改配置，不会切换模式。
+
 ## CLI 直接接入
 
 发布目录包含 `QQCom-plus.exe`、`qqcom-plus-cli.cmd` 和 `AI_ACCESS.md`。在该目录运行：

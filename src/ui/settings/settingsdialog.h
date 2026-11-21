@@ -23,6 +23,11 @@ struct SettingsContext {
     TrafficPanel *traffic = nullptr;
     SendPanel *sender = nullptr;     // 发送区：「文本编码」
     QAbstractButton *stayOnTop = nullptr;
+    // 专家模式：确定时才生效。confirmLeaveExpert 在从专家切到精简时询问（false 表示用户拒绝）；
+    // setExpertMode 只落实，不再询问。
+    std::function<bool()> expertMode;
+    std::function<bool()> confirmLeaveExpert;
+    std::function<void(bool)> setExpertMode;
     QAction *clearOnEnter = nullptr; // 发送区「回车清空」
     QAction *commandWrap = nullptr;  // 快捷指令表「换行」
     std::function<QString()> colorScheme;                // "light" | "dark" | "system"
@@ -44,7 +49,7 @@ public:
     Page currentPage() const;
     SettingsPage *page(Page page) const; // 尚未加入的页返回 nullptr
 
-    // 任何一页 canCommit() 为假时什么都不做：不提交也不关闭，与禁用的「确定」同一道闸。
+    // 任何一页 canCommit() 为假、或 confirmCommit() 被拒绝时什么都不做：不提交也不关闭。
     void accept() override; // 各页 commit()，preferences->sync()
     void reject() override; // 各页 revert()
 

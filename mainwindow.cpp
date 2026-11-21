@@ -28,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QSignalBlocker>
 #include <QImage>
 #include <QResizeEvent>
@@ -997,6 +998,12 @@ void MainWindow::handleEndpointState(int index, int state, const QString &detail
     if (m_sender) m_sender->setEndpointOpen(index, state == int(Transport::State::Open));
     updateEndpointStatus();
     recoverEndpoints();
+    // 精简界面里看不到 B：它一离开关闭状态（按钮、CLI 的 open 都会到这里）就回专家，
+    // 否则用户面对一个后台在跑、却没有任何入口的端点。
+    if (index == 1 && !m_expertMode && state != int(Transport::State::Closed)) {
+        applyExpertMode(true);
+        showStatusNote(tr("B 端已打开，已切换到专家模式"), 8000);
+    }
     // 打开成功的参数摘要不再走状态栏短消息：那会隐藏整行统计数据（见 showStatusNote
     // 的说明），而且监视区现在已经有一条 `状态: 已打开 · COM2 @115200` 的迁移记录，
     // 信息重复。失败原因由独立的 Error 行承载。
@@ -1257,6 +1264,10 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     context.traffic = m_traffic;
     context.sender = m_sender;
     context.stayOnTop = m_stayOnTop;
+    // 专家模式开关在「确定」时才生效：确认在 confirmCommit 里问过一次，落实时不再问。
+    context.expertMode = [this] { return m_expertMode; };
+    context.confirmLeaveExpert = [this] { return confirmLeaveExpertMode(); };
+    context.setExpertMode = [this](bool expert) { applyExpertMode(expert); };
     context.clearOnEnter = m_sender ? m_sender->clearOnEnterAction() : nullptr;
     context.commandWrap = m_commandPanel ? m_commandPanel->contentWrapAction() : nullptr;
     context.currentVersion = QStringLiteral(QQCOM_VERSION_STR);
@@ -1327,12 +1338,66 @@ void MainWindow::setStayOnTop(bool on)
 
 bool MainWindow::requestExpertMode(bool expert)
 {
+    if (!expert && m_expertMode && !confirmLeaveExpertMode()) return false;
     applyExpertMode(expert);
     return true;
 }
 
+QStringList MainWindow::hiddenFeaturesInUse() const
+{
+    QStringList items;
+    const bool toB = m_sender && (m_sender->targetMask() & 2);
+    if (m_endpointStates[1] != Transport::State::Closed || m_recoverArmed[1])
+        items << tr("B 端已打开");
+    if (m_bridge && m_bridge->link().enabled) items << tr("A/B 桥接");
+    if (m_sender && m_sender->fileTransferBusy()) items << tr("文件发送或接收");
+    if (toB && m_sender->isRepeating()) items << tr("发往 B 的定时发送");
+    if (toB && m_commandPanel && m_commandPanel->hasPendingSends()) items << tr("发往 B 的快捷指令发送");
+    return items;
+}
+
+bool MainWindow::confirmLeaveExpertMode()
+{
+    const QStringList items = hiddenFeaturesInUse();
+    if (items.isEmpty()) return true;
+    return m_leaveExpertConfirmation ? m_leaveExpertConfirmation(items) : askLeaveExpertMode(items);
+}
+
+void MainWindow::setLeaveExpertConfirmation(std::function<bool(const QStringList &)> confirm)
+{
+    m_leaveExpertConfirmation = std::move(confirm);
+}
+
+bool MainWindow::askLeaveExpertMode(const QStringList &items)
+{
+    // 从设置窗口的「确定」来时，确认框要压在设置窗口上，而不是被它挡在后面。
+    QMessageBox dialog(QApplication::activeModalWidget() ? QApplication::activeModalWidget() : this);
+    dialog.setIcon(QMessageBox::Question);
+    dialog.setWindowTitle(tr("切换到精简模式"));
+    dialog.setText(tr("这些功能在精简模式下看不到，要先停止才能切换：") + QLatin1Char('\n')
+        + items.join(QLatin1Char('\n')));
+    auto *stop = dialog.addButton(tr("停止并切换"), QMessageBox::AcceptRole);
+    auto *keep = dialog.addButton(tr("保持专家模式"), QMessageBox::RejectRole);
+    dialog.setDefaultButton(keep);
+    dialog.setEscapeButton(keep);
+    dialog.exec();
+    return dialog.clickedButton() == stop;
+}
+
+void MainWindow::stopHiddenFeatures()
+{
+    // 顺序固定：先停发送，再停文件收发和桥接，最后关 B。B 的关闭与自动恢复的取消走 toggleEndpoint。
+    const bool toB = m_sender && (m_sender->targetMask() & 2);
+    if (toB && m_sender->isRepeating()) m_sender->stopRepeat();
+    if (toB && m_commandPanel && m_commandPanel->hasPendingSends()) m_commandPanel->stopBatchSend();
+    if (m_sender && m_sender->fileTransferBusy()) m_sender->stopFileTransfer();
+    if (m_bridge) m_bridge->stopBridge();
+    if (m_endpointStates[1] != Transport::State::Closed || m_recoverArmed[1]) toggleEndpoint(1);
+}
+
 void MainWindow::applyExpertMode(bool expert)
 {
+    if (!expert && m_expertMode) stopHiddenFeatures();
     const bool changed = m_expertMode != expert;
     m_expertMode = expert;
     if (m_preferences)

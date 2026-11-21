@@ -1714,6 +1714,251 @@ private slots:
         QTRY_COMPARE(sender->height(), sender->preferredHeight());
     }
 
+    // A、B 都配成指向 peer 的 UDP 回环（端口 0 即系统分配），只配置不打开。
+    static void configureLoopbackEndpoints(MainWindow &window, const QUdpSocket &peer)
+    {
+        for (const char *endpoint : {"A", "B"}) {
+            const auto result = window.executeAutomationTool("qqcom_configure_endpoint",
+                {{"endpoint", endpoint}, {"type", "udp"}, {"autoRecover", false},
+                    {"parameters", QJsonObject{{"udp.address", "127.0.0.1"}, {"udp.port", 0},
+                        {"udp.target", "127.0.0.1"}, {"udp.targetPort", int(peer.localPort())}}}});
+            QVERIFY2(!result.contains("error"), endpoint);
+        }
+    }
+
+    static QString endpointStateName(MainWindow &window, int index)
+    {
+        return window.executeAutomationTool("qqcom_get_state", {}).value("endpoints").toArray().at(index)
+            .toObject().value("state").toString();
+    }
+
+    // 经自动化入口打开端点并等到真正打开（与 CLI 的 open 同一条路）。
+    static void openEndpointByTool(MainWindow &window, const char *endpoint)
+    {
+        const int index = QByteArray(endpoint) == "A" ? 0 : 1;
+        QVERIFY(!window.executeAutomationTool("qqcom_open_endpoint", {{"endpoint", endpoint}}).contains("error"));
+        QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, index), QStringLiteral("open"), 5000);
+    }
+
+    void leavingExpertAsksWhenBIsOpen()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        configureLoopbackEndpoints(window, peer);
+        openEndpointByTool(window, "B");
+
+        QList<QStringList> asked;
+        bool answer = false;
+        window.setLeaveExpertConfirmation([&](const QStringList &items) {
+            asked.append(items);
+            return answer;
+        });
+        const auto clearHook = qScopeGuard([&window] { window.setLeaveExpertConfirmation({}); });
+        const QStringList onlyB{QStringLiteral("B 端已打开")};
+        QCOMPARE(window.hiddenFeaturesInUse(), onlyB);
+
+        // 拒绝：不切换、B 照开；状态栏开关被拨回勾选。
+        auto *toggle = window.findChild<QToolButton *>(QStringLiteral("expertMode"));
+        QVERIFY(toggle);
+        QVERIFY(!window.requestExpertMode(false));
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked.at(0), onlyB);
+        QVERIFY(window.isExpertMode());
+        toggle->click();
+        QCOMPARE(asked.size(), 2);
+        QVERIFY(window.isExpertMode());
+        QVERIFY(toggle->isChecked());
+        QCOMPARE(endpointStateName(window, 1), QStringLiteral("open"));
+        QVERIFY(window.findChild<PortSelectorWidget *>(QStringLiteral("endpointB"))->isVisibleTo(&window));
+
+        // 同意：精简，B 随后关闭（A 不受影响）。
+        answer = true;
+        QVERIFY(window.requestExpertMode(false));
+        QCOMPARE(asked.size(), 3);
+        QVERIFY(!window.isExpertMode());
+        QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("closed"), 5000);
+        QCOMPARE(endpointStateName(window, 0), QStringLiteral("closed"));
+        QVERIFY(window.hiddenFeaturesInUse().isEmpty());
+        // 精简回专家不需要确认。
+        QVERIFY(window.requestExpertMode(true));
+        QCOMPARE(asked.size(), 3);
+    }
+
+    void leavingExpertStopsBridgeAndTimedSendToB()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        configureLoopbackEndpoints(window, peer);
+        openEndpointByTool(window, "B");
+        auto *bridge = window.findChild<QPushButton *>(QStringLiteral("bridgeButton"));
+        auto *sender = window.findChild<SendPanel *>();
+        auto *targetB = sender ? sender->findChild<QPushButton *>(QStringLiteral("sendTargetB")) : nullptr;
+        auto *repeat = sender ? sender->findChild<QCheckBox *>(QStringLiteral("repeatSending")) : nullptr;
+        QVERIFY(bridge && targetB && repeat);
+        QTRY_VERIFY(bridge->isEnabled());
+        bridge->click();
+        QVERIFY(window.executeAutomationTool("qqcom_get_state", {}).value("bridge").toObject().value("enabled").toBool());
+        targetB->click();
+        QCOMPARE(sender->targetMask(), 3);
+        repeat->setChecked(true);
+        QVERIFY(sender->isRepeating());
+
+        QStringList asked;
+        window.setLeaveExpertConfirmation([&](const QStringList &items) {
+            asked = items;
+            return true;
+        });
+        const auto clearHook = qScopeGuard([&window] { window.setLeaveExpertConfirmation({}); });
+        const QStringList expected{QStringLiteral("B 端已打开"), QStringLiteral("A/B 桥接"),
+            QStringLiteral("发往 B 的定时发送")};
+        QCOMPARE(window.hiddenFeaturesInUse(), expected);
+        QVERIFY(window.requestExpertMode(false));
+        QCOMPARE(asked, expected);
+        QVERIFY(!window.isExpertMode());
+        QVERIFY(!window.executeAutomationTool("qqcom_get_state", {}).value("bridge").toObject().value("enabled").toBool());
+        QVERIFY(!sender->isRepeating());
+        QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("closed"), 5000);
+    }
+
+    void leavingExpertIgnoresTimedSendToAOnly()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        configureLoopbackEndpoints(window, peer);
+        openEndpointByTool(window, "A");
+        auto *sender = window.findChild<SendPanel *>();
+        auto *repeat = sender ? sender->findChild<QCheckBox *>(QStringLiteral("repeatSending")) : nullptr;
+        QVERIFY(repeat);
+        QCOMPARE(sender->targetMask(), 1);
+        repeat->setChecked(true);
+        QVERIFY(sender->isRepeating());
+
+        int calls = 0;
+        window.setLeaveExpertConfirmation([&](const QStringList &) {
+            ++calls;
+            return false;
+        });
+        const auto clearHook = qScopeGuard([&window] { window.setLeaveExpertConfirmation({}); });
+        QVERIFY(window.hiddenFeaturesInUse().isEmpty());
+        QVERIFY(window.requestExpertMode(false));
+        QCOMPARE(calls, 0);
+        QVERIFY(!window.isExpertMode());
+        QVERIFY(sender->isRepeating());
+        QCOMPARE(endpointStateName(window, 0), QStringLiteral("open"));
+    }
+
+    void openingBSwitchesBackToExpert()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        configureLoopbackEndpoints(window, peer);
+        window.applyExpertMode(false);
+        QSignalSpy changes(&window, &MainWindow::expertModeChanged);
+        auto *b = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointB"));
+        auto *note = window.findChild<QLabel *>(QStringLiteral("StatusNote"));
+        QVERIFY(b && note);
+        QVERIFY(!b->isVisibleTo(&window));
+
+        // 打开 A 不影响模式。
+        openEndpointByTool(window, "A");
+        QTest::qWait(50);
+        QVERIFY(!window.isExpertMode());
+        QCOMPARE(changes.size(), 0);
+
+        // 经自动化工具打开 B：切回专家并提示。
+        QVERIFY(!window.executeAutomationTool("qqcom_open_endpoint", {{"endpoint", "B"}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(window.isExpertMode(), 5000);
+        QCOMPARE(changes.size(), 1);
+        QVERIFY(b->isVisibleTo(&window));
+        QCOMPARE(note->text(), QStringLiteral("B 端已打开，已切换到专家模式"));
+        QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("open"), 5000);
+        QCOMPARE(endpointStateName(window, 0), QStringLiteral("open"));
+        QCOMPARE(changes.size(), 1);
+    }
+
+    void settingsExpertModeStagedAndVetoed()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        configureLoopbackEndpoints(window, peer);
+        int calls = 0;
+        window.setLeaveExpertConfirmation([&](const QStringList &) {
+            ++calls;
+            return false;
+        });
+        const auto clearHook = qScopeGuard([&window] { window.setLeaveExpertConfirmation({}); });
+
+        // 取消：暂存的勾选不生效。
+        {
+            QPointer<SettingsDialog> dialog = window.openSettings(SettingsDialog::General);
+            auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsExpertMode"));
+            QVERIFY(box);
+            QCOMPARE(box->text(), QStringLiteral("专家模式"));
+            QVERIFY(box->isChecked());
+            box->setChecked(false);
+            QVERIFY(window.isExpertMode());
+            dialog->reject();
+            QVERIFY(window.isExpertMode());
+            QCOMPARE(calls, 0);
+        }
+        // B 已打开：确定时被拒绝，对话框留着、勾回、仍是专家、B 仍开着。
+        openEndpointByTool(window, "B");
+        {
+            QPointer<SettingsDialog> dialog = window.openSettings(SettingsDialog::General);
+            auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsExpertMode"));
+            QVERIFY(box);
+            box->setChecked(false);
+            dialog->accept();
+            QCOMPARE(calls, 1);
+            QVERIFY(dialog->isVisible());
+            QVERIFY(box->isChecked());
+            QVERIFY(window.isExpertMode());
+            QCOMPARE(endpointStateName(window, 1), QStringLiteral("open"));
+            dialog->reject();
+        }
+        // 关掉 B 后确定：直接切到精简（列表为空，不再询问），对话框关闭；恢复默认不碰这个勾选。
+        QVERIFY(!window.executeAutomationTool("qqcom_close_endpoint", {{"endpoint", "B"}}).contains("error"));
+        QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("closed"), 5000);
+        {
+            QPointer<SettingsDialog> dialog = window.openSettings(SettingsDialog::General);
+            auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsExpertMode"));
+            QVERIFY(box);
+            box->setChecked(false);
+            dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"))->click();
+            QVERIFY(!box->isChecked());
+            dialog->accept();
+            QCOMPARE(calls, 1);
+            QVERIFY(!dialog->isVisible());
+            QVERIFY(!window.isExpertMode());
+        }
+        // 反向：精简下勾上再确定，回到专家；恢复默认同样不动它。
+        {
+            QPointer<SettingsDialog> dialog = window.openSettings(SettingsDialog::General);
+            auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsExpertMode"));
+            QVERIFY(box && !box->isChecked());
+            box->setChecked(true);
+            dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"))->click();
+            QVERIFY(box->isChecked());
+            dialog->accept();
+            QVERIFY(window.isExpertMode());
+        }
+    }
+
     void payload_data()
     {
         QTest::addColumn<int>("format");

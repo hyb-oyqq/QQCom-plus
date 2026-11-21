@@ -24,6 +24,9 @@ public:
     virtual void commit() {}             // 确定
     virtual void restoreDefaults() = 0;  // 只作用于本页
     virtual bool canCommit() const { return true; }
+    // 确定时、任何一页 commit() 之前询问一次：返回 false 就整体不提交、窗口不关闭。
+    // 页面可以在这里弹确认并把自己的控件拨回；canCommit() 是纯判断，做不了这件事。
+    virtual bool confirmCommit() { return true; }
 
 signals:
     void commitAllowedChanged();

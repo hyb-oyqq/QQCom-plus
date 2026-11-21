@@ -29,6 +29,8 @@ public:
     bool isExpanded() const { return m_expanded; }
     void setExpanded(bool expanded);
     bool hasPendingSends() const;
+    // 停掉批量/循环发送，并取消还在等延时的单点发送。没有在途发送时无动作。
+    void stopBatchSend();
     bool hasActiveCommandEditor() const;
     // 展开时"内容完整可见"所需的最小宽度。主窗口用它算窗口最小宽度：
     // 窗口放不下两侧面板的最小宽度时，应该变大窗口而不是压缩内容（用户钦定）。
@@ -98,6 +100,8 @@ private:
     int m_commandTableMinimumWidth = 0;
     int m_expandedMinimumWidth = 0;
     int m_pendingSingleSends = 0;
+    // 每次停止加一；延时单发的定时器带着发起时的值，对不上就不再发出。
+    int m_singleSendEpoch = 0;
 };
 
 #endif

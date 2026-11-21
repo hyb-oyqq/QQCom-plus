@@ -92,6 +92,14 @@ void RouteEditorWidget::setEndpoints(const QList<PortDraft> &ports, bool ready)
     updateBridgeState();
 }
 
+void RouteEditorWidget::stopBridge()
+{
+    if (!m_active) return;
+    m_active = false;
+    emit bridgeChanged(link());
+    updateBridgeState();
+}
+
 BridgeLink RouteEditorWidget::link() const
 {
     BridgeLink link;
