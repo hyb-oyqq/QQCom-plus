@@ -9522,6 +9522,11 @@ private slots:
 
         const auto left = [&panel](QWidget *widget) { return widget->mapTo(&panel, QPoint(0, 0)).x(); };
         const auto top = [&panel](QWidget *widget) { return widget->mapTo(&panel, QPoint(0, 0)).y(); };
+        // 页签栏看不见时键盘也到不了文件页：Ctrl+Tab、Ctrl+Shift+Tab 都停在手动发送。
+        QTest::keyClick(editor, Qt::Key_Tab, Qt::ControlModifier);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QTest::keyClick(editor, Qt::Key_Tab, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(tabs->currentIndex(), 0);
         QCOMPARE(left(clear), left(send));
         QVERIFY(left(send) >= left(editor) + editor->width());
         QVERIFY(top(send) < top(clear));
@@ -9542,6 +9547,14 @@ private slots:
         QVERIFY(!panel.simplePresentation());
         QCOMPARE(tabs->currentIndex(), 1);
         QCOMPARE(panel.preferredHeight(), expertHeight);
+        // 文件页完整回来：可见、可用，Ctrl+Tab 能从手动发送走到它们。
+        tabs->setCurrentIndex(0);
+        for (int i = 0; i < tabs->count(); ++i) {
+            QVERIFY(tabs->isTabVisible(i));
+            QVERIFY(tabs->isTabEnabled(i));
+        }
+        QTest::keyClick(editor, Qt::Key_Tab, Qt::ControlModifier);
+        QCOMPARE(tabs->currentIndex(), 1);
         tabs->setCurrentIndex(0);
         for (auto *widget : expertOnly) QVERIFY(widget->isVisibleTo(&panel));
         for (auto *label : labels) QVERIFY(label->isVisibleTo(&panel));

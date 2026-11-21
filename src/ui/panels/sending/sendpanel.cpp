@@ -467,6 +467,8 @@ void SendPanel::setSimplePresentation(bool simple)
         setTargetMask(1);
         m_tabs->setCurrentIndex(0);
     }
+    // 文件页的页签一并藏起：只藏页签栏挡不住 Ctrl+Tab，QTabWidget 会跳过不可见的页签。
+    for (int i = 1; i < m_tabs->count(); ++i) m_tabs->setTabVisible(i, !simple);
     // 控件值与偏好都不动，只是看不见；回到专家原样出现。
     for (QWidget *widget : {static_cast<QWidget *>(m_format), static_cast<QWidget *>(m_formatLabel),
              static_cast<QWidget *>(m_targetA), static_cast<QWidget *>(m_targetB),
