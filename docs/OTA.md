@@ -17,6 +17,31 @@ https://github.com/hyb-oyqq/QQCom-plus/releases/download/v<version>/QQCom-plus-<
 
 稳定清单应在 zip 已发布、校验并人工试装后再更新。清单示例见 [`ota/stable.example.json`](../ota/stable.example.json)。
 
+## 下载线路与镜像
+
+大陆网络直连 GitHub 常不稳定，设置里提供三档更新线路（偏好键 `update/route`）：
+
+| 线路 | 行为 |
+| --- | --- |
+| 自动（默认） | 先直连 GitHub 读清单，首个请求只等 5 秒。失败（网络错误、返回内容不是合法清单）后改用所选镜像再读一次，状态栏提示「已改用镜像线路」。镜像也失败只报一次「检查更新失败」，不在两条线路间来回重试 |
+| 镜像 | 清单和安装包都经所选镜像，不先试直连 |
+| 直连 | 只访问 GitHub，不使用镜像 |
+
+镜像的用法是把原始地址整个接在镜像前缀后面。经镜像读取清单时，地址由 raw 清单地址和前缀拼成：
+
+```text
+https://raw.githubusercontent.com/hyb-oyqq/QQCom-plus/master/ota/stable.json
+→ <前缀>https://raw.githubusercontent.com/hyb-oyqq/QQCom-plus/master/ota/stable.json
+```
+
+安装包地址同理，是清单里的 `download.url` 前面接上前缀。安装包线路跟随清单：清单经镜像取得，安装包也走镜像；清单直连取得时，下载第 1 次直连，仅自动线路在重试时改走镜像并提示。镜像前缀（偏好键 `update/mirror`）须是 HTTPS 地址，不能带用户信息、查询或片段，保存时补末尾 `/`。设置窗口预置了几个实测可用的镜像，也可手填，并可以点「测试」用该镜像读一次清单：能读到合法清单才算可用，镜像返回网页（拦截页）或连不上会分别提示「返回的不是更新信息」「连接失败」。
+
+经镜像获取清单后，「发现新版本」确认框首行写明「更新信息来自镜像 <镜像域名>」。
+
+SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装包和哈希；「自动」档因此总是先试直连 GitHub。
+
+启动自动检查由偏好键 `update/autoCheck`（默认开启）和环境变量 `QQCOM_DISABLE_UPDATE` 共同决定：两者任一关闭就不自动检查，状态栏「检查更新」始终可手动使用。`--local-update-source` 与 `QQCOM_OTA_MANIFEST_URL` 指定的来源优先于线路设置，一律直连该地址；`--local-update-source` 另会无视自动检查开关，保持本地自测行为不变。线路设置每次检查时读取，修改后无需重启。
+
 ## 清单格式
 
 | 字段 | 说明 |
@@ -37,7 +62,7 @@ https://github.com/hyb-oyqq/QQCom-plus/releases/download/v<version>/QQCom-plus-<
 2. 目标版本不高于当前版本时忽略；不支持降级。
 3. 下载到 `%TEMP%\QQCom-plus-update\<version>\`，校验文件大小和 SHA-256。
 4. 校验成功后启动更新器，主程序退出；校验失败删除临时文件并提示用户。
-5. 启动约 3 秒后自动检查。有新版本时询问是否下载；下载过程显示进度，可以取消。状态栏只显示简短状态：「正在检查更新」「已是最新版本」或「检查更新失败」。不展示 HTTP 码、路径或清单字段。自动检查失败不弹窗。手动检查使用同样的状态文案。`QQCOM_DISABLE_UPDATE=1` 只关闭自动检查。
+5. 启动约 3 秒后自动检查。有新版本时询问是否下载；下载过程显示进度，可以取消。状态栏只显示简短状态：「正在检查更新」「已是最新版本」或「检查更新失败」。不展示 HTTP 码、路径或清单字段。自动检查失败不弹窗。手动检查使用同样的状态文案。自动检查可在设置里关闭，`QQCOM_DISABLE_UPDATE=1` 同样只关闭自动检查，手动检查不受影响。线路与镜像见上文「下载线路与镜像」。
 
 SHA-256 不是发布者签名，但可以发现 CDN/网络传输损坏。生产环境还应对 `QQCom-plus.exe` 做 Windows Authenticode 签名；如果未来接入独立 CDN 或公开分发，再增加清单签名字段，不改变上述基本流程。
 

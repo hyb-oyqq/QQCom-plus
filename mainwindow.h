@@ -65,6 +65,8 @@ public:
     // RX/TX/条数/桥接整行消失，反复出错时计时器一直被重置，看起来像统计数据丢了。
     // detail 非空时作为悬停全文。底部只显示 text，避免长句被裁。
     void showStatusNote(const QString &text, int ms, bool alert = false, const QString &detail = {});
+    // 偏好存储（更新线路等设置的读取入口）。构造完成后恒不为空。
+    PreferencesStore *preferencesStore() const { return m_preferences; }
 
 signals:
     void updateCheckRequested();

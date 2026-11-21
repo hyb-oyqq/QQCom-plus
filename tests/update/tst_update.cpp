@@ -1,9 +1,13 @@
 #include "updatemanifest.h"
 #include "updateroute.h"
+#include "updateservice.h"
 
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -43,6 +47,82 @@ ManifestStatus evaluate(const QByteArray &json, const QString &current, UpdateOf
     return evaluateUpdateManifest(json, current, offer, reason);
 }
 
+// 仅测试用的本地 HTTP 服务：按请求行里的路径做最长前缀匹配，回一个固定响应后关连接。
+class FakeHttpServer final : public QObject
+{
+public:
+    FakeHttpServer()
+    {
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) serve(socket);
+        });
+        m_listening = m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    bool isListening() const { return m_listening; }
+    QString origin() const { return QStringLiteral("http://127.0.0.1:%1/").arg(m_server.serverPort()); }
+    void route(const QString &pathPrefix, int status, const QByteArray &body)
+    {
+        m_routes.insert(pathPrefix, {status, body});
+    }
+    QStringList requestedPaths() const { return m_paths; }
+
+private:
+    struct Response {
+        int status;
+        QByteArray body;
+    };
+
+    void serve(QTcpSocket *socket)
+    {
+        connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+            const QByteArray data = socket->property("request").toByteArray() + socket->readAll();
+            socket->setProperty("request", data);
+            if (!data.contains("\r\n\r\n") || socket->property("served").toBool()) return;
+            socket->setProperty("served", true);
+            const QList<QByteArray> parts = data.left(data.indexOf("\r\n")).split(' ');
+            const QString path = parts.size() >= 2 ? QString::fromLatin1(parts.at(1)) : QString();
+            m_paths << path;
+            Response response{404, {}};
+            int bestLength = -1;
+            for (auto it = m_routes.constBegin(); it != m_routes.constEnd(); ++it) {
+                if (path.startsWith(it.key()) && it.key().size() > bestLength) {
+                    bestLength = it.key().size();
+                    response = it.value();
+                }
+            }
+            const QByteArray reply = "HTTP/1.1 " + QByteArray::number(response.status) + " X\r\n"
+                                     "Content-Length: " + QByteArray::number(response.body.size())
+                                     + "\r\nConnection: close\r\n\r\n" + response.body;
+            socket->write(reply);
+            socket->disconnectFromHost();
+        });
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    }
+
+    QTcpServer m_server;
+    bool m_listening = false;
+    QHash<QString, Response> m_routes;
+    QStringList m_paths;
+};
+
+bool adviceContains(const QSignalSpy &advisory, const QString &text)
+{
+    for (const QList<QVariant> &args : advisory) {
+        if (args.value(0).toString() == text) return true;
+    }
+    return false;
+}
+
+int countPathsStartingWith(const QStringList &paths, const QString &prefix)
+{
+    int count = 0;
+    for (const QString &path : paths) {
+        if (path.startsWith(prefix)) ++count;
+    }
+    return count;
+}
+
 } // namespace
 
 class UpdateManifestTest final : public QObject
@@ -50,6 +130,7 @@ class UpdateManifestTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase();
     void acceptsNewerStableRelease();
     void acceptsBetaChannelAndUppercaseHash();
     void ignoresSameVersionAndDowngrade();
@@ -69,7 +150,22 @@ private slots:
     void updateLineKeysRoundTrip();
     void builtinMirrorsAreNormalized();
     void mirrorDisplayNameIsHost();
+    void autoLineRetriesManifestThroughMirror();
+    void directSuccessDoesNotTouchMirror();
+    void autoLineGivesUpAfterMirrorFails();
+    void mirrorProbeReportsAvailability();
+    void mirrorProbeRejectsNonManifestBody();
+
+private:
+    QTemporaryDir m_logDir;
 };
+
+void UpdateManifestTest::initTestCase()
+{
+    // 更新日志写到临时目录，不污染 %TEMP%\QQCom-plus-update。
+    QVERIFY(m_logDir.isValid());
+    qputenv("QQCOM_UPDATE_LOG", m_logDir.filePath(QStringLiteral("update.log")).toUtf8());
+}
 
 void UpdateManifestTest::acceptsNewerStableRelease()
 {
@@ -339,6 +435,125 @@ void UpdateManifestTest::builtinMirrorsAreNormalized()
 void UpdateManifestTest::mirrorDisplayNameIsHost()
 {
     QCOMPARE(mirrorDisplayName(QStringLiteral("https://ghfast.top/")), QStringLiteral("ghfast.top"));
+}
+
+void UpdateManifestTest::autoLineRetriesManifestThroughMirror()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    server.route(QStringLiteral("/direct"), 503, {});
+    server.route(QStringLiteral("/mirror/"), 200, manifestJson());
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    QSignalSpy notes(&service, &UpdateService::advisory);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("已是最新版本"));
+    QVERIFY(service.lastManifestViaMirror());
+    QVERIFY(adviceContains(notes, QStringLiteral("已改用镜像线路")));
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::directSuccessDoesNotTouchMirror()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    server.route(QStringLiteral("/direct"), 200, manifestJson());
+    server.route(QStringLiteral("/mirror/"), 200, manifestJson());
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("已是最新版本"));
+    QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/mirror/")), 0);
+    QVERIFY(!service.lastManifestViaMirror());
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::autoLineGivesUpAfterMirrorFails()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    server.route(QStringLiteral("/direct"), 503, {});
+    server.route(QStringLiteral("/mirror/"), 200, QByteArrayLiteral("<html>blocked</html>"));
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.count(), 1);
+    QCOMPARE(done.first().first().toString(), QStringLiteral("检查更新失败"));
+    // 两条线路各试一次后收手，不来回重试。
+    QTest::qWait(500);
+    QCOMPARE(done.count(), 1);
+    QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/direct")), 1);
+    QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/mirror/")), 1);
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::mirrorProbeReportsAvailability()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString p = server.origin() + QStringLiteral("mirror/");
+    server.route(QStringLiteral("/mirror/"), 200, manifestJson());
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy probed(&service, &UpdateService::mirrorProbed);
+    service.probeMirror(p);
+    QVERIFY(probed.wait(15000));
+    QCOMPARE(probed.count(), 1);
+    const QList<QVariant> args = probed.first();
+    QCOMPARE(args.at(0).toString(), p);
+    QVERIFY(args.at(1).toBool());
+    QVERIFY(args.at(2).toInt() >= 0);
+    QCOMPARE(args.at(3).toString(), QString());
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::mirrorProbeRejectsNonManifestBody()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString p = server.origin() + QStringLiteral("mirror/");
+    server.route(QStringLiteral("/mirror/"), 200, QByteArrayLiteral("<html>"));
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy probed(&service, &UpdateService::mirrorProbed);
+    service.probeMirror(p);
+    QVERIFY(probed.wait(15000));
+    QVERIFY(!probed.first().at(1).toBool());
+    QCOMPARE(probed.first().at(3).toString(), QStringLiteral("返回的不是更新信息"));
+
+    server.route(QStringLiteral("/mirror/"), 404, {});
+    probed.clear();
+    service.probeMirror(p);
+    QVERIFY(probed.wait(15000));
+    QVERIFY(!probed.first().at(1).toBool());
+    QCOMPARE(probed.first().at(3).toString(), QStringLiteral("连接失败"));
+
+    probed.clear();
+    service.probeMirror(QStringLiteral("http://example.com/"));
+    QVERIFY(probed.count() == 1 || probed.wait(15000));
+    QVERIFY(!probed.first().at(1).toBool());
+    QCOMPARE(probed.first().at(3).toString(), QStringLiteral("地址无效"));
+    clearLoopbackUpdateOrigin();
 }
 
 QTEST_GUILESS_MAIN(UpdateManifestTest)

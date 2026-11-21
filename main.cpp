@@ -2,6 +2,8 @@
 #include "version/version.h"
 #include "domain/networkaddress.h"
 #include "update/updateservice.h"
+#include "update/updateroute.h"
+#include "persistence/preferencesstore.h"
 #include "automation/clirunner.h"
 
 #include "ui/common/apptheme.h"
@@ -160,8 +162,9 @@ int main(int argc, char *argv[])
                                            ? QStringLiteral(QQCOM_VERSION_STR)
                                            : simulatedVersion;
         auto *updates = new UpdateService(currentVersion, &w);
-        QUrl manifestUrl(QStringLiteral(
-            "https://api.github.com/repos/hyb-oyqq/QQCom-plus/contents/ota/stable.json?ref=master"));
+        // 覆盖来源优先于线路设置：--local-update-source、QQCOM_OTA_MANIFEST_URL。
+        // 没有覆盖时每次检查都按当前偏好重新计算，设置里改线路不用重启。
+        QUrl overrideManifest;
         const QString localSource = parser.value("local-update-source");
         if (!localSource.isEmpty()) {
             const QUrl origin(localSource);
@@ -169,23 +172,32 @@ int main(int argc, char *argv[])
             if (!loopbackUpdateOriginActive()) {
                 qWarning() << "local-update-source: 只接受 http://127.0.0.1:<端口>，已忽略";
             } else {
-                manifestUrl = QUrl(origin.toString(QUrl::RemovePath | QUrl::RemoveQuery)
-                                   + QStringLiteral("/stable.json"));
+                overrideManifest = QUrl(origin.toString(QUrl::RemovePath | QUrl::RemoveQuery)
+                                        + QStringLiteral("/stable.json"));
             }
         } else {
             const QString overrideUrl = qEnvironmentVariable("QQCOM_OTA_MANIFEST_URL");
-            if (!overrideUrl.isEmpty()) manifestUrl = QUrl(overrideUrl);
+            if (!overrideUrl.isEmpty()) overrideManifest = QUrl(overrideUrl);
         }
+        PreferencesStore *prefs = w.preferencesStore();
+        auto currentSources = [prefs, overrideManifest] {
+            if (!overrideManifest.isEmpty()) return UpdateSources::direct(overrideManifest);
+            return resolveUpdateSources(
+                updateLineFromKey(prefs->value(QStringLiteral("update/route")).toString()),
+                prefs->value(QStringLiteral("update/mirror"), builtinMirrors().first().prefix).toString());
+        };
         if (parser.isSet("accept-update")) updates->setAcceptUpdatesWithoutPrompt(true);
-        QObject::connect(&w, &MainWindow::updateCheckRequested, updates, [updates, manifestUrl] {
-            updates->checkForUpdates(manifestUrl, UpdateService::CheckMode::Manual);
+        QObject::connect(&w, &MainWindow::updateCheckRequested, updates, [updates, currentSources] {
+            updates->checkForUpdates(currentSources(), UpdateService::CheckMode::Manual);
         });
         QObject::connect(updates, &UpdateService::advisory, &w,
                          [&w](const QString &text, int ms) { w.showStatusNote(text, ms); });
-        if (qEnvironmentVariableIsEmpty("QQCOM_DISABLE_UPDATE") || !localSource.isEmpty()) {
+        const bool autoCheck = qEnvironmentVariableIsEmpty("QQCOM_DISABLE_UPDATE")
+                               && prefs->value(QStringLiteral("update/autoCheck"), true).toBool();
+        if (autoCheck || !localSource.isEmpty()) {
             const int delayMs = localSource.isEmpty() ? 3000 : 400;
-            QTimer::singleShot(delayMs, &w, [updates, manifestUrl] {
-                updates->checkForUpdates(manifestUrl, UpdateService::CheckMode::Automatic);
+            QTimer::singleShot(delayMs, &w, [updates, currentSources] {
+                updates->checkForUpdates(currentSources(), UpdateService::CheckMode::Automatic);
             });
         }
     }

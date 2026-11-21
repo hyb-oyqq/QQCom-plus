@@ -32,6 +32,7 @@ namespace {
 // 清单检查必须很快结束。下载连续 10 秒没有新字节就视为断流：不依赖下载主机支持 Range，
 // 直接丢掉已下内容并从头再试。次数用尽才向用户报失败。
 constexpr int ManifestTimeoutMs = 10 * 1000;
+constexpr int AutoDirectManifestTimeoutMs = 5 * 1000;
 constexpr int DownloadStallMs = 10 * 1000;
 constexpr int DownloadMaxAttempts = 4;
 constexpr int DownloadRetryPauseMs = 400;
@@ -157,32 +158,40 @@ UpdateService::UpdateService(QString currentVersion, QObject *parent)
     m_network->setProxyFactory(new SystemProxyFactory);
 }
 
-void UpdateService::checkForUpdates(const QUrl &manifestUrl, CheckMode mode)
+void UpdateService::checkForUpdates(const UpdateSources &sources, CheckMode mode)
 {
     if (m_busy) {
         emit advisory(tr("正在检查更新"), StatusNoteMs);
         return;
     }
     m_mode = mode;
-    if (!isAllowedUpdateUrl(manifestUrl)) {
-        logUpdateProblem(QStringLiteral("manifest URL is not an allowed update URL"));
-        const bool automatic = mode == CheckMode::Automatic;
-        fail(automatic ? tr("检查更新失败") : tr("检查更新失败。"), automatic);
-        return;
-    }
-
+    m_sources = sources;
+    m_manifestViaMirror = sources.manifestViaMirror;
+    m_fallbackUsed = false;
     m_busy = true;
     m_stallAborted = false;
+    if (!isAllowedUpdateUrl(sources.manifest)) {
+        logUpdateProblem(QStringLiteral("manifest URL is not an allowed update URL"));
+        if (!tryManifestFallback()) failCheck();
+        return;
+    }
     logUpdateProblem(QStringLiteral("check %1 as %2")
-                         .arg(safeUrl(manifestUrl), m_currentVersion));
-    emit advisory(tr("正在检查更新"), ManifestTimeoutMs + StatusNoteMs);
-    QNetworkRequest request = httpsRequest(manifestUrl,
-                                           QStringLiteral("QQCom-plus/%1").arg(m_currentVersion),
-                                           ManifestTimeoutMs);
+                         .arg(safeUrl(sources.manifest), m_currentVersion));
+    requestManifest(sources.manifest);
+}
+
+void UpdateService::requestManifest(const QUrl &url)
+{
+    // 自动线路的直连只给 5 秒：直连不通时别让用户干等，尽快换镜像。
+    const bool directWithFallback = !m_fallbackUsed && !m_sources.fallbackManifest.isEmpty();
+    const int timeoutMs = directWithFallback ? AutoDirectManifestTimeoutMs : ManifestTimeoutMs;
+    emit advisory(tr("正在检查更新"), timeoutMs + StatusNoteMs);
+    QNetworkRequest request = httpsRequest(url, QStringLiteral("QQCom-plus/%1").arg(m_currentVersion),
+                                           timeoutMs);
     // contents 接口按 Accept 决定返回 JSON 还是网页。不声明的话解出来的不是清单。
     request.setRawHeader("Accept", "application/json");
     m_reply = m_network->get(request);
-    armStallTimer(ManifestTimeoutMs);
+    armStallTimer(timeoutMs);
     connect(m_reply, &QNetworkReply::finished, this, [this] {
         QNetworkReply *reply = m_reply;
         m_reply = nullptr;
@@ -193,13 +202,35 @@ void UpdateService::checkForUpdates(const QUrl &manifestUrl, CheckMode mode)
     });
 }
 
+bool UpdateService::tryManifestFallback()
+{
+    if (m_fallbackUsed || m_sources.fallbackManifest.isEmpty()) return false;
+    m_fallbackUsed = true;
+    if (!isAllowedUpdateUrl(m_sources.fallbackManifest)) {
+        logUpdateProblem(QStringLiteral("fallback manifest URL is not an allowed update URL"));
+        return false;
+    }
+    m_manifestViaMirror = true;
+    logUpdateProblem(QStringLiteral("direct manifest failed, retry via mirror %1")
+                         .arg(safeUrl(m_sources.fallbackManifest)));
+    emit advisory(tr("已改用镜像线路"), StatusNoteMs);
+    requestManifest(m_sources.fallbackManifest);
+    return true;
+}
+
+void UpdateService::failCheck()
+{
+    const bool automatic = m_mode == CheckMode::Automatic;
+    fail(automatic ? tr("检查更新失败") : tr("检查更新失败。"), automatic);
+    emit checkCompleted(tr("检查更新失败"));
+}
+
 void UpdateService::handleManifest(QNetworkReply *reply)
 {
     if (reply->error() != QNetworkReply::NoError || !isAllowedUpdateUrl(reply->url())) {
         logReplyProblem(reply, m_stallAborted);
         m_stallAborted = false;
-        const bool automatic = m_mode == CheckMode::Automatic;
-        fail(automatic ? tr("检查更新失败") : tr("检查更新失败。"), automatic);
+        if (!tryManifestFallback()) failCheck();
         return;
     }
     m_stallAborted = false;
@@ -212,18 +243,15 @@ void UpdateService::handleManifest(QNetworkReply *reply)
         m_busy = false;
         logUpdateProblem(QStringLiteral("manifest not newer than %1").arg(m_currentVersion));
         emit advisory(tr("已是最新版本"), StatusNoteMs);
+        emit checkCompleted(tr("已是最新版本"));
         if (m_mode == CheckMode::Manual)
             showNotice(QMessageBox::Information, tr("已是最新版本。"));
         return;
     }
     if (status != ManifestStatus::UpdateAvailable) {
-        m_busy = false;
         logUpdateProblem(reason);
-        if (m_mode == CheckMode::Automatic) {
-            emit advisory(tr("检查更新失败"), StatusNoteMs);
-            return;
-        }
-        fail(tr("检查更新失败。"), false);
+        // 镜像可能返回 200 的拦截页：直连拿到的垃圾同样值得换线路再试一次。
+        if (!tryManifestFallback()) failCheck();
         return;
     }
 
@@ -231,19 +259,71 @@ void UpdateService::handleManifest(QNetworkReply *reply)
                          .arg(offer.version)
                          .arg(offer.size));
     emit advisory(QString(), 1);
+    emit checkCompleted(tr("发现新版本 %1").arg(offer.version));
     if (!m_acceptWithoutPrompt) {
         const QString text = tr("发现新版本 %1（%2）。是否现在更新？")
                                  .arg(offer.version, formatSize(offer.size));
         QWidget *host = qobject_cast<QWidget *>(parent());
         QMessageBox box(QMessageBox::Information, tr("发现新版本"), text,
                         QMessageBox::Yes | QMessageBox::No, host ? host : QApplication::activeWindow());
-        if (!offer.notesUrl.isEmpty()) box.setInformativeText(offer.notesUrl);
+        QStringList info;
+        if (m_manifestViaMirror)
+            info << tr("更新信息来自镜像 %1").arg(mirrorDisplayName(m_sources.mirrorPrefix));
+        if (!offer.notesUrl.isEmpty()) info << offer.notesUrl;
+        if (!info.isEmpty()) box.setInformativeText(info.join(QLatin1Char('\n')));
         if (box.exec() != QMessageBox::Yes) {
             m_busy = false;
             return;
         }
     }
     startDownload(offer);
+}
+
+void UpdateService::probeMirror(const QString &prefix)
+{
+    // 先摘掉旧指针再 abort：abort 会同步触发 finished，处理函数靠指针不等判断它已过期。
+    if (m_probeReply) {
+        QNetworkReply *stale = m_probeReply;
+        m_probeReply = nullptr;
+        stale->abort();
+    }
+    const QString normalized = normalizeMirrorPrefix(prefix);
+    if (normalized.isEmpty()) {
+        emit mirrorProbed(prefix, false, 0, tr("地址无效"));
+        return;
+    }
+    m_probePrefix = normalized;
+    m_probeClock.start();
+    m_probeReply = m_network->get(
+        httpsRequest(applyMirror(normalized, QUrl(QString::fromLatin1(RawManifestUrl))),
+                     QStringLiteral("QQCom-plus/%1").arg(m_currentVersion), ManifestTimeoutMs));
+    connect(m_probeReply, &QNetworkReply::finished, this, [this] {
+        auto *reply = qobject_cast<QNetworkReply *>(sender());
+        if (!reply) return;
+        if (reply == m_probeReply) {
+            m_probeReply = nullptr;
+            finishProbe(reply);
+        }
+        reply->deleteLater();
+    });
+}
+
+void UpdateService::finishProbe(QNetworkReply *reply)
+{
+    const int elapsed = int(m_probeClock.elapsed());
+    QString message;
+    if (reply->error() != QNetworkReply::NoError || !isAllowedUpdateUrl(reply->url())) {
+        logReplyProblem(reply, false);
+        message = tr("连接失败");
+    } else if (evaluateUpdateManifest(unwrapManifestBody(reply->readAll()), m_currentVersion, nullptr)
+               == ManifestStatus::Rejected) {
+        message = tr("返回的不是更新信息");
+    }
+    logUpdateProblem(QStringLiteral("probe %1 %2 ms %3")
+                         .arg(safeUrl(QUrl(m_probePrefix)))
+                         .arg(elapsed)
+                         .arg(message.isEmpty() ? QStringLiteral("ok") : QStringLiteral("failed")));
+    emit mirrorProbed(m_probePrefix, message.isEmpty(), elapsed, message);
 }
 
 void UpdateService::setAcceptUpdatesWithoutPrompt(bool accept)
@@ -264,6 +344,7 @@ void UpdateService::startDownload(const UpdateOffer &offer)
     m_expectedSha256 = offer.sha256;
     m_offer = offer;
     m_downloadAttempt = 0;
+    m_lastPackagePrefix.clear();
     m_userCanceledDownload = false;
     m_bytesTotal = offer.size;
     logUpdateProblem(QStringLiteral("download start %1 size %2 log %3")
@@ -307,9 +388,20 @@ void UpdateService::beginDownloadAttempt()
     m_bytesReceived = 0;
     m_nextProgressLog = 0;
     m_lastByteMs = QDateTime::currentMSecsSinceEpoch();
-    logUpdateProblem(QStringLiteral("download attempt %1/%2")
+    // 安装包走哪条线路跟着清单的取得方式；重试时前缀变了就提示一次。
+    const QString packagePrefix = packagePrefixForAttempt(m_sources, m_manifestViaMirror, m_downloadAttempt);
+    const QUrl packageUrl = applyMirror(packagePrefix, m_offer.packageUrl);
+    if (m_downloadAttempt > 1 && packagePrefix != m_lastPackagePrefix) {
+        logUpdateProblem(QStringLiteral("download route changed to %1")
+                             .arg(packagePrefix.isEmpty() ? QStringLiteral("direct")
+                                                          : safeUrl(QUrl(packagePrefix))));
+        emit advisory(tr("已改用镜像线路"), StatusNoteMs);
+    }
+    m_lastPackagePrefix = packagePrefix;
+    logUpdateProblem(QStringLiteral("download attempt %1/%2 %3")
                          .arg(m_downloadAttempt)
-                         .arg(DownloadMaxAttempts));
+                         .arg(DownloadMaxAttempts)
+                         .arg(safeUrl(packageUrl)));
     QFile::remove(m_downloadPath);
 
     m_downloadFile = new QSaveFile(m_downloadPath, this);
@@ -322,7 +414,7 @@ void UpdateService::beginDownloadAttempt()
 
     // 先接上信号再显示。模态进度框一旦 setValue() 就会 processEvents()，
     // 不能在下载回调里走那条路径。
-    m_reply = m_network->get(httpsRequest(m_offer.packageUrl,
+    m_reply = m_network->get(httpsRequest(packageUrl,
                                           QStringLiteral("QQCom-plus/%1").arg(m_currentVersion),
                                           DownloadStallMs));
     armStallTimer(DownloadStallMs);
