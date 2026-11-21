@@ -54,8 +54,10 @@ public:
     // 精简呈现（专家模式关闭）：发送区只留手动发送。格式、目标 A/B、页签栏藏起，目标固定 A；
     // 中间一列是上下撑开的「发  送」「清  空」，右侧一列是定时、「HEX 发送」、末尾、回车发送。
     // 进入时记住当前目标与停留的页签，回到专家时恢复（只在内存里，目标本来就不持久化）。
+    // restoreExpertSelection 只对回到专家有意义：为假时（定时发送或快捷指令正在跑，或由 B 打开引起的
+    // 自动切换）保持目标 A、停在手动页并丢掉记忆，免得正在跑的发送中途改了去向。由 MainWindow 判断。
     // 控件值与已保存的偏好都不动，可以先于 setPreferences 调用。
-    void setSimplePresentation(bool simple);
+    void setSimplePresentation(bool simple, bool restoreExpertSelection = true);
     bool simplePresentation() const { return m_simple; }
     // 运行态：精简模式切换前要知道"还有什么在跑"，并能让它们停下。
     bool isRepeating() const;
@@ -63,7 +65,7 @@ public:
     void stopRepeat();
     // 停止进行中的文件发送或接收；空闲时无动作。
     void stopFileTransfer();
-    // 按位设置发送目标：位 1 = A，位 2 = B。不含任何可选目标的掩码被忽略（至少留一个目标）。
+    // 按位设置发送目标：位 1 = A，位 2 = B。空掩码被忽略（至少留一个目标）；B 不可选（缺 B）时落回 A。
     void setTargetMask(int mask);
     // 「回车发送成功后清空输入框」：设置窗口「发送」页绑定它，持久化键 send/clearOnEnter。
     QAction *clearOnEnterAction() const { return m_clearOnEnter; }

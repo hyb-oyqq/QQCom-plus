@@ -1780,6 +1780,7 @@ private slots:
         QCOMPARE(asked.size(), 3);
         QVERIFY(!window.isExpertMode());
         QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("closed"), 5000);
+        QVERIFY(!window.isExpertMode()); // 停止并切换造成的关闭不会把界面弹回专家
         QCOMPARE(endpointStateName(window, 0), QStringLiteral("closed"));
         QVERIFY(window.hiddenFeaturesInUse().isEmpty());
         // 精简回专家不需要确认。
@@ -1824,6 +1825,7 @@ private slots:
         QVERIFY(!window.executeAutomationTool("qqcom_get_state", {}).value("bridge").toObject().value("enabled").toBool());
         QVERIFY(!sender->isRepeating());
         QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("closed"), 5000);
+        QVERIFY(!window.isExpertMode());
     }
 
     void leavingExpertIgnoresTimedSendToAOnly()
@@ -1886,6 +1888,122 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("open"), 5000);
         QCOMPARE(endpointStateName(window, 0), QStringLiteral("open"));
         QCOMPARE(changes.size(), 1);
+    }
+
+    // 精简下定时发送正在跑，回到专家不能把发送目标换掉：记住的 A+B、仅 B 都落回 A，页签留在手动页。
+    void leavingSimpleWithRunningSendKeepsTargetA()
+    {
+        for (const int remembered : {3, 2}) {
+            clearEndpointDrafts();
+            QUdpSocket peer;
+            QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+            MainWindow window;
+            showForSettings(window);
+            configureLoopbackEndpoints(window, peer);
+            openEndpointByTool(window, "A");
+            auto *sender = window.findChild<SendPanel *>();
+            auto *repeat = sender ? sender->findChild<QCheckBox *>(QStringLiteral("repeatSending")) : nullptr;
+            auto *tabs = sender ? sender->findChild<QTabWidget *>(QStringLiteral("sendModeTabs")) : nullptr;
+            QVERIFY(repeat && tabs);
+            sender->setTargetMask(remembered);
+            QCOMPARE(sender->targetMask(), remembered);
+            tabs->setCurrentIndex(1);
+            window.applyExpertMode(false);
+            QCOMPARE(sender->targetMask(), 1);
+            repeat->setChecked(true);
+            QVERIFY(sender->isRepeating());
+
+            window.applyExpertMode(true);
+            QVERIFY(window.isExpertMode());
+            QCOMPARE(sender->targetMask(), 1);
+            QCOMPARE(tabs->currentIndex(), 0);
+            QVERIFY(sender->isRepeating());
+            // 记忆已丢弃：定时停掉后再来回一次，回到的是现在的状态而不是旧的 B。
+            repeat->setChecked(false);
+            window.applyExpertMode(false);
+            window.applyExpertMode(true);
+            QCOMPARE(sender->targetMask(), 1);
+        }
+    }
+
+    // 空闲时用户切换仍然原样恢复目标和页签；经自动化工具打开 B 引起的自动切换无论忙闲都留在 A 与手动页。
+    void leavingSimpleRestoresOnlyForIdleUserSwitch()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        configureLoopbackEndpoints(window, peer);
+        auto *sender = window.findChild<SendPanel *>();
+        auto *tabs = sender ? sender->findChild<QTabWidget *>(QStringLiteral("sendModeTabs")) : nullptr;
+        QVERIFY(tabs);
+
+        // 空闲的用户切换：恢复。
+        sender->setTargetMask(3);
+        tabs->setCurrentIndex(1);
+        window.applyExpertMode(false);
+        QCOMPARE(sender->targetMask(), 1);
+        window.applyExpertMode(true);
+        QCOMPARE(sender->targetMask(), 3);
+        QCOMPARE(tabs->currentIndex(), 1);
+
+        // 空闲的自动切换（经自动化工具打开 B）：不恢复。
+        window.applyExpertMode(false);
+        QVERIFY(!window.executeAutomationTool("qqcom_open_endpoint", {{"endpoint", "B"}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(window.isExpertMode(), 5000);
+        QCOMPARE(sender->targetMask(), 1);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("open"), 5000);
+    }
+
+    void openingBWhileSendRunningKeepsTimedSendOnA()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        configureLoopbackEndpoints(window, peer);
+        openEndpointByTool(window, "A");
+        auto *sender = window.findChild<SendPanel *>();
+        auto *repeat = sender ? sender->findChild<QCheckBox *>(QStringLiteral("repeatSending")) : nullptr;
+        QVERIFY(repeat);
+        sender->setTargetMask(3);
+        window.applyExpertMode(false);
+        repeat->setChecked(true);
+        QVERIFY(sender->isRepeating());
+
+        QVERIFY(!window.executeAutomationTool("qqcom_open_endpoint", {{"endpoint", "B"}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(window.isExpertMode(), 5000);
+        QCOMPARE(sender->targetMask(), 1);
+        QVERIFY(sender->isRepeating());
+        QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("open"), 5000);
+        QCOMPARE(sender->targetMask(), 1);
+    }
+
+    // B 端口被占、开启了自动恢复：同步打开失败只报关闭，随后进入「等待恢复」。看不见的 B 不能在精简下一直重试。
+    void simpleBWaitingForRecoverSwitchesToExpert()
+    {
+        clearEndpointDrafts();
+        QUdpSocket peer;
+        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
+        QUdpSocket holder;
+        QVERIFY(holder.bind(QHostAddress::LocalHost, 0));
+        MainWindow window;
+        showForSettings(window);
+        const auto configured = window.executeAutomationTool("qqcom_configure_endpoint",
+            {{"endpoint", "B"}, {"type", "udp"}, {"autoRecover", true},
+                {"parameters", QJsonObject{{"udp.address", "127.0.0.1"}, {"udp.port", int(holder.localPort())},
+                    {"udp.target", "127.0.0.1"}, {"udp.targetPort", int(peer.localPort())}}}});
+        QVERIFY(!configured.contains("error"));
+        window.applyExpertMode(false);
+        QVERIFY(!window.executeAutomationTool("qqcom_open_endpoint", {{"endpoint", "B"}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(window.isExpertMode(), 5000);
+        QVERIFY(window.executeAutomationTool("qqcom_get_state", {}).value("endpoints").toArray().at(1)
+                    .toObject().value("recovering").toBool());
+        // 收尾：取消等待，免得它在窗口销毁前继续重试。
+        window.executeAutomationTool("qqcom_close_endpoint", {{"endpoint", "B"}});
     }
 
     void settingsExpertModeStagedAndVetoed()
@@ -9881,6 +9999,62 @@ private slots:
         QVERIFY(!text->toPlainText().contains(QStringLiteral("again")));
         QCOMPARE(store.value(QStringLiteral("filter/keywords")).toStringList(), QStringList{QStringLiteral("zzz")});
         QVERIFY(!store.value(QStringLiteral("filter/rx")).toBool());
+    }
+
+    void simpleTrafficEmptyCopyHasNoExpertTerms()
+    {
+        TrafficPanel panel;
+        PortDraft port;
+        panel.setPorts({port});
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(1100, 400);
+        panel.show();
+        auto *empty = panel.findChild<QLabel *>(QStringLiteral("EmptyState"));
+        auto *prefix = panel.findChild<QAction *>(QStringLiteral("prefix"));
+        auto *info = panel.findChild<QAction *>(QStringLiteral("showInfo"));
+        QVERIFY(empty && prefix && info);
+        const auto plain = [](const QString &text) {
+            return !text.contains(QLatin1Char('B')) && !text.contains(QStringLiteral("过滤"));
+        };
+
+        // 等待数据：专家文案原样，精简不提 B。
+        const QString expertWaiting = empty->text();
+        QCOMPARE(expertWaiting, QStringLiteral("等待数据\n\n在上方配置 A、B 端点，收发记录将在这里显示。"));
+        panel.setSimplePresentation(true);
+        QCOMPARE(empty->text(), QStringLiteral("等待数据\n\n在上方配置端口，收发记录将在这里显示。"));
+        panel.setSimplePresentation(false);
+        QCOMPARE(empty->text(), expertWaiting);
+
+        // 纯数据：只在精简里去掉 A/B 颜色那句。
+        prefix->setChecked(false);
+        const QString expertPure = empty->text();
+        QCOMPARE(expertPure, QStringLiteral("等待接收数据\n\n只连续显示接收字节。A 为琥珀色，B 为青色。"));
+        panel.setSimplePresentation(true);
+        QCOMPARE(empty->text(), QStringLiteral("等待接收数据\n\n只连续显示接收字节。"));
+        panel.setSimplePresentation(false);
+        QCOMPARE(empty->text(), expertPure);
+        prefix->setChecked(true);
+
+        // 被事件类别挡住：精简下指向真正能调整它的设置页，摘要也不说「过滤」。
+        info->setChecked(false);
+        Traffic::Message message;
+        message.timestamp = QDateTime::currentDateTime();
+        message.source.endpointId = port.id;
+        message.direction = Traffic::Direction::Info;
+        message.raw = "note";
+        message.rawLength = message.raw.size();
+        QSignalSpy summaries(&panel, &TrafficPanel::summaryChanged);
+        panel.appendMessage(message);
+        QTRY_VERIFY(empty->text().contains(QStringLiteral("当前过滤条件下没有匹配记录")));
+        const QString expertFiltered = empty->text();
+        panel.setSimplePresentation(true);
+        QTRY_VERIFY(empty->text().contains(QStringLiteral("设置 → 数据显示")));
+        QVERIFY2(plain(empty->text()), qPrintable(empty->text()));
+        QVERIFY(!summaries.isEmpty());
+        QVERIFY2(plain(summaries.last().first().toString()), qPrintable(summaries.last().first().toString()));
+        panel.setSimplePresentation(false);
+        QTRY_COMPARE(empty->text(), expertFiltered);
+        QVERIFY(summaries.last().first().toString().contains(QStringLiteral("过滤掉")));
     }
 
     void simpleTimestampFollowsPrefix()

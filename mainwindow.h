@@ -84,7 +84,9 @@ public:
     bool requestExpertMode(bool expert);
     // 落实模式：记下状态与偏好、对齐状态栏开关并发出 expertModeChanged。不再询问；
     // 去精简时先停掉精简下看不到、仍在运行的功能（见 hiddenFeaturesInUse）。
-    void applyExpertMode(bool expert);
+    // 回专家时只有 userSwitch 且发送区空闲（没有定时发送、没有快捷指令在发）才恢复原来的发送目标与页签；
+    // 否则目标留在 A、页签留在手动页，正在跑的发送不会中途换去向。B 打开引起的自动切换传 false。
+    void applyExpertMode(bool expert, bool userSwitch = true);
     // 精简模式下看不到、却仍在运行的功能，每项一个文案，顺序固定。空表示可以直接切。
     QStringList hiddenFeaturesInUse() const;
     // 去精简前的确认：没有在用的隐藏功能就直接通过，否则问用户（默认模态对话框）。
@@ -150,7 +152,7 @@ private:
     void syncExtensionPanel(bool expanded);
     void updateRateLabels();
     // 按模式切换界面：精简时藏起 B 端、桥接、B 的连接片和 CLI 入口，三个面板换精简呈现；专家时全部恢复。
-    void applyModeLayout(bool expert);
+    void applyModeLayout(bool expert, bool restoreSendSelection = true);
     // 停掉精简下看不到的运行中功能：发往 B 的定时发送、发往 B 的快捷指令发送、文件收发、桥接、B 端。
     // 必须在切界面之前调用：进精简会把发送目标改成 A，晚了会让发往 B 的定时发送悄悄改发 A。
     void stopHiddenFeatures();

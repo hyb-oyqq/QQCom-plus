@@ -456,7 +456,7 @@ void SendPanel::buildSimpleManualLayout()
     content->setColumnStretch(0, 1);
 }
 
-void SendPanel::setSimplePresentation(bool simple)
+void SendPanel::setSimplePresentation(bool simple, bool restoreExpertSelection)
 {
     if (m_simple == simple) return;
     m_simple = simple;
@@ -486,8 +486,13 @@ void SendPanel::setSimplePresentation(bool simple)
     else buildExpertManualLayout();
 
     if (!simple) {
-        setTargetMask(m_expertTargetMask);
-        m_tabs->setCurrentIndex(m_expertTabIndex);
+        // 不恢复时目标仍是进精简时设的 A、页签仍在手动页；记忆作废，不留给下一次切换。
+        if (restoreExpertSelection) {
+            setTargetMask(m_expertTargetMask);
+            m_tabs->setCurrentIndex(m_expertTabIndex);
+        }
+        m_expertTargetMask = 1;
+        m_expertTabIndex = 0;
     }
     // 宽高重新取齐，页高按新排法重算并通知外层。
     unifyActionWidths();

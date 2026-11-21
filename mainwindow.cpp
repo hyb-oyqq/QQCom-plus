@@ -1000,8 +1000,11 @@ void MainWindow::handleEndpointState(int index, int state, const QString &detail
     recoverEndpoints();
     // 精简界面里看不到 B：它一离开关闭状态（按钮、CLI 的 open 都会到这里）就回专家，
     // 否则用户面对一个后台在跑、却没有任何入口的端点。
-    if (index == 1 && !m_expertMode && state != int(Transport::State::Closed)) {
-        applyExpertMode(true);
+    // 同步打开失败只报关闭、随后进入「等待恢复」的 B 也算：上面刚武装完，它会在看不见的地方每秒重试。
+    // 用户在精简里选「停止并切换」造成的关闭不武装（stopHiddenFeatures 已取消恢复），不会进这里。
+    if (index == 1 && !m_expertMode && (state != int(Transport::State::Closed) || m_recoverArmed[1])) {
+        // 自动切换：发送目标留在 A，不恢复专家下记住的目标（那时数据是发往 A 的）。
+        applyExpertMode(true, /*userSwitch=*/false);
         showStatusNote(tr("B 端已打开，已切换到专家模式"), 8000);
     }
     // 打开成功的参数摘要不再走状态栏短消息：那会隐藏整行统计数据（见 showStatusNote
@@ -1395,7 +1398,7 @@ void MainWindow::stopHiddenFeatures()
     if (m_endpointStates[1] != Transport::State::Closed || m_recoverArmed[1]) toggleEndpoint(1);
 }
 
-void MainWindow::applyExpertMode(bool expert)
+void MainWindow::applyExpertMode(bool expert, bool userSwitch)
 {
     if (!expert && m_expertMode) stopHiddenFeatures();
     const bool changed = m_expertMode != expert;
@@ -1406,11 +1409,13 @@ void MainWindow::applyExpertMode(bool expert)
         const QSignalBlocker blocker(m_expertToggle);
         m_expertToggle->setChecked(expert);
     }
-    applyModeLayout(expert);
+    // 目标与页签只在「用户切换 + 发送区空闲」时恢复；注意此时已过 stopHiddenFeatures，只剩发往 A 的发送在跑。
+    const bool sendIdle = !(m_sender && m_sender->isRepeating()) && !(m_commandPanel && m_commandPanel->hasPendingSends());
+    applyModeLayout(expert, userSwitch && sendIdle);
     if (changed) emit expertModeChanged(expert);
 }
 
-void MainWindow::applyModeLayout(bool expert)
+void MainWindow::applyModeLayout(bool expert, bool restoreSendSelection)
 {
     const bool simple = !expert;
     // 只改显示，不碰端点、数据和已保存的显示/过滤偏好：B 端若已打开仍在后台照常工作。
@@ -1422,7 +1427,7 @@ void MainWindow::applyModeLayout(bool expert)
     if (simple && m_endpointAlerts[1]) m_endpointAlerts[1]->acknowledge();
     for (auto *selector : std::as_const(m_selectors)) selector->setSimplePresentation(simple);
     m_traffic->setSimplePresentation(simple);
-    m_sender->setSimplePresentation(simple);
+    m_sender->setSimplePresentation(simple, restoreSendSelection);
     // 发送区每次切换会连发几次高度变化，这里按最终的首选高度再对齐一次（窗口显示之后才有意义）。
     if (m_dataRatioApplied) fitSendPane(m_sender->preferredHeight());
 }

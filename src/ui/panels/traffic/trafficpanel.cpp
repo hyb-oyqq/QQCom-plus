@@ -1473,9 +1473,12 @@ void TrafficPanel::refreshApplyHint()
 
 QString TrafficPanel::waitingPlaceholder() const
 {
+    // 精简界面没有 B，也没有过滤控件：文案不提它们（专家文案保持原样）。
     if (m_prefixAction && !m_prefixAction->isChecked())
-        return tr("等待接收数据\n\n只连续显示接收字节。A 为琥珀色，B 为青色。");
-    return tr("等待数据\n\n在上方配置 A、B 端点，收发记录将在这里显示。");
+        return m_simple ? tr("等待接收数据\n\n只连续显示接收字节。")
+                        : tr("等待接收数据\n\n只连续显示接收字节。A 为琥珀色，B 为青色。");
+    return m_simple ? tr("等待数据\n\n在上方配置端口，收发记录将在这里显示。")
+                    : tr("等待数据\n\n在上方配置 A、B 端点，收发记录将在这里显示。");
 }
 
 void TrafficPanel::updateSummary()
@@ -1491,10 +1494,12 @@ void TrafficPanel::updateSummary()
     if (m_totalAccepted == 0) {
         // 空屏有两种截然不同的成因：没收到，和被条件挡住了。
         // 不说清楚，用户会以为端口没通。
-        m_empty->setText(filtering && m_filteredOut > 0
-                ? tr("当前过滤条件下没有匹配记录\n\n已挡住 %1 条，调整上方的过滤条件即可看到它们。")
-                      .arg(m_filteredOut)
-                : waitingPlaceholder());
+        // 精简下过滤控件整条藏着，能挡住记录的只剩事件类别，开关在「设置 → 数据显示」页。
+        const QString filteredText = m_simple
+            ? tr("没有可显示的记录\n\n已隐藏 %1 条，可在「设置 → 数据显示」里调整显示的记录类别。")
+            : tr("当前过滤条件下没有匹配记录\n\n已挡住 %1 条，调整上方的过滤条件即可看到它们。");
+        m_empty->setText(filtering && m_filteredOut > 0 ? filteredText.arg(m_filteredOut)
+                                                         : waitingPlaceholder());
     }
     m_stack->setCurrentWidget(isReprojecting() || m_totalAccepted > 0 ? static_cast<QWidget *>(m_text)
                                                                    : static_cast<QWidget *>(m_empty));
@@ -1503,8 +1508,10 @@ void TrafficPanel::updateSummary()
         // 误判："看到的少"到底是没收到、被条件挡了，还是最早的被裁掉了。
         // 释放量只在真的发生过时出现（正常情况下永远是 0，摘要保持干净）。
         const bool pureData = m_prefixAction && !m_prefixAction->isChecked();
+        // 精简下没有过滤控件，被挡住的只是事件类别，说「隐藏」。
         QString summary = m_filteredOut > 0
-            ? (pureData ? tr("接收 %1 条 · 过滤掉 %2 条") : tr("共 %1 条 · 过滤掉 %2 条"))
+            ? (m_simple ? (pureData ? tr("接收 %1 条 · 隐藏 %2 条") : tr("共 %1 条 · 隐藏 %2 条"))
+                        : (pureData ? tr("接收 %1 条 · 过滤掉 %2 条") : tr("共 %1 条 · 过滤掉 %2 条")))
                   .arg(m_totalAccepted).arg(m_filteredOut)
             : (pureData ? tr("接收 %1 条") : tr("共 %1 条")).arg(m_totalAccepted);
         if (isReprojecting()) summary = tr("正在重建历史…");
