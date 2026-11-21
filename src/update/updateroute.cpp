@@ -1,0 +1,89 @@
+#include "updateroute.h"
+
+#include "updatemanifest.h"
+
+UpdateLine updateLineFromKey(const QString &key)
+{
+    if (key == QLatin1String("mirror")) return UpdateLine::Mirror;
+    if (key == QLatin1String("direct")) return UpdateLine::Direct;
+    return UpdateLine::Auto;
+}
+
+QString updateLineKey(UpdateLine line)
+{
+    switch (line) {
+    case UpdateLine::Mirror: return QStringLiteral("mirror");
+    case UpdateLine::Direct: return QStringLiteral("direct");
+    case UpdateLine::Auto: break;
+    }
+    return QStringLiteral("auto");
+}
+
+QList<MirrorPreset> builtinMirrors()
+{
+    // 2026-11-20 实测：清单正文含 "product": "QQCom-plus"，
+    // v2.0.0 安装包最终 200 且 Content-Length 为 31785713。gh.llkk.cc 当时超时，未收录。
+    return {
+        {QStringLiteral("gh-proxy.com"), QStringLiteral("https://gh-proxy.com/")},
+        {QStringLiteral("ghfast.top"), QStringLiteral("https://ghfast.top/")},
+        {QStringLiteral("ghproxy.net"), QStringLiteral("https://ghproxy.net/")},
+    };
+}
+
+QString normalizeMirrorPrefix(const QString &input)
+{
+    QString prefix = input.trimmed();
+    if (prefix.isEmpty()) return QString();
+    if (!prefix.endsWith(QLatin1Char('/'))) prefix += QLatin1Char('/');
+    const QUrl url(prefix, QUrl::StrictMode);
+    if (!url.isValid() || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment())
+        return QString();
+    if (!isAllowedUpdateUrl(url)) return QString();
+    return prefix;
+}
+
+QUrl applyMirror(const QString &prefix, const QUrl &url)
+{
+    if (prefix.isEmpty()) return url;
+    return QUrl(prefix + url.toString(QUrl::FullyEncoded));
+}
+
+QString mirrorDisplayName(const QString &prefix)
+{
+    return QUrl(prefix).host();
+}
+
+UpdateSources UpdateSources::direct(const QUrl &manifest)
+{
+    UpdateSources sources;
+    sources.manifest = manifest;
+    return sources;
+}
+
+UpdateSources resolveUpdateSources(UpdateLine line, const QString &mirrorPrefix)
+{
+    const QUrl direct{QString::fromLatin1(DirectManifestUrl)};
+    const QString prefix = normalizeMirrorPrefix(mirrorPrefix);
+    if (prefix.isEmpty() || line == UpdateLine::Direct)
+        return UpdateSources::direct(direct);
+
+    const QUrl mirroredRaw = applyMirror(prefix, QUrl(QString::fromLatin1(RawManifestUrl)));
+    UpdateSources sources;
+    sources.mirrorPrefix = prefix;
+    if (line == UpdateLine::Mirror) {
+        sources.manifest = mirroredRaw;
+        sources.manifestViaMirror = true;
+    } else {
+        sources.manifest = direct;
+        sources.fallbackManifest = mirroredRaw;
+    }
+    return sources;
+}
+
+QString packagePrefixForAttempt(const UpdateSources &sources, bool manifestViaMirror, int attempt)
+{
+    if (sources.mirrorPrefix.isEmpty()) return QString();
+    if (manifestViaMirror) return sources.mirrorPrefix;
+    if (attempt >= 2 && !sources.fallbackManifest.isEmpty()) return sources.mirrorPrefix;
+    return QString();
+}

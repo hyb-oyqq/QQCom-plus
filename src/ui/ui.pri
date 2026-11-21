@@ -51,3 +51,6 @@ HEADERS += \
     $$PWD/panels/sending/sendpanel.h \
     $$PWD/panels/sending/filetransferwidget.h \
     $$PWD/panels/routing/routeeditorwidget.h
+
+# 更新线路规则（updatemanifest/updateroute）随 UI 一并提供，设置窗口要用。
+include($$PWD/../update/updatecore.pri)
