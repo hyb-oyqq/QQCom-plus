@@ -22,6 +22,7 @@ SOURCES += \
     $$PWD/panels/routing/routeeditorwidget.cpp \
     $$PWD/appearance/accentpalette.cpp \
     $$PWD/appearance/appearancesettings.cpp \
+    $$PWD/appearance/backdrop.cpp \
     $$PWD/appearance/backgroundimage.cpp \
     $$PWD/common/apptheme.cpp \
     $$PWD/common/endpointalertstate.cpp \
@@ -38,6 +39,7 @@ SOURCES += \
 HEADERS += \
     $$PWD/appearance/accentpalette.h \
     $$PWD/appearance/appearancesettings.h \
+    $$PWD/appearance/backdrop.h \
     $$PWD/appearance/backgroundimage.h \
     $$PWD/common/apptheme.h \
     $$PWD/common/endpointalertstate.h \

@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <functional>
 #include "domain/trafficmessage.h"
+#include "ui/appearance/appearancesettings.h"
 #include "ui/settings/settingsdialog.h"
 #include "ui/panels/portselector/portselectorwidget.h"
 #include "transport/transporttypes.h"
@@ -16,6 +17,7 @@ class QEvent;
 class QFrame;
 class QLabel;
 class QHideEvent;
+class QPaintEvent;
 class QResizeEvent;
 class QShowEvent;
 class QTimer;
@@ -23,6 +25,7 @@ class QSplitter;
 class QAction;
 class QToolButton;
 class QThread;
+class Backdrop;
 class EndpointRuntime;
 class EndpointAlertState;
 class PortDiscoveryService;
@@ -93,6 +96,12 @@ public:
     bool confirmLeaveExpertMode();
     // 测试钩子：替换默认的确认对话框；传空函数恢复默认。
     void setLeaveExpertConfirmation(std::function<bool(const QStringList &)> confirm);
+    // 套用外观（主色、背景图与面板效果），只预览、不写偏好。背景图读不出来时按无图处理，
+    // 样式表随之保持没有背景图时的样子。构造时按已保存的偏好套用一次。
+    void applyAppearance(const Appearance::Settings &settings);
+    Appearance::Settings appearance() const;
+    // 背景图的运行时状态（铺好的图、模糊图与玻璃面板名单）。构造完成后恒不为空。
+    Backdrop *backdrop() const { return m_backdrop; }
 
 signals:
     void expertModeChanged(bool expert);
@@ -117,6 +126,8 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     // 退出时把窗口几何（大小 + 位置 + 最大化状态）落盘，下次启动恢复。
     void closeEvent(QCloseEvent *event) override;
+    // 背景图铺在整个窗口或端口栏时在这里画；没有图（或只铺数据区）时第一行就返回，不多画一笔。
+    void paintEvent(QPaintEvent *event) override;
 
 private:
     QToolButton *setupAutomation(QWidget *parent);
@@ -263,5 +274,8 @@ private:
     QAction *m_schemeActions[3] = {};
     QPointer<SettingsDialog> m_settingsDialog;
     bool m_updatesAvailable = false;
+    // 背景图：整窗与端口栏由本窗口画（paintEvent），数据区由监视面板画。
+    Backdrop *m_backdrop = nullptr;
+    QFrame *m_endpointBar = nullptr; // 「仅端口栏」时图只画进这块卡片
 };
 #endif // MAINWINDOW_H

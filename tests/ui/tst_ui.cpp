@@ -7,6 +7,7 @@
 #include "domain/receiveframing.h"
 #include "ui/appearance/accentpalette.h"
 #include "ui/appearance/appearancesettings.h"
+#include "ui/appearance/backdrop.h"
 #include "ui/appearance/backgroundimage.h"
 #include "ui/common/apptheme.h"
 #include "ui/common/endpointalertstate.h"
@@ -56,6 +57,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPoint>
 #include <QProgressBar>
@@ -78,6 +80,7 @@
 #include <QStyleOptionComboBox>
 #include <QStyleOptionSpinBox>
 #include <QTableWidget>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTcpServer>
 #include <QUdpSocket>
@@ -11826,6 +11829,574 @@ private slots:
             QCOMPARE(out.format(), QImage::Format_ARGB32_Premultiplied);
         }
         QVERIFY(BackgroundImage::blur(QImage(), 12).isNull());
+    }
+
+    // ---- 背景图：整窗与端口栏（Backdrop + MainWindow::paintEvent）----------------------------
+    // 用例只用生成的小图，经 MainWindow::applyAppearance 预览套用，不写偏好、不碰设置页。
+    // 像素一律按控件的实际几何取点，不写死坐标。
+
+    static QString saveBackdropImage(const QTemporaryDir &dir, const QString &name, const QImage &image)
+    {
+        const QString path = dir.filePath(name);
+        return image.save(path) ? path : QString();
+    }
+
+    static QImage solidBackdrop(const QColor &color)
+    {
+        QImage image(64, 64, QImage::Format_RGB32);
+        image.fill(color);
+        return image;
+    }
+
+    static bool colorNear(const QColor &actual, const QColor &expected, int tolerance)
+    {
+        return qAbs(actual.red() - expected.red()) <= tolerance
+            && qAbs(actual.green() - expected.green()) <= tolerance
+            && qAbs(actual.blue() - expected.blue()) <= tolerance;
+    }
+
+    // 不透明度 opacity% 的面板色盖在 under 上的合成色。alpha 与样式表 rgba(…, a) 的取整一致。
+    static QColor overGlass(const QColor &panel, int opacity, const QColor &under)
+    {
+        const qreal a = qRound(255 * opacity / 100.0) / 255.0;
+        return QColor(qRound(panel.red() * a + under.red() * (1 - a)),
+            qRound(panel.green() * a + under.green() * (1 - a)),
+            qRound(panel.blue() * a + under.blue() * (1 - a)));
+    }
+
+    // 反过来：从看到的颜色里去掉面板色调，还原面板底下画的颜色。
+    static QColor underGlass(const QColor &panel, int opacity, const QColor &seen)
+    {
+        const qreal a = qRound(255 * opacity / 100.0) / 255.0;
+        const auto channel = [a](int tint, int value) {
+            return qBound(0, qRound((value - tint * a) / (1 - a)), 255);
+        };
+        return QColor(channel(panel.red(), seen.red()), channel(panel.green(), seen.green()),
+            channel(panel.blue(), seen.blue()));
+    }
+
+    // 面板里透得出底下背景的点（窗口坐标）：该点和上下左右各 1px 处，面板里盖着它的子控件全是
+    // 不画底色的纯容器（没有样式底色、不自动铺底的 QWidget，样式表设成透明的 PortSelectorWidget）。
+    // 按几何判断而不是 childAt：childAt 会漏掉 1px 宽的分隔线。避开 2px 的边框带和四角的圆角区；
+    // limit 非空时只在这块窗口区域里找。
+    static QList<QPoint> bareGlassPoints(QWidget *window, QWidget *panel, const QRect &limit = QRect())
+    {
+        QList<QRect> painted;
+        for (QWidget *child : panel->findChildren<QWidget *>()) {
+            if (child->isWindow() || !child->isVisible()) continue;
+            const bool container = child->metaObject() == &QWidget::staticMetaObject
+                && !child->testAttribute(Qt::WA_StyledBackground) && !child->autoFillBackground();
+            if (container || qobject_cast<PortSelectorWidget *>(child)) continue;
+            painted.append(QRect(child->mapTo(window, QPoint(0, 0)), child->size()));
+        }
+        const QRect area(panel->mapTo(window, QPoint(0, 0)), panel->size());
+        const auto bare = [&](const QPoint &point) {
+            if (!area.contains(point)) return false;
+            for (const QRect &rect : std::as_const(painted))
+                if (rect.contains(point)) return false;
+            return true;
+        };
+        QRect inner = area.adjusted(2, 2, -2, -2);
+        if (limit.isValid()) inner = inner.intersected(limit);
+        QList<QPoint> points;
+        for (int y = inner.top(); y <= inner.bottom(); ++y)
+            for (int x = inner.left(); x <= inner.right(); x += 2) {
+                const bool cornerX = x - area.left() < 9 || area.right() - x < 9;
+                const bool cornerY = y - area.top() < 9 || area.bottom() - y < 9;
+                if (cornerX && cornerY) continue;
+                const QPoint p(x, y);
+                if (bare(p) && bare(p + QPoint(1, 0)) && bare(p - QPoint(1, 0))
+                    && bare(p + QPoint(0, 1)) && bare(p - QPoint(0, 1)))
+                    points.append(p);
+            }
+        return points;
+    }
+
+    // 监视卡片顶栏（过滤条以上、数据区以上）的窗口区域。
+    static QRect trafficHeadArea(QWidget *window, TrafficPanel *traffic)
+    {
+        auto *stack = traffic->findChild<QStackedWidget *>();
+        const QPoint top = traffic->mapTo(window, QPoint(0, 0));
+        const int bottom = stack ? stack->mapTo(window, QPoint(0, 0)).y() : top.y() + 40;
+        return QRect(top, QSize(traffic->width(), bottom - top.y()));
+    }
+
+    // 整窗半透明：图铺满整个窗口，面板缝里看到的就是图；卡片按不透明度把图盖淡；撤掉图后回到默认。
+    void windowBackdropShowsThroughGaps()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QColor magenta(0xff, 0x00, 0xff);
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(magenta));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *commands = window.findChild<CommandPanel *>();
+        auto *toggle = window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"));
+        QVERIFY(traffic && commands && toggle);
+
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::Window;
+        settings.effect = Appearance::Effect::Translucent;
+        settings.panelOpacity = 55;
+        window.applyAppearance(settings);
+        QVERIFY(window.backdrop()->hasImage());
+        QVERIFY(AppTheme::backgroundShown());
+        QVERIFY(window.appearance() == settings);
+
+        // 左列左侧 6px 的缝，取监视卡片中线的高度。
+        const QPoint trafficTop = traffic->mapTo(&window, QPoint(0, 0));
+        QVERIFY(trafficTop.x() >= 4);
+        const QPoint gap(trafficTop.x() / 2, trafficTop.y() + traffic->height() / 2);
+        const QList<QPoint> head = bareGlassPoints(&window, traffic, trafficHeadArea(&window, traffic));
+        QVERIFY(!head.isEmpty());
+        const QPoint blank = head.at(head.size() / 2);
+        const QColor glassOnMagenta = overGlass(AppTheme::panelColor(), 55, magenta);
+
+        QImage shot = window.grab().toImage();
+        QVERIFY2(colorNear(logicalPixel(shot, gap), magenta, 3), qPrintable(logicalPixel(shot, gap).name()));
+        const QColor glass = logicalPixel(shot, blank);
+        QVERIFY2(colorNear(glass, glassOnMagenta, 4),
+            qPrintable(QStringLiteral("%1 应为 %2").arg(glass.name(), glassOnMagenta.name())));
+        QVERIFY(glass.red() > 240 && glass.green() < 200);
+        // 发送卡片的页签条在最后一个页签右边是空的：透出卡片的玻璃底，不是一条实心色带。
+        auto *sendTabs = window.findChild<QTabWidget *>(QStringLiteral("sendModeTabs"));
+        QVERIFY(sendTabs && sendTabs->tabBar());
+        const auto tabRowGap = [&] {
+            QTabBar *tabBar = sendTabs->tabBar();
+            const QRect lastTab = tabBar->tabRect(tabBar->count() - 1);
+            return lastTab.right() + 30 < tabBar->width()
+                ? tabBar->mapTo(&window, QPoint(lastTab.right() + 30, tabBar->height() / 2))
+                : QPoint(-1, -1);
+        };
+        QVERIFY(tabRowGap().x() >= 0);
+        QVERIFY2(colorNear(logicalPixel(shot, tabRowGap()), glassOnMagenta, 4),
+            qPrintable(logicalPixel(shot, tabRowGap()).name()));
+
+        // 展开的指令面板同样是一块玻璃：工具条旁的空白是盖淡的图，不是裸图。
+        toggle->setChecked(true);
+        QTest::qWait(50);
+        QVERIFY(commands->isVisible());
+        const QList<QPoint> commandBlank = bareGlassPoints(&window, commands);
+        QVERIFY(!commandBlank.isEmpty());
+        const QPoint commandPoint = commandBlank.at(commandBlank.size() / 2);
+        shot = window.grab().toImage();
+        QVERIFY2(colorNear(logicalPixel(shot, commandPoint), glassOnMagenta, 4),
+            qPrintable(logicalPixel(shot, commandPoint).name()));
+        QVERIFY(colorNear(logicalPixel(shot, gap), magenta, 3));
+
+        // 撤掉图片：同几处回到默认外观。
+        window.applyAppearance(Appearance::Settings{});
+        QVERIFY(!window.backdrop()->hasImage());
+        QVERIFY(!AppTheme::backgroundShown());
+        shot = window.grab().toImage();
+        QVERIFY2(colorNear(logicalPixel(shot, gap), QColor(0xe9, 0xed, 0xf4), 1),
+            qPrintable(logicalPixel(shot, gap).name()));
+        QVERIFY2(colorNear(logicalPixel(shot, blank), QColor(0xff, 0xff, 0xff), 1),
+            qPrintable(logicalPixel(shot, blank).name()));
+        QVERIFY(tabRowGap().x() >= 0);
+        QVERIFY2(colorNear(logicalPixel(shot, tabRowGap()), QColor(0xff, 0xff, 0xff), 1),
+            qPrintable(logicalPixel(shot, tabRowGap()).name()));
+        // 指令面板默认不画自己的底（样式表那条只在有背景图时才画出来），透出的是窗口底色。
+        QVERIFY2(colorNear(logicalPixel(shot, commandPoint), QColor(0xe9, 0xed, 0xf4), 1),
+            qPrintable(logicalPixel(shot, commandPoint).name()));
+    }
+
+    // 整窗毛玻璃：每块面板底下画的是模糊图，且跟着面板的实际位置走（展开指令面板、切精简再切回、
+    // 拖发送区分隔条之后都不残留旧位置的锐利分界）。
+    void frostedGlassFollowsPanelGeometry()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        MainWindow window;
+        showForSettings(window);
+        auto *bar = window.findChild<QFrame *>(QStringLiteral("EndpointBar"));
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *send = window.findChild<SendPanel *>();
+        auto *commands = window.findChild<CommandPanel *>();
+        auto *toggle = window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"));
+        auto *dataSplitter = window.findChild<QSplitter *>(QStringLiteral("dataSplitter"));
+        QVERIFY(bar && traffic && send && commands && toggle && dataSplitter);
+
+        // 左红右蓝、与窗口同尺寸的图，分界线落在端口栏里一处空白的正下方：毛玻璃一定把那里的两色混在一起。
+        // 分界取在偏左处，展开指令面板后它仍在发送卡片的宽度之内。
+        const QList<QPoint> barPoints = bareGlassPoints(&window, bar);
+        QVERIFY(!barPoints.isEmpty());
+        const int seamTarget = window.width() * 2 / 5;
+        QPoint seam = barPoints.first();
+        for (const QPoint &p : barPoints)
+            if (qAbs(p.x() - seamTarget) < qAbs(seam.x() - seamTarget)) seam = p;
+        QImage twoTone(window.width(), window.height(), QImage::Format_RGB32);
+        for (int y = 0; y < twoTone.height(); ++y)
+            for (int x = 0; x < twoTone.width(); ++x)
+                twoTone.setPixelColor(x, y, x < seam.x() ? QColor(255, 0, 0) : QColor(0, 0, 255));
+        const QString path = saveBackdropImage(dir, QStringLiteral("two-tone.png"), twoTone);
+        QVERIFY(!path.isEmpty());
+        const QImage source = BackgroundImage::load(path, nullptr);
+        QVERIFY(!source.isNull());
+
+        Appearance::Settings frosted;
+        frosted.background = path;
+        frosted.placement = Appearance::Placement::Window;
+        // 平铺从左上角按原尺寸铺：窗口变宽时分界线留在原处（右边多出的是下一块的红色）。
+        frosted.fill = Appearance::Fill::Tile;
+        frosted.effect = Appearance::Effect::Frosted;
+        frosted.blur = 30;
+        frosted.panelOpacity = 20; // 色调压到最淡，透出来的模糊色好辨认
+        window.applyAppearance(frosted);
+        QVERIFY(window.backdrop()->hasImage());
+        QVERIFY(window.backdrop()->tracking());
+        QSignalSpy panelsMoved(window.backdrop(), &Backdrop::panelsChanged);
+
+        // 参考图：按窗口当前尺寸、同一铺法与模糊强度独立算一份。
+        const auto reference = [&] {
+            const qreal ratio = window.devicePixelRatio();
+            QImage image = BackgroundImage::blur(
+                BackgroundImage::render(source, (QSizeF(window.size()) * ratio).toSize(), frosted.fill),
+                qRound(frosted.blur * ratio));
+            image.setDevicePixelRatio(ratio);
+            return image;
+        };
+        // 面板里每个透得出底色的点，去掉面板色调后都应等于参考模糊图在同一窗口位置的颜色。
+        // needMixed：至少有一点落在红蓝混合带上（模糊确实生效，而不是锐利分界）。
+        const auto glassMatches = [&](const QImage &shot, const QImage &ref, QWidget *panel, bool needMixed,
+                                      const QRect &limit = QRect()) -> QString {
+            int mixed = 0;
+            const QList<QPoint> points = bareGlassPoints(&window, panel, limit);
+            if (points.isEmpty())
+                return QStringLiteral("%1 里找不到空白点").arg(QString::fromLatin1(panel->metaObject()->className()));
+            for (const QPoint &p : points) {
+                const QColor expected = logicalPixel(ref, p);
+                const QColor seen = underGlass(AppTheme::panelColor(), frosted.panelOpacity, logicalPixel(shot, p));
+                if (!colorNear(seen, expected, 12))
+                    return QStringLiteral("%1 (%2,%3)：应为 %4，实为 %5")
+                        .arg(QString::fromLatin1(panel->metaObject()->className()))
+                        .arg(p.x()).arg(p.y()).arg(expected.name(), seen.name());
+                if (expected.red() > 60 && expected.blue() > 60) ++mixed;
+            }
+            if (needMixed && mixed == 0)
+                return QStringLiteral("%1 里没有落在红蓝混合带上的空白点")
+                    .arg(QString::fromLatin1(panel->metaObject()->className()));
+            return QString();
+        };
+
+        QImage shot = window.grab().toImage();
+        QImage ref = reference();
+        const QColor atSeam = underGlass(AppTheme::panelColor(), frosted.panelOpacity, logicalPixel(shot, seam));
+        QVERIFY2(atSeam.red() > 60 && atSeam.blue() > 60, qPrintable(atSeam.name()));
+        QString problem = glassMatches(shot, ref, bar, true);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        problem = glassMatches(shot, ref, send, true);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        problem = glassMatches(shot, ref, traffic, false, trafficHeadArea(&window, traffic));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        problem = glassMatches(shot, ref, window.statusBar(), false);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // 展开指令面板：窗口变宽，图按新尺寸重铺；指令面板自己也是一块毛玻璃。
+        int moved = panelsMoved.count();
+        toggle->setChecked(true);
+        QTest::qWait(50);
+        QVERIFY(commands->isVisible());
+        QVERIFY(panelsMoved.count() > moved);
+        shot = window.grab().toImage();
+        ref = reference();
+        problem = glassMatches(shot, ref, send, true);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        problem = glassMatches(shot, ref, commands, false);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // 切精简再切回：端口栏换排法，下面的卡片跟着挪位。
+        for (const bool expert : {false, true}) {
+            moved = panelsMoved.count();
+            window.applyExpertMode(expert);
+            QTest::qWait(50);
+            QVERIFY(panelsMoved.count() > moved);
+            shot = window.grab().toImage();
+            ref = reference();
+            problem = glassMatches(shot, ref, bar, false);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            problem = glassMatches(shot, ref, send, true);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        }
+
+        // 发送区分隔条往上挪：发送卡片换到新位置，模糊图跟着它取。
+        moved = panelsMoved.count();
+        const int sendTop = send->mapTo(&window, QPoint(0, 0)).y();
+        const QList<int> sizes = dataSplitter->sizes();
+        QCOMPARE(sizes.size(), 2);
+        dataSplitter->setSizes({sizes.at(0) - 120, sizes.at(1) + 120});
+        QTest::qWait(50);
+        QVERIFY(send->mapTo(&window, QPoint(0, 0)).y() < sendTop);
+        QVERIFY(panelsMoved.count() > moved);
+        shot = window.grab().toImage();
+        ref = reference();
+        problem = glassMatches(shot, ref, send, true);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        problem = glassMatches(shot, ref, bar, false);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+    }
+
+    // 仅端口栏：图只出现在端口栏卡片里；监视卡片、状态栏和左列的缝保持默认颜色。精简与专家同一块端口栏。
+    void portBarBackdropOnlyInEndpointBar()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QColor magenta(0xff, 0x00, 0xff);
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(magenta));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *bar = window.findChild<QFrame *>(QStringLiteral("EndpointBar"));
+        auto *traffic = window.findChild<TrafficPanel *>();
+        QVERIFY(bar && traffic);
+
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::PortBar;
+        settings.panelOpacity = 55;
+        window.applyAppearance(settings);
+        QVERIFY(window.backdrop()->hasImage());
+        const QColor glassOnMagenta = overGlass(AppTheme::panelColor(), 55, magenta);
+        const QColor windowDefault(0xe9, 0xed, 0xf4);
+        const QColor panelDefault(0xff, 0xff, 0xff);
+
+        for (const bool expert : {true, false}) {
+            window.applyExpertMode(expert);
+            QTest::qWait(50);
+            const QImage shot = window.grab().toImage();
+            const QList<QPoint> barBlank = bareGlassPoints(&window, bar);
+            QVERIFY(!barBlank.isEmpty());
+            for (const QPoint &p : {barBlank.first(), barBlank.at(barBlank.size() / 2), barBlank.last()})
+                QVERIFY2(colorNear(logicalPixel(shot, p), glassOnMagenta, 4),
+                    qPrintable(QStringLiteral("端口栏 (%1,%2) %3").arg(p.x()).arg(p.y())
+                                   .arg(logicalPixel(shot, p).name())));
+            const QList<QPoint> head = bareGlassPoints(&window, traffic, trafficHeadArea(&window, traffic));
+            QVERIFY(!head.isEmpty());
+            QVERIFY2(colorNear(logicalPixel(shot, head.at(head.size() / 2)), panelDefault, 1),
+                qPrintable(logicalPixel(shot, head.at(head.size() / 2)).name()));
+            const QPoint trafficTop = traffic->mapTo(&window, QPoint(0, 0));
+            const QPoint gap(trafficTop.x() / 2, trafficTop.y() + traffic->height() / 2);
+            QVERIFY2(colorNear(logicalPixel(shot, gap), windowDefault, 1), qPrintable(logicalPixel(shot, gap).name()));
+            const QList<QPoint> status = bareGlassPoints(&window, window.statusBar());
+            QVERIFY(!status.isEmpty());
+            QVERIFY2(colorNear(logicalPixel(shot, status.first()), panelDefault, 1),
+                qPrintable(logicalPixel(shot, status.first()).name()));
+        }
+    }
+
+    // Review Focus 4：开着背景图切暗色，卡片换成暗色玻璃（没有残留的亮色块），缝里仍是图；切回亮色复原。
+    void backdropFollowsSchemeSwitch()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QColor magenta(0xff, 0x00, 0xff);
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(magenta));
+        QVERIFY(!path.isEmpty());
+        AppTheme::setMode(AppTheme::Mode::Light);
+        MainWindow window;
+        showForSettings(window);
+        auto *bar = window.findChild<QFrame *>(QStringLiteral("EndpointBar"));
+        auto *traffic = window.findChild<TrafficPanel *>();
+        QVERIFY(bar && traffic);
+
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::Window;
+        settings.effect = Appearance::Effect::Translucent;
+        settings.panelOpacity = 55;
+        window.applyAppearance(settings);
+
+        // 每块玻璃里所有透得出底色的点都应是「当前明暗的面板色盖在品红上」。
+        const auto checkScheme = [&](int maxLightness, int minLightness) -> QString {
+            const QImage shot = window.grab().toImage();
+            const QColor expected = overGlass(AppTheme::panelColor(), 55, magenta);
+            const QList<QPair<QWidget *, QRect>> glass{{bar, QRect()},
+                {traffic, trafficHeadArea(&window, traffic)}, {window.statusBar(), QRect()}};
+            for (const auto &entry : glass) {
+                const QList<QPoint> points = bareGlassPoints(&window, entry.first, entry.second);
+                if (points.isEmpty()) return QStringLiteral("没有空白点");
+                for (const QPoint &p : points) {
+                    const QColor seen = logicalPixel(shot, p);
+                    if (!colorNear(seen, expected, 4) || seen.lightness() > maxLightness
+                        || seen.lightness() < minLightness)
+                        return QStringLiteral("(%1,%2) 应为 %3，实为 %4（亮度 %5）")
+                            .arg(p.x()).arg(p.y()).arg(expected.name(), seen.name()).arg(seen.lightness());
+                }
+            }
+            const QPoint trafficTop = traffic->mapTo(&window, QPoint(0, 0));
+            const QPoint gap(trafficTop.x() / 2, trafficTop.y() + traffic->height() / 2);
+            if (!colorNear(logicalPixel(shot, gap), magenta, 3))
+                return QStringLiteral("缝里不是图：%1").arg(logicalPixel(shot, gap).name());
+            return QString();
+        };
+
+        QString problem = checkScheme(255, 150);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        AppTheme::setMode(AppTheme::Mode::Dark);
+        QVERIFY(AppTheme::isDark());
+        QVERIFY(window.backdrop()->hasImage());
+        problem = checkScheme(119, 0);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        AppTheme::setMode(AppTheme::Mode::Light);
+        problem = checkScheme(255, 150);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+    }
+
+    // Review Focus 2：缩放与模糊按尺寸缓存，同尺寸重绘不重算；换尺寸或换铺法才重算一次。
+    void backdropCachesRenderPerSize()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage twoTone(200, 100, QImage::Format_RGB32);
+        twoTone.fill(QColor(255, 0, 0));
+        for (int y = 0; y < 100; ++y)
+            for (int x = 100; x < 200; ++x) twoTone.setPixelColor(x, y, QColor(0, 0, 255));
+        const QString path = saveBackdropImage(dir, QStringLiteral("two-tone.png"), twoTone);
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        Backdrop *backdrop = window.backdrop();
+        QVERIFY(backdrop);
+        QCOMPARE(backdrop->renderCount(), 0);
+
+        Appearance::Settings settings;
+        settings.background = path;
+        window.applyAppearance(settings);
+        window.grab();
+        const int first = backdrop->renderCount();
+        QVERIFY(first >= 1);
+        window.grab();
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first);
+
+        // 毛玻璃在同一尺寸上复用这份铺好的图，只多做一次模糊。
+        settings.effect = Appearance::Effect::Frosted;
+        window.applyAppearance(settings);
+        window.grab();
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first);
+
+        // 直接调 paint：同尺寸同铺法连画两次不重算。
+        const qreal ratio = window.devicePixelRatio();
+        QImage canvas((QSizeF(window.size()) * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+        canvas.setDevicePixelRatio(ratio);
+        canvas.fill(Qt::transparent);
+        {
+            QPainter painter(&canvas);
+            backdrop->paint(painter, QRect(QPoint(0, 0), window.size()), window.size(), false);
+            backdrop->paint(painter, QRect(10, 10, 50, 50), window.size(), true);
+        }
+        QCOMPARE(backdrop->renderCount(), first);
+        QVERIFY(colorNear(canvas.pixelColor(2, 2), QColor(255, 0, 0), 3));
+
+        // 换尺寸：重算一次，之后又命中缓存。
+        window.resize(1100, 640);
+        QTest::qWait(30);
+        window.grab();
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first + 1);
+
+        // 换铺法：缓存作废，重算一次。
+        settings.fill = Appearance::Fill::Contain;
+        window.applyAppearance(settings);
+        window.grab();
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first + 2);
+    }
+
+    // 默认设置（没有背景图）：不读图、不建缓存、不装过滤器，窗口看起来与原来一致；
+    // 套过图再撤掉，过滤器随之拆掉；存着的图读不出来时，构造窗口会把启动时的判断纠正为无图。
+    void noBackgroundAddsNoPainting()
+    {
+        MainWindow window;
+        showForSettings(window);
+        Backdrop *backdrop = window.backdrop();
+        QVERIFY(backdrop);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        QVERIFY(traffic);
+        QVERIFY(!backdrop->hasImage());
+        QVERIFY(!backdrop->tracking());
+        QVERIFY(!AppTheme::backgroundShown());
+        QCOMPARE(qApp->styleSheet(), AppTheme::defaultStyleSheet(false));
+        QSignalSpy panelsMoved(backdrop, &Backdrop::panelsChanged);
+
+        // 面板跟着窗口变尺寸；没装过滤器就不会有通知。
+        window.resize(1180, 700);
+        QTest::qWait(30);
+        window.resize(1280, 720);
+        QTest::qWait(30);
+        const auto checkDefaultLook = [&]() -> QString {
+            const QImage shot = window.grab().toImage();
+            const QPoint trafficTop = traffic->mapTo(&window, QPoint(0, 0));
+            const QPoint gap(trafficTop.x() / 2, trafficTop.y() + traffic->height() / 2);
+            const QList<QPoint> head = bareGlassPoints(&window, traffic, trafficHeadArea(&window, traffic));
+            const QList<QPoint> status = bareGlassPoints(&window, window.statusBar());
+            if (head.isEmpty() || status.isEmpty()) return QStringLiteral("没有空白点");
+            const QList<QPair<QPoint, QColor>> expected{{gap, QColor(0xe9, 0xed, 0xf4)},
+                {head.at(head.size() / 2), QColor(0xff, 0xff, 0xff)},
+                {status.at(status.size() / 2), QColor(0xff, 0xff, 0xff)}};
+            for (const auto &entry : expected)
+                if (!colorNear(logicalPixel(shot, entry.first), entry.second, 0))
+                    return QStringLiteral("(%1,%2) 应为 %3，实为 %4").arg(entry.first.x()).arg(entry.first.y())
+                        .arg(entry.second.name(), logicalPixel(shot, entry.first).name());
+            return QString();
+        };
+        QString problem = checkDefaultLook();
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QCOMPARE(backdrop->renderCount(), 0);
+        QCOMPARE(panelsMoved.count(), 0);
+
+        // 套上图：过滤器装上；撤掉：过滤器拆掉，之后改尺寸既不通知也不再铺图。
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(QColor(255, 0, 255)));
+        QVERIFY(!path.isEmpty());
+        Appearance::Settings withImage;
+        withImage.background = path;
+        window.applyAppearance(withImage);
+        QVERIFY(backdrop->hasImage());
+        QVERIFY(backdrop->tracking());
+        window.applyAppearance(Appearance::Settings{});
+        QVERIFY(!backdrop->hasImage());
+        QVERIFY(!backdrop->tracking());
+        QVERIFY(!AppTheme::backgroundShown());
+        QCOMPARE(qApp->styleSheet(), AppTheme::defaultStyleSheet(false));
+        const int rendered = backdrop->renderCount();
+        panelsMoved.clear();
+        window.resize(1180, 700);
+        QTest::qWait(30);
+        window.resize(1280, 720);
+        QTest::qWait(30);
+        problem = checkDefaultLook();
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QCOMPARE(panelsMoved.count(), 0);
+        QCOMPARE(backdrop->renderCount(), rendered);
+
+        // 存着的背景图文件在、却读不出来：入口按「文件存在」先当有图，构造窗口时纠正为无图。
+        const QString broken = dir.filePath(QStringLiteral("background-broken.png"));
+        QFile file(broken);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("not an image");
+        file.close();
+        const QString ini = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            + QStringLiteral("/preferences.ini");
+        {
+            PreferencesStore store(nullptr, ini);
+            store.setValue(QString::fromLatin1(Appearance::BackgroundKey), broken);
+            store.sync();
+            const Appearance::Settings saved = Appearance::load(&store);
+            QCOMPARE(saved.background, broken);
+            AppTheme::setAppearance(saved, QFileInfo::exists(saved.background));
+        }
+        QVERIFY(AppTheme::backgroundShown());
+        MainWindow restarted;
+        QVERIFY(!restarted.backdrop()->hasImage());
+        QVERIFY(!restarted.backdrop()->tracking());
+        QVERIFY(!AppTheme::backgroundShown());
+        QCOMPARE(qApp->styleSheet(), AppTheme::defaultStyleSheet(false));
     }
 };
 

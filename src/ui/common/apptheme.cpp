@@ -235,10 +235,15 @@ QString AppTheme::styleSheet(bool dark, const Appearance::Settings &settings, bo
     values.insert(QStringLiteral("statusBarBg"), wholeWindow ? panelGlass : panelSolid);
     // 监视区、空状态与发送框、字节预览在模板里共用一块规则（底色不透明）。要透明的两个
     // 单独追加在样式表末尾：同特异性，后写的生效；发送框与字节预览不受影响。
-    values.insert(QStringLiteral("backdropRules"), dataBackdrop
-        ? QStringLiteral("QPlainTextEdit#trafficText { background: transparent; }\n"
-                         "QLabel#EmptyState { background: transparent; }\n")
-        : QString());
+    QString backdropRules;
+    if (dataBackdrop)
+        backdropRules += QStringLiteral("QPlainTextEdit#trafficText { background: transparent; }\n"
+                                        "QLabel#EmptyState { background: transparent; }\n");
+    // 发送卡片的页签条用不透明的卡片色补页签间的空隙。整窗铺图时卡片本身是半透明玻璃，
+    // 页签条改透明，透出卡片自己的底，不再横着一条实心色带。
+    if (wholeWindow)
+        backdropRules += QStringLiteral("SendPanel QTabBar { background: transparent; }\n");
+    values.insert(QStringLiteral("backdropRules"), backdropRules);
 
     return fillTokens(templateText(dark), values);
 }

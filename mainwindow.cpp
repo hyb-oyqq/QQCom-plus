@@ -7,6 +7,7 @@
 #include "ui/panels/sending/sendpanel.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/commands/commandpanel.h"
+#include "ui/appearance/backdrop.h"
 #include "ui/common/payloadcodec.h"
 #include "ui/common/bytesformat.h"
 #include "ui/common/apptheme.h"
@@ -32,6 +33,9 @@
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QImage>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPaintEvent>
 #include <QResizeEvent>
 #include <QSplitter>
 #include <QStatusBar>
@@ -189,6 +193,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Both endpoints stay expanded: configuring A or B never requires a selection step.
     auto *endpoints = new QFrame;
     endpoints->setObjectName("EndpointBar");
+    m_endpointBar = endpoints;
     auto *barLayout = new QHBoxLayout(endpoints);
     barLayout->setContentsMargins(0, 0, 0, 0);
     barLayout->setSpacing(0);
@@ -770,6 +775,91 @@ MainWindow::MainWindow(QWidget *parent)
     releaseWindowSizeFloor();
     // 面板的偏好都已读完、两处最小宽度也按专家排法量过之后，再按保存的模式落一次界面。
     applyModeLayout(m_expertMode);
+
+    // 背景图。盖在图上的玻璃面板：端口栏、两张卡片（圆角 8），指令面板与状态栏（直角）。
+    // 面板挪位、改尺寸、显隐时整窗重画——毛玻璃要跟着面板的新位置取模糊图。
+    // 没有图时 Backdrop 不在面板上装过滤器，paintEvent 也第一行就返回。
+    m_backdrop = new Backdrop(this);
+    m_backdrop->addGlassPanel(endpoints, 8);
+    m_backdrop->addGlassPanel(m_traffic, 8);
+    m_backdrop->addGlassPanel(m_sender, 8);
+    m_backdrop->addGlassPanel(m_commandPanel, 0);
+    m_backdrop->addGlassPanel(ui->statusbar, 0);
+    connect(m_backdrop, &Backdrop::changed, this, qOverload<>(&QWidget::update));
+    connect(m_backdrop, &Backdrop::panelsChanged, this, qOverload<>(&QWidget::update));
+    // 窗口底色取自当前明暗；面板的半透明底色在样式表里，换表时已经重画过。
+    connect(AppTheme::instance(), &AppTheme::schemeChanged, this, [this] {
+        if (m_backdrop->hasImage()) update();
+    });
+    // 入口按「文件存在」先套过一次样式表；这里真正读图，读不出来就纠正为无图。
+    applyAppearance(Appearance::load(m_preferences));
+}
+
+void MainWindow::applyAppearance(const Appearance::Settings &settings)
+{
+    m_backdrop->setSettings(settings);
+    const bool shown = m_backdrop->hasImage();
+    AppTheme::setAppearance(settings, shown);
+    // 指令面板是 QWidget 子类，样式表给它的底色只有开着 WA_StyledBackground 才画得出来。
+    // 默认外观下它一直透出窗口底色，保持原样；整窗铺图时打开，它才和别的卡片一样是一块半透明玻璃。
+    if (m_commandPanel)
+        m_commandPanel->setAttribute(Qt::WA_StyledBackground,
+            shown && settings.placement == Appearance::Placement::Window);
+    update();
+}
+
+Appearance::Settings MainWindow::appearance() const
+{
+    return m_backdrop ? m_backdrop->settings() : Appearance::Settings{};
+}
+
+void MainWindow::paintEvent(QPaintEvent *event)
+{
+    // 没有背景图，或图只铺在数据区（监视面板自己画）：一笔不画，窗口底色照旧由样式表负责。
+    if (!m_backdrop || !m_backdrop->hasImage()) return;
+    const Appearance::Settings &settings = m_backdrop->settings();
+    if (settings.placement == Appearance::Placement::DataArea) return;
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QRect exposed = event->rect();
+    // 有图时样式表把窗口底设成透明。先铺当前明暗的窗口色：图没盖到的地方（完整显示、居中）露出它。
+    painter.fillRect(exposed, AppTheme::windowColor());
+
+    if (settings.placement == Appearance::Placement::PortBar) {
+        // 仅端口栏：图按端口栏自己的尺寸铺，只画进它的圆角矩形。精简与专家都是左列这一块。
+        // 面板效果只作用于整窗，这里画的是清晰图；端口栏的半透明底色由样式表盖上。
+        if (!m_endpointBar || !m_endpointBar->isVisible()) return;
+        const QRect bar(m_endpointBar->mapTo(this, QPoint(0, 0)), m_endpointBar->size());
+        if (!bar.intersects(exposed)) return;
+        QPainterPath shape;
+        shape.addRoundedRect(QRectF(bar), 8, 8);
+        painter.setClipPath(shape);
+        painter.translate(bar.topLeft());
+        m_backdrop->paint(painter, exposed.translated(-bar.topLeft()), bar.size(), false);
+        return;
+    }
+
+    // 整个窗口：图按窗口尺寸铺满（含状态栏）。
+    m_backdrop->paint(painter, exposed, size(), false);
+    if (settings.effect != Appearance::Effect::Frosted) return;
+    // 毛玻璃：每块看得见的面板在自己的圆角矩形里改画同一位置的模糊图，面板的半透明底色由样式表盖上。
+    // 收起的指令面板是隐藏的，自然跳过。
+    for (const Backdrop::GlassPanel &panel : m_backdrop->glassPanels()) {
+        QWidget *widget = panel.widget;
+        if (!widget || !widget->isVisible() || !isAncestorOf(widget)) continue;
+        const QRect area(widget->mapTo(this, QPoint(0, 0)), widget->size());
+        const QRect target = area & exposed;
+        if (target.isEmpty()) continue;
+        QPainterPath shape;
+        shape.addRoundedRect(QRectF(area), panel.radius, panel.radius);
+        painter.save();
+        painter.setClipPath(shape);
+        // 模糊图在没铺到的地方是透明的：先铺窗口色，免得透出底下的清晰图。
+        painter.fillRect(target, AppTheme::windowColor());
+        m_backdrop->paint(painter, target, size(), true);
+        painter.restore();
+    }
 }
 
 void MainWindow::restoreWindowState()
