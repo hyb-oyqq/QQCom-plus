@@ -791,6 +791,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(AppTheme::instance(), &AppTheme::schemeChanged, this, [this] {
         if (m_backdrop->hasImage()) update();
     });
+    // 数据区（视图栈）的图和遮罩由监视面板自己画：仅数据区，以及整窗时盖着遮罩的那一块。
+    m_traffic->setBackdrop(m_backdrop, this);
     // 入口按「文件存在」先套过一次样式表；这里真正读图，读不出来就纠正为无图。
     applyAppearance(Appearance::load(m_preferences));
 }

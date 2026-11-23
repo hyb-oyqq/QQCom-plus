@@ -11,11 +11,13 @@
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QWidget>
 #include <optional>
 
+class Backdrop;
 class FilterBar;
 class FilterFlags;
 class ViewToggles;
@@ -81,6 +83,13 @@ public:
     // 忘掉手动指定的目录，回到程序目录下的 log 文件夹。
     void resetLogDirectory();
     void setCommandPanelToggle(bool expanded);
+    // 数据区背景。图画在视图栈里（文本视图与空状态共用的那一块）：仅数据区时按栈的尺寸铺图；
+    // 整个窗口时取 windowHost（主窗口）的图在栈位置的那一块，毛玻璃取模糊图。图上再盖一层
+    // 数据区底色、不透明度为「数据区遮罩」的遮罩。没有图或图只铺在端口栏时一笔不画：
+    // 栈上不装过滤器，视口与行号槽保持原样。传空背景等于没有图。
+    void setBackdrop(Backdrop *backdrop, QWidget *windowHost);
+    // 视图栈上是否正在铺图（只读诊断，测试用）。
+    bool dataBackdropActive() const { return m_dataBackdrop; }
     QJsonObject automationState() const;
     QJsonObject queryTraffic(const QJsonObject &arguments) const;
     QJsonObject readDisplayedText(int maxChars) const;
@@ -101,7 +110,15 @@ signals:
     void commandPanelToggled(bool expanded);
     // 显示格式变了（下拉选择或 setDisplayFormat）。
     void displayFormatChanged(PayloadCodec::Format format);
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 private:
+    // 按背景的当前设置决定视图栈要不要铺图：装上或拆掉栈上的过滤器，切换文本视图的透明底。
+    void refreshDataBackdrop();
+    // 正在铺图时重画视图栈；没在铺图时什么都不做。
+    void repaintDataBackdrop();
+    // 在视图栈的 exposed 区域里画图和遮罩（栈的绘制事件里、子控件之前调用）。
+    void paintDataBackdrop(const QRect &exposed);
     void updateFilter();
     // 重投影：把**已应用**的过滤条件与**当前**显示设置重新作用到模型缓冲里的全部记录上。
     //   clearAll → 从模型重放命中项 → 行号从 1 连续重排。
@@ -241,6 +258,11 @@ private:
     QCheckBox *m_simpleTimestamp = nullptr;
     QCheckBox *m_simpleHexDisplay = nullptr;
     QStackedWidget *m_stack;
+    // 数据区背景（见 setBackdrop）。m_dataBackdrop 为真时栈上装着过滤器、声明不透明。
+    QPointer<Backdrop> m_backdrop;
+    QPointer<QWidget> m_backdropHost;
+    bool m_dataBackdrop = false;
+    bool m_stackOpaque = false; // 铺图前栈自己的不透明声明，停止铺图时还原
     quint64 m_totalAccepted = 0; // 会话累计接收条数（含示例），文本历史随淘汰可超过模型上限
     // 被过滤条件挡下的条数：只有它能把"看到的不多"和"根本没收到"区分开。
     quint64 m_filteredOut = 0;

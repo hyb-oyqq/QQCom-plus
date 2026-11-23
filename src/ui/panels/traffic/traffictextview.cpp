@@ -791,10 +791,30 @@ void TrafficTextView::placeGutter()
 void TrafficTextView::updateGutter(const QRect &rect, int dy)
 {
     if (!m_bar || m_gutterFreeze > 0) return;
-    // 滚动只搬已有像素，新露出来的一条由 scroll 自己标脏。
-    // 没滚动时只重画正文脏掉的那一截，不整列重来。
-    if (dy != 0) m_bar->scroll(0, dy);
-    else if (!rect.isEmpty()) m_bar->update(0, rect.y(), m_bar->width(), rect.height());
+    // 滚动只搬已有像素，新露出来的一条由 scroll 自己标脏。透明底时底下的图不随正文移动，
+    // 改为整列重画（仍只画可见行）。没滚动时只重画正文脏掉的那一截，不整列重来。
+    if (dy != 0) {
+        if (m_transparent)
+            m_bar->update();
+        else
+            m_bar->scroll(0, dy);
+    } else if (!rect.isEmpty()) {
+        m_bar->update(0, rect.y(), m_bar->width(), rect.height());
+    }
+}
+
+void TrafficTextView::setTransparentBackground(bool transparent)
+{
+    if (m_transparent == transparent) return;
+    m_transparent = transparent;
+    if (transparent) m_viewportAutoFill = viewport()->autoFillBackground();
+    viewport()->setAutoFillBackground(transparent ? false : m_viewportAutoFill);
+    if (m_bar) {
+        // 不透明时 Qt 不画槽底下的控件；透明底要让视图栈上的图先画出来。
+        m_bar->setAttribute(Qt::WA_OpaquePaintEvent, !transparent);
+        m_bar->update();
+    }
+    viewport()->update();
 }
 
 // 色标要盖住数字真正画出的墨迹。字体上伸只到基线，雅黑的数字会画出基线以下，竖线就偏高。
@@ -900,7 +920,8 @@ void TrafficTextView::paintGutter(QPaintEvent *event)
     QPainter painter(m_bar);
     // 槽是子控件，样式表的 13px 只落在文本框上。用文档字体，号才和正文同一行高。
     painter.setFont(document()->defaultFont());
-    painter.fillRect(event->rect(), viewport()->palette().color(QPalette::Base));
+    // 透明底时底下已经铺好图和遮罩，不再铺底色。
+    if (!m_transparent) painter.fillRect(event->rect(), viewport()->palette().color(QPalette::Base));
     // 数字墨迹和字体度量都只做一次。滚动时一屏有几十行，不能每行再去问一次字体引擎。
     const QRectF digitInk = digitInkRelativeToBaseline(painter.font(), painter.device());
     const QFontMetricsF metrics(painter.font());

@@ -3,6 +3,7 @@
 #include "filterflags.h"
 #include "traffictextview.h"
 #include "viewtoggles.h"
+#include "ui/appearance/backdrop.h"
 #include "ui/common/bytesformat.h"
 #include "ui/common/combometrics.h"
 #include "ui/common/endpointformat.h"
@@ -28,6 +29,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPaintEvent>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollBar>
@@ -1202,6 +1205,100 @@ void TrafficPanel::setCommandPanelToggle(bool expanded)
     if (!m_commandPanelToggle) return;
     // setChecked 会 emit toggled（状态真的变了才 emit），主窗口据此执行显隐。
     m_commandPanelToggle->setChecked(expanded);
+}
+
+void TrafficPanel::setBackdrop(Backdrop *backdrop, QWidget *windowHost)
+{
+    if (m_backdrop) disconnect(m_backdrop, nullptr, this, nullptr);
+    m_backdrop = backdrop;
+    m_backdropHost = windowHost;
+    if (backdrop) {
+        // 图、铺法、效果、遮罩变了，或缩放停住后按新尺寸重铺好了：重新判断要不要铺，并重画。
+        connect(backdrop, &Backdrop::changed, this, &TrafficPanel::refreshDataBackdrop);
+        // 整窗铺图时栈里画的是窗口图的一块：卡片挪位、改尺寸后按栈的新位置重取。
+        connect(backdrop, &Backdrop::panelsChanged, this, &TrafficPanel::repaintDataBackdrop);
+        // 背景先于面板销毁时停止铺图：栈不能留着「不透明」却没人画。
+        connect(backdrop, &QObject::destroyed, this, &TrafficPanel::refreshDataBackdrop);
+        // 遮罩是当前明暗的数据区底色。
+        connect(AppTheme::instance(), &AppTheme::schemeChanged, this, &TrafficPanel::repaintDataBackdrop,
+            Qt::UniqueConnection);
+    }
+    refreshDataBackdrop();
+}
+
+void TrafficPanel::refreshDataBackdrop()
+{
+    const bool active = m_backdrop && m_backdrop->hasImage()
+        && m_backdrop->settings().placement != Appearance::Placement::PortBar;
+    if (active == m_dataBackdrop) {
+        repaintDataBackdrop();
+        return;
+    }
+    m_dataBackdrop = active;
+    if (active) {
+        m_stack->installEventFilter(this);
+        // 栈在绘制事件里先把露出的区域整块铺满（底色、图、遮罩），声明不透明后 Qt 不再先画
+        // 它底下的窗口图与卡片底色，正文每次重画少叠好几层。
+        m_stackOpaque = m_stack->testAttribute(Qt::WA_OpaquePaintEvent);
+        m_stack->setAttribute(Qt::WA_OpaquePaintEvent, true);
+    } else {
+        m_stack->removeEventFilter(this);
+        m_stack->setAttribute(Qt::WA_OpaquePaintEvent, m_stackOpaque);
+    }
+    m_text->setTransparentBackground(active);
+    m_stack->update();
+}
+
+void TrafficPanel::repaintDataBackdrop()
+{
+    if (m_dataBackdrop) m_stack->update();
+}
+
+bool TrafficPanel::eventFilter(QObject *watched, QEvent *event)
+{
+    // 过滤器只在铺图时装在视图栈上。图和遮罩先画，栈自己的绘制（无边框，不画东西）与
+    // 子控件（透明底的文本视图、空状态）随后照常画在上面。
+    if (watched == m_stack && m_dataBackdrop) {
+        if (event->type() == QEvent::Paint) {
+            paintDataBackdrop(static_cast<QPaintEvent *>(event)->rect());
+        } else if (event->type() == QEvent::Move) {
+            // 栈在卡片里挪了位（过滤条收起、展开）。不透明的控件挪位时 Qt 会直接搬像素，
+            // 整窗铺图时搬过去的那块图就错了位：按新位置整块重画。
+            m_stack->update();
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void TrafficPanel::paintDataBackdrop(const QRect &exposed)
+{
+    if (!m_backdrop) return;
+    const Appearance::Settings &settings = m_backdrop->settings();
+    QPainter painter(m_stack);
+    if (settings.placement == Appearance::Placement::DataArea) {
+        // 仅数据区：图按栈自己的尺寸铺。完整显示、居中时图没盖到的地方是数据区底色。
+        painter.fillRect(exposed, AppTheme::dataColor());
+        m_backdrop->paint(painter, exposed, m_stack->size(), false);
+    } else {
+        // 整个窗口：取窗口图在栈位置的那一块，和窗口其余地方的图对得上；毛玻璃取模糊图。
+        // 先铺窗口色：图没盖到的地方与窗口缝里一样。
+        painter.fillRect(exposed, AppTheme::windowColor());
+        QWidget *host = m_backdropHost;
+        if (host && host->isAncestorOf(m_stack)) {
+            const QPoint origin = m_stack->mapTo(host, QPoint(0, 0));
+            painter.save();
+            painter.translate(-origin);
+            m_backdrop->paint(painter, exposed.translated(origin), host->size(),
+                settings.effect == Appearance::Effect::Frosted);
+            painter.restore();
+        }
+    }
+    const int mask = qBound(Appearance::DataMaskMin, settings.dataMask, Appearance::DataMaskMax);
+    if (mask > 0) {
+        QColor tint = AppTheme::dataColor();
+        tint.setAlpha(qRound(255 * mask / 100.0));
+        painter.fillRect(exposed, tint);
+    }
 }
 
 void TrafficPanel::updatePortVisibility()

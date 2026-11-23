@@ -115,6 +115,11 @@ public:
     QString lineTipAt(int blockNumber) const;
     // 行号槽是独立控件，绘制走这里。只画这次脏区盖住的可见行。
     void paintGutter(QPaintEvent *event);
+    // 数据区背景：监视面板在视图栈上先铺好图和遮罩时打开。视口不自动铺底，行号槽不铺底色、
+    // 也不再声明不透明，好让 Qt 先画它底下的图；滚动时行号槽整块重画而不搬像素，搬像素会把
+    // 底下的图跟着行号一起挪走。关掉时原样恢复：视口原来的自动铺底、行号槽不透明与 scroll() 搬像素。
+    void setTransparentBackground(bool transparent);
+    bool transparentBackground() const { return m_transparent; }
 
 signals:
     // 安全阀触发、从头部整块释放历史时发出（面板据此在状态栏播报）。
@@ -160,6 +165,9 @@ private:
         const QRectF &digitInk, const QFontMetricsF &metrics) const;
     QString lineTip(const LineMark &mark) const;
     QWidget *m_bar = nullptr;
+    // 见 setTransparentBackground。m_viewportAutoFill 是打开前视口的自动铺底，关掉时还原。
+    bool m_transparent = false;
+    bool m_viewportAutoFill = false;
     // 同一条接收流的 ANSI 笔色，以及包尾还没看完的 ESC[…。
     // 重投影会整屏重画，颜色从每条记录自己的转义重新算，不靠这里续。
     // 半截只暂留。计时到了还没接上，就按原文画进正文。

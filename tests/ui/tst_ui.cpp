@@ -31,6 +31,7 @@
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
+#include <QBackingStore>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QListWidget>
@@ -12421,6 +12422,352 @@ private slots:
         QVERIFY(!restarted.backdrop()->tracking());
         QVERIFY(!AppTheme::backgroundShown());
         QCOMPARE(qApp->styleSheet(), AppTheme::defaultStyleSheet(false));
+    }
+
+    // ---- 背景图：数据区（TrafficPanel::setBackdrop：视图栈上先铺图、再盖遮罩）--------------------
+    // 要看滚动、挪位之后屏幕上真正留着什么，读窗口的后备缓冲，不用 grab()：grab() 每次整窗
+    // 从头重画，看不出滚动时搬像素留下的旧图。
+
+    // 窗口后备缓冲里此刻画着的内容（先等排着的增量重画做完）。读不到时返回空图。
+    static QImage backingImage(QWidget *window)
+    {
+        QTest::qWait(50);
+        QBackingStore *store = window->backingStore();
+        QPaintDevice *device = store ? store->paintDevice() : nullptr;
+        if (!device || device->devType() != QInternal::Image) return QImage();
+        return static_cast<const QImage *>(device)->copy();
+    }
+
+    // count 条走端点 A 的接收消息，每条一行短文本：视口右侧总是空白。
+    static QList<Traffic::Message> shortLines(QWidget *window, int count)
+    {
+        const QUuid endpointId = window->findChild<QPushButton *>(QStringLiteral("showPortA"))
+                                     ->property("endpoint").toUuid();
+        QList<Traffic::Message> batch;
+        batch.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            Traffic::Message message;
+            message.id = quint64(i) + 1;
+            message.timestamp = QDateTime::currentDateTime();
+            message.direction = Traffic::Direction::Receive;
+            message.source.endpointId = endpointId;
+            message.source.endpointIndex = 0;
+            message.source.endpointKind = PortDraft::Serial;
+            message.raw = QByteArray("line ") + QByteArray::number(i + 1);
+            message.rawLength = message.raw.size();
+            batch.append(message);
+        }
+        return batch;
+    }
+
+    // 行号槽：视口左边那一条独立控件。
+    static QWidget *gutterOf(TrafficTextView *text)
+    {
+        const QRect frame = text->viewport()->geometry();
+        QWidget *child = text->childAt(QPoint(frame.left() - text->gutterWidth() / 2, frame.center().y()));
+        return child != text->viewport() ? child : nullptr;
+    }
+
+    // 仅数据区、上红下蓝、遮罩 0：一行一行往上滚 50 行，视口右侧空白处与行号槽同一高度的底色都不变。
+    // 背景不随正文挪；行号槽每步整块重画，不搬像素（搬了会把红蓝分界一路带下去）。
+    void dataAreaBackdropStaysFixedWhileScrolling()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage split(64, 64, QImage::Format_RGB32);
+        for (int y = 0; y < split.height(); ++y)
+            for (int x = 0; x < split.width(); ++x)
+                split.setPixelColor(x, y, y < 32 ? QColor(255, 0, 0) : QColor(0, 0, 255));
+        const QString path = saveBackdropImage(dir, QStringLiteral("split.png"), split);
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *text = window.findChild<TrafficTextView *>(QStringLiteral("trafficText"));
+        QVERIFY(traffic && text);
+        auto *stack = traffic->findChild<QStackedWidget *>();
+        QVERIFY(stack);
+
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::DataArea;
+        settings.fill = Appearance::Fill::Stretch; // 拉伸：分界正好落在视图栈的半高处
+        settings.dataMask = 0;
+        window.applyAppearance(settings);
+        QVERIFY(window.backdrop()->hasImage());
+        QVERIFY(traffic->dataBackdropActive());
+
+        traffic->appendMessages(shortLines(&window, 300));
+        QTRY_COMPARE(traffic->totalAccepted(), quint64(300));
+        QTRY_VERIFY(stack->currentWidget() == text);
+        QScrollBar *scroll = text->verticalScrollBar();
+        QTRY_VERIFY(scroll->maximum() >= 60);
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+        QWidget *viewport = text->viewport();
+        QWidget *gutter = gutterOf(text);
+        QVERIFY(gutter);
+        QVERIFY(!gutter->testAttribute(Qt::WA_OpaquePaintEvent));
+
+        // 视图栈的上四分之一与下四分之一高度；视口右缘内 5px 与行号槽最左边 2px 都是空白。
+        const int stackTop = stack->mapTo(&window, QPoint(0, 0)).y();
+        const QList<QPair<int, QColor>> rows{{stackTop + stack->height() / 4, QColor(255, 0, 0)},
+            {stackTop + stack->height() * 3 / 4, QColor(0, 0, 255)}};
+        const QList<int> columns{viewport->mapTo(&window, QPoint(viewport->width() - 5, 0)).x(),
+            gutter->mapTo(&window, QPoint(2, 0)).x()};
+        const auto check = [&](const QString &when) -> QString {
+            const QImage shown = backingImage(&window);
+            if (shown.isNull()) return QStringLiteral("读不到窗口后备缓冲");
+            for (const auto &row : rows)
+                for (const int x : columns) {
+                    const QColor seen = logicalPixel(shown, QPoint(x, row.first));
+                    if (!colorNear(seen, row.second, 3))
+                        return QStringLiteral("%1 (%2,%3)：应为 %4，实为 %5")
+                            .arg(when).arg(x).arg(row.first).arg(row.second.name(), seen.name());
+                }
+            return QString();
+        };
+        QString problem = check(QStringLiteral("滚动前"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        const int start = scroll->value();
+        for (int step = 0; step < 50; ++step) {
+            scroll->triggerAction(QAbstractSlider::SliderSingleStepSub);
+            QTest::qWait(10);
+        }
+        QCOMPARE(scroll->value(), start - 50);
+        problem = check(QStringLiteral("滚动 50 行后"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+    }
+
+    // 仅数据区、品红图、还没有数据：空状态那一块透出图；遮罩越浓越接近数据区底色。
+    void emptyStateShowsBackdrop()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QColor magenta(0xff, 0x00, 0xff);
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(magenta));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        QVERIFY(traffic);
+        auto *stack = traffic->findChild<QStackedWidget *>();
+        auto *empty = traffic->findChild<QLabel *>(QStringLiteral("EmptyState"));
+        QVERIFY(stack && empty);
+        QVERIFY(stack->currentWidget() == empty);
+
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::DataArea;
+        // 空状态右上角与左下角：避开 1px 虚线边框和居中的说明文字。
+        const QList<QPoint> blanks{empty->mapTo(&window, QPoint(empty->width() - 20, 20)),
+            empty->mapTo(&window, QPoint(20, empty->height() - 20))};
+        const QColor data = AppTheme::dataColor();
+        for (const int mask : {0, Appearance::DataMaskDefault, 95}) {
+            settings.dataMask = mask;
+            window.applyAppearance(settings);
+            QVERIFY(traffic->dataBackdropActive());
+            const QImage shown = backingImage(&window);
+            QVERIFY(!shown.isNull());
+            const QColor expected = overGlass(data, mask, magenta);
+            for (const QPoint &p : blanks) {
+                const QColor seen = logicalPixel(shown, p);
+                QVERIFY2(colorNear(seen, expected, 4),
+                    qPrintable(QStringLiteral("遮罩 %1 (%2,%3)：应为 %4，实为 %5")
+                                   .arg(mask).arg(p.x()).arg(p.y()).arg(expected.name(), seen.name())));
+                if (mask == 0) QVERIFY2(colorNear(seen, magenta, 3), qPrintable(seen.name()));
+                if (mask == 95) QVERIFY2(colorNear(seen, data, 24), qPrintable(seen.name()));
+            }
+        }
+    }
+
+    // 整窗半透明、品红图、遮罩 65：数据区空白处是图上盖一层数据区底色，介于两者之间；遮罩 0 时就是图。
+    // 换成上下渐变的图：收起过滤条（视图栈上移）、拖发送区分隔条之后，栈里每一点仍是窗口图在同一位置的颜色。
+    void windowBackdropMasksDataArea()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QColor magenta(0xff, 0x00, 0xff);
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(magenta));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *filterToggle = window.findChild<QPushButton *>(QStringLiteral("filterToggle"));
+        auto *dataSplitter = window.findChild<QSplitter *>(QStringLiteral("dataSplitter"));
+        QVERIFY(traffic && filterToggle && dataSplitter);
+        auto *stack = traffic->findChild<QStackedWidget *>();
+        auto *empty = traffic->findChild<QLabel *>(QStringLiteral("EmptyState"));
+        QVERIFY(stack && empty);
+        QVERIFY(stack->currentWidget() == empty);
+        const auto blankPoints = [&] {
+            return QList<QPoint>{empty->mapTo(&window, QPoint(empty->width() - 20, 20)),
+                empty->mapTo(&window, QPoint(empty->width() - 20, empty->height() - 20))};
+        };
+
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::Window;
+        settings.effect = Appearance::Effect::Translucent;
+        settings.panelOpacity = 55;
+        settings.dataMask = 65;
+        window.applyAppearance(settings);
+        QVERIFY(window.backdrop()->hasImage());
+        QVERIFY(traffic->dataBackdropActive());
+        const QColor data = AppTheme::dataColor();
+
+        QImage shown = backingImage(&window);
+        QVERIFY(!shown.isNull());
+        const QPoint blank = blankPoints().first();
+        const QColor masked = logicalPixel(shown, blank);
+        const QColor expected = overGlass(data, 65, magenta);
+        QVERIFY2(colorNear(masked, expected, 4),
+            qPrintable(QStringLiteral("应为 %1，实为 %2").arg(expected.name(), masked.name())));
+        // 介于两者之间：绿色既不是品红的 0，也不是底色的 246。
+        QVERIFY2(masked.green() > 60 && masked.green() < data.green() - 60, qPrintable(masked.name()));
+
+        settings.dataMask = 0;
+        window.applyAppearance(settings);
+        shown = backingImage(&window);
+        const QColor bare = logicalPixel(shown, blank);
+        QVERIFY2(colorNear(bare, magenta, 3), qPrintable(bare.name()));
+        QVERIFY(colorDistance(bare, magenta) < colorDistance(masked, magenta));
+
+        // 上下渐变、与窗口同尺寸的图，平铺（从左上角按原尺寸铺）：窗口坐标 (x, y) 处就是图的 (x, y)。
+        QImage ramp(window.width(), window.height(), QImage::Format_RGB32);
+        for (int y = 0; y < ramp.height(); ++y) {
+            const int red = qRound(y * 255.0 / (ramp.height() - 1));
+            for (int x = 0; x < ramp.width(); ++x) ramp.setPixelColor(x, y, QColor(red, 64, 255 - red));
+        }
+        const QString rampPath = saveBackdropImage(dir, QStringLiteral("ramp.png"), ramp);
+        QVERIFY(!rampPath.isEmpty());
+        settings.background = rampPath;
+        settings.fill = Appearance::Fill::Tile;
+        window.applyAppearance(settings);
+        QVERIFY(window.backdrop()->hasImage());
+        const auto followsWindow = [&](const QString &when) -> QString {
+            const QImage image = backingImage(&window);
+            if (image.isNull()) return QStringLiteral("读不到窗口后备缓冲");
+            for (const QPoint &p : blankPoints()) {
+                const QColor seen = logicalPixel(image, p);
+                const QColor want = ramp.pixelColor(p);
+                if (!colorNear(seen, want, 3))
+                    return QStringLiteral("%1 (%2,%3)：应为 %4，实为 %5")
+                        .arg(when).arg(p.x()).arg(p.y()).arg(want.name(), seen.name());
+            }
+            return QString();
+        };
+        QString problem = followsWindow(QStringLiteral("初始"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // 收起过滤条：视图栈在窗口里上移，自己的尺寸也变了。
+        const int stackTop = stack->mapTo(&window, QPoint(0, 0)).y();
+        filterToggle->setChecked(!filterToggle->isChecked());
+        QTRY_VERIFY(stack->mapTo(&window, QPoint(0, 0)).y() != stackTop);
+        problem = followsWindow(QStringLiteral("收起过滤条后"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // 发送区分隔条往上挪：监视卡片变矮，栈的下沿跟着上移。
+        const int stackHeight = stack->height();
+        const QList<int> sizes = dataSplitter->sizes();
+        QCOMPARE(sizes.size(), 2);
+        dataSplitter->setSizes({sizes.at(0) - 120, sizes.at(1) + 120});
+        QTRY_VERIFY(stack->height() < stackHeight);
+        problem = followsWindow(QStringLiteral("拖分隔条后"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // 展开过滤条：栈下移回原位。
+        filterToggle->setChecked(!filterToggle->isChecked());
+        QTRY_COMPARE(stack->mapTo(&window, QPoint(0, 0)).y(), stackTop);
+        problem = followsWindow(QStringLiteral("展开过滤条后"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // 尺寸不变、只挪位置：铺图时栈声明不透明，Qt 会把旧像素直接搬到新位置，搬过去的那块图
+        // 就错了位。必须按新位置重取。
+        const QPoint at = stack->pos();
+        const QSize size = stack->size();
+        stack->move(at - QPoint(0, 24));
+        QCOMPARE(stack->size(), size);
+        problem = followsWindow(QStringLiteral("单纯上移 24px 后"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        stack->move(at);
+        problem = followsWindow(QStringLiteral("移回原位后"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+    }
+
+    // 默认外观（没有图）：数据区一笔不多画，行号槽仍声明不透明，监视区底色是原来的颜色。
+    // 套上图再撤掉、只铺端口栏、或者不给背景，都回到同一个样子。
+    void dataAreaDefaultsUntouched()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        auto *text = window.findChild<TrafficTextView *>(QStringLiteral("trafficText"));
+        QVERIFY(traffic && text);
+        auto *stack = traffic->findChild<QStackedWidget *>();
+        QVERIFY(stack);
+        traffic->appendMessages(shortLines(&window, 30));
+        QTRY_COMPARE(traffic->totalAccepted(), quint64(30));
+        QTRY_VERIFY(stack->currentWidget() == text);
+        QWidget *viewport = text->viewport();
+        QWidget *gutter = gutterOf(text);
+        QVERIFY(gutter);
+        const bool viewportAutoFill = viewport->autoFillBackground();
+        const QColor defaultData(0xf4, 0xf6, 0xfa);
+
+        const auto checkDefault = [&](const QString &when) -> QString {
+            if (traffic->dataBackdropActive()) return when + QStringLiteral("：数据区仍在铺图");
+            if (!gutter->testAttribute(Qt::WA_OpaquePaintEvent)) return when + QStringLiteral("：行号槽不再不透明");
+            if (viewport->autoFillBackground() != viewportAutoFill) return when + QStringLiteral("：视口自动铺底变了");
+            const QImage shown = backingImage(&window);
+            if (shown.isNull()) return QStringLiteral("读不到窗口后备缓冲");
+            const QPoint blank = viewport->mapTo(&window, QPoint(viewport->width() - 5, viewport->height() - 5));
+            for (const QImage &image : {shown, window.grab().toImage()}) {
+                const QColor seen = logicalPixel(image, blank);
+                if (!colorNear(seen, defaultData, 0))
+                    return QStringLiteral("%1：监视区底色应为 %2，实为 %3").arg(when, defaultData.name(), seen.name());
+            }
+            return QString();
+        };
+        QString problem = checkDefault(QStringLiteral("默认"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QCOMPARE(qApp->styleSheet(), AppTheme::defaultStyleSheet(false));
+
+        // 套上图（仅数据区）：开始铺图，行号槽改为不声明不透明。
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(QColor(255, 0, 255)));
+        QVERIFY(!path.isEmpty());
+        Appearance::Settings withImage;
+        withImage.background = path;
+        withImage.placement = Appearance::Placement::DataArea;
+        window.applyAppearance(withImage);
+        QVERIFY(traffic->dataBackdropActive());
+        QVERIFY(!gutter->testAttribute(Qt::WA_OpaquePaintEvent));
+        QVERIFY(!viewport->autoFillBackground());
+
+        // 只铺端口栏：数据区不归它管，原样。
+        withImage.placement = Appearance::Placement::PortBar;
+        window.applyAppearance(withImage);
+        problem = checkDefault(QStringLiteral("仅端口栏"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+
+        // 换回仅数据区再撤掉图：原样恢复。
+        withImage.placement = Appearance::Placement::DataArea;
+        window.applyAppearance(withImage);
+        QVERIFY(traffic->dataBackdropActive());
+        window.applyAppearance(Appearance::Settings{});
+        problem = checkDefault(QStringLiteral("撤掉图后"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QCOMPARE(qApp->styleSheet(), AppTheme::defaultStyleSheet(false));
+
+        // 不给背景：同样不画、不改；再接回没有图的背景也一样。
+        traffic->setBackdrop(nullptr, nullptr);
+        problem = checkDefault(QStringLiteral("不给背景"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        traffic->setBackdrop(window.backdrop(), &window);
+        problem = checkDefault(QStringLiteral("接回无图背景"));
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
     }
 };
 

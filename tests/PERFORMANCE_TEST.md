@@ -20,11 +20,22 @@ cd ..\..
 | 工程 | 程序及示例参数 | 测量对象 |
 | --- | --- | --- |
 | `perf/receive_framer_perf.pro` | `QQCom_framer_perf.exe` | 分片结束符扫描及完整帧批处理，7 次中位数，验证输出长度/帧数 |
-| `perf/traffic_perf.pro` | `QQCom_traffic_perf.exe 1024 20 200 1 0` | 实际主窗口/监视面板，载荷/批条数/批次数/拖动开关/投影行数 |
+| `perf/traffic_perf.pro` | `QQCom_traffic_perf.exe 1024 20 200 1 0` | 实际主窗口/监视面板，载荷/批条数/批次数/拖动开关/投影行数/背景图（第 6 个参数，见下） |
 | `perf/traffic_load_perf.pro` | `QQCom_traffic_load_perf.exe 1000000 10000 10 64 1 plain HEX` | 百万条历史、跨线程逐条投递、继续刷新与日志；参数为历史条数/每秒速率/秒数/载荷字节/日志开关/场景/格式 |
 | `perf/command_table_perf.pro` | `QQCom_command_perf.exe 250 500` | 指令表删除条数/总行数 |
 | `perf/command_refresh_perf.pro` | `QQCom_command_refresh_perf.exe 2000` | 指令表建行、布局、整表刷新及控件数量 |
 | `perf/command_panel_perf.pro` | `QQCom_command_panel_perf.exe 500` | 4 组各 500 条指令，60 次勾选编辑、100 次数据快照、5 次无关组改名 |
+
+`traffic_perf` 的第 6 个参数是背景图，缺省为 `0`：
+
+| 值 | 背景 |
+| --- | --- |
+| `0` | 无（默认外观） |
+| `1` | 整个窗口，半透明面板 |
+| `2` | 整个窗口，毛玻璃面板 |
+| `3` | 仅数据区 |
+
+取 `1`–`3` 时在程序所在目录（`build/` 下）建临时目录，现生成一张 1920×1080 渐变加噪点的 PNG，经 `MainWindow::applyAppearance` 预览套用，遮罩、不透明度、模糊强度取默认值。不写偏好，也不复制进配置目录，退出时删除临时目录。有、无背景对比应在同一构建上交错运行。
 
 组帧工程可传 `FRAMER_SOURCE_ROOT=<源码目录>`，目录需含 `app/receiveframer.*` 和 `domain/receiveframing.h`，用同一探针对照旧实现。指令探针另将结果写入当前工作目录的 `QQCom_cmdperf_out.txt` / `QQCom_cmdrefresh_out.txt`。
 

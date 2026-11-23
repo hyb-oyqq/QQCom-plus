@@ -4,11 +4,16 @@
 // 这件事只能测出货代码：卡顿来自面板与视图的协作方式（攒批怎么落、文本怎么追加、
 // 跟随怎么滚动），任何用假模型搭出来的复现都测不到同一个瓶颈。
 //
-// 用法：QQCom_traffic_perf.exe [载荷字节数] [每批条数] [批数] [拖动窗口基准:0/1] [投影基准行数]
+// 用法：QQCom_traffic_perf.exe [载荷字节数] [每批条数] [批数] [拖动窗口基准:0/1] [投影基准行数] [背景:0-3]
 // 判读：mean/p50 是流畅度，max 与 over100 是"卡顿"——用户感知到的正是长尾。
 // 第 5 个参数 >0 时追加"视图投影基准"：量把 K 行重新渲染进文本框要多久，
 // 显示设置/过滤条件"立即作用于已有内容"的代价就是它。
+// 第 6 个参数是背景图：0 无（默认）、1 整窗半透明、2 整窗毛玻璃、3 仅数据区。有背景时在程序目录
+// （build/ 下）的临时目录里现生成一张 1920×1080 渐变加噪点的 PNG，经 MainWindow::applyAppearance
+// 预览套用，不写偏好，也不复制进配置目录；退出时临时目录随之删除。
 #include "mainwindow.h"
+#include "ui/appearance/appearancesettings.h"
+#include "ui/appearance/backdrop.h"
 #include "ui/common/apptheme.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/traffic/traffictextview.h"
@@ -18,11 +23,14 @@
 #include <QByteArray>
 #include <QColor>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QList>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QTemporaryDir>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -31,6 +39,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <windows.h>
 #include <psapi.h>
 
@@ -80,6 +89,36 @@ double wsMiB()
     return 0;
 }
 
+// 背景图压测用的图：1920×1080，对角渐变上叠固定种子的噪点。噪点让 PNG 压不小、
+// 读图与铺图的成本接近真实照片；种子固定，每次生成的都是同一张。
+QImage makeBackdropImage()
+{
+    QImage image(1920, 1080, QImage::Format_RGB32);
+    quint32 s = 0x9e3779b9u;
+    for (int y = 0; y < image.height(); ++y) {
+        auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            s = s * 1664525u + 1013904223u;
+            const int noise = int((s >> 24) % 41) - 20;
+            const int r = 40 + x * 160 / image.width() + noise;
+            const int g = 70 + y * 120 / image.height() + noise;
+            const int b = 200 - (x + y) * 120 / (image.width() + image.height()) + noise;
+            line[x] = qRgb(qBound(0, r, 255), qBound(0, g, 255), qBound(0, b, 255));
+        }
+    }
+    return image;
+}
+
+const char *backdropName(int background)
+{
+    switch (background) {
+    case 1: return "整窗半透明";
+    case 2: return "整窗毛玻璃";
+    case 3: return "仅数据区";
+    default: return "无";
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -94,11 +133,44 @@ int main(int argc, char **argv)
     const bool resizeBench = argc > 4 ? std::atoi(argv[4]) != 0 : false;
     // 第 5 个参数：视图投影基准的行数（0 = 跳过）。见文件末尾的"投影成本"段。
     const int projectionRows = argc > 5 ? std::atoi(argv[5]) : 0;
+    // 第 6 个参数：背景图（0 无 / 1 整窗半透明 / 2 整窗毛玻璃 / 3 仅数据区），其他值按 0。
+    int background = argc > 6 ? std::atoi(argv[6]) : 0;
+    if (background < 0 || background > 3) background = 0;
+
+    // 临时目录先于窗口建：窗口先析构，目录随后删掉。无背景时不建。
+    std::unique_ptr<QTemporaryDir> backdropDir;
+    Appearance::Settings appearance;
+    if (background != 0) {
+        backdropDir = std::make_unique<QTemporaryDir>(QDir(QCoreApplication::applicationDirPath())
+                                                          .filePath(QStringLiteral("perf-backdrop-XXXXXX")));
+        const QString path = backdropDir->isValid()
+            ? backdropDir->filePath(QStringLiteral("backdrop.png")) : QString();
+        if (path.isEmpty() || !makeBackdropImage().save(path)) {
+            std::printf("背景图生成失败：%s\n", qPrintable(backdropDir->path()));
+            return 2;
+        }
+        appearance.background = path;
+        appearance.placement = background == 3 ? Appearance::Placement::DataArea
+                                               : Appearance::Placement::Window;
+        appearance.effect = background == 2 ? Appearance::Effect::Frosted
+                                            : Appearance::Effect::Translucent;
+    }
 
     MainWindow window;
     window.resize(1400, 900);
     window.show();
     QTest::qWait(120); // 等样式完成布局
+    if (background != 0) {
+        // 入口没跑 AppTheme::install，setAppearance 只记下不换表。钉住亮色（就是上面那份默认表）
+        // 后它才按背景图换表；applyAppearance 只预览套用，不写偏好。
+        AppTheme::setMode(AppTheme::Mode::Light);
+        window.applyAppearance(appearance);
+        if (!window.backdrop()->hasImage()) {
+            std::printf("背景图读不出来：%s\n", qPrintable(appearance.background));
+            return 2;
+        }
+        QTest::qWait(120); // 等首帧铺好图（毛玻璃另做一次模糊）：这笔一次性成本不进计时
+    }
 
     auto *panel = window.findChild<TrafficPanel *>();
     auto *text = window.findChild<TrafficTextView *>(QStringLiteral("trafficText"));
@@ -112,7 +184,8 @@ int main(int argc, char **argv)
     const QUuid endpointId = portA->property("endpoint").toUuid();
     std::printf("========================================================\n");
     std::printf("监视区刷新基准  Qt %s  视图 文本框\n", qVersion());
-    std::printf("载荷 %d B/条  每批 %d 条  批数 %d\n", payloadBytes, batchSize, cycles);
+    std::printf("载荷 %d B/条  每批 %d 条  批数 %d  背景 %s\n", payloadBytes, batchSize, cycles,
+                backdropName(background));
     std::printf("窗口 %dx%d  工作集 %.0f MiB\n", window.width(), window.height(), wsMiB());
     std::printf("========================================================\n");
 
