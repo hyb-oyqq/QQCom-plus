@@ -3,6 +3,7 @@
         <file>styles/workbench.qss</file>
         <file>styles/workbench-dark.qss</file>
         <file>icons/chevron-down.xpm</file>
+        <file>icons/check-dark.svg</file>
         <file>icons/check-white.svg</file>
         <file>icons/chevron-double-left.svg</file>
         <file>icons/chevron-double-right.svg</file>

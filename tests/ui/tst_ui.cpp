@@ -5,6 +5,8 @@
 #include "app/commandmanager.h"
 #include "domain/commandset.h"
 #include "domain/receiveframing.h"
+#include "ui/appearance/accentpalette.h"
+#include "ui/appearance/appearancesettings.h"
 #include "ui/common/apptheme.h"
 #include "ui/common/endpointalertstate.h"
 #include "ui/common/endpointformat.h"
@@ -3938,6 +3940,9 @@ private slots:
                  // （commandPanel/expanded 由 CommandPanel::savePreferences 写入，属既有遗漏。）
                  "window/geometry", "window/width", "window/height", "window/stayOnTop",
                  "window/colorScheme", "window/expertMode",
+                 "appearance/accent", "appearance/background", "appearance/placement",
+                 "appearance/fill", "appearance/effect", "appearance/panelOpacity",
+                 "appearance/blur", "appearance/dataMask",
                  "commandPanel/expanded", "commandPanel/contentWrap", "commandPanel/currentSet",
                  // 设置窗口的日志页与更新页会落盘这些键，不清掉会改变后续用例的默认状态。
                  "traffic/record", "traffic/recordPath",
@@ -10508,6 +10513,205 @@ private slots:
         QVERIFY(pin->isChecked());
         dialog->reject();
         pin->setChecked(false);
+    }
+
+    void appearanceSettingsRoundTrip()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString ini = dir.filePath(QStringLiteral("preferences.ini"));
+        PreferencesStore store(nullptr, ini);
+
+        // 缺键：逐项等于约定的默认值。
+        const Appearance::Settings fresh = Appearance::load(&store);
+        QCOMPARE(fresh.accent.name(), QStringLiteral("#1d4ed8"));
+        QVERIFY(fresh.background.isEmpty());
+        QCOMPARE(fresh.placement, Appearance::Placement::Window);
+        QCOMPARE(fresh.fill, Appearance::Fill::Cover);
+        QCOMPARE(fresh.effect, Appearance::Effect::Translucent);
+        QCOMPARE(fresh.panelOpacity, 55);
+        QCOMPARE(fresh.blur, 12);
+        QCOMPARE(fresh.dataMask, 65);
+        QVERIFY(fresh == Appearance::Settings{});
+
+        // 保存再读回相等；键名与取值格式按约定落盘。
+        Appearance::Settings custom;
+        custom.accent = QColor(QStringLiteral("#DB2777"));
+        custom.background = QStringLiteral("C:/cfg/backgrounds/background-20261122101500123.png");
+        custom.placement = Appearance::Placement::DataArea;
+        custom.fill = Appearance::Fill::Tile;
+        custom.effect = Appearance::Effect::Frosted;
+        custom.panelOpacity = 80;
+        custom.blur = 30;
+        custom.dataMask = 10;
+        Appearance::save(&store, custom);
+        QCOMPARE(store.value(QStringLiteral("appearance/accent")).toString(), QStringLiteral("#db2777"));
+        QCOMPARE(store.value(QStringLiteral("appearance/placement")).toString(), QStringLiteral("data"));
+        QCOMPARE(store.value(QStringLiteral("appearance/fill")).toString(), QStringLiteral("tile"));
+        QCOMPARE(store.value(QStringLiteral("appearance/effect")).toString(), QStringLiteral("frosted"));
+        QVERIFY(Appearance::load(&store) == custom);
+        QVERIFY(Appearance::load(&store) != fresh);
+
+        // 背景图清空：键被删除，而不是留下空值。
+        custom.background.clear();
+        Appearance::save(&store, custom);
+        QVERIFY(!store.contains(QStringLiteral("appearance/background")));
+        QVERIFY(store.contains(QStringLiteral("appearance/accent")));
+        QVERIFY(Appearance::load(&store) == custom);
+
+        // 非法值：颜色与枚举取默认，整数夹到范围内。
+        store.setValue(QStringLiteral("appearance/accent"), QStringLiteral("zzz"));
+        store.setValue(QStringLiteral("appearance/placement"), QStringLiteral("x"));
+        store.setValue(QStringLiteral("appearance/fill"), QStringLiteral("x"));
+        store.setValue(QStringLiteral("appearance/effect"), QStringLiteral("x"));
+        store.setValue(QStringLiteral("appearance/panelOpacity"), 500);
+        store.setValue(QStringLiteral("appearance/blur"), -3);
+        store.setValue(QStringLiteral("appearance/dataMask"), 99);
+        const Appearance::Settings clamped = Appearance::load(&store);
+        QCOMPARE(clamped.accent.name(), QStringLiteral("#1d4ed8"));
+        QCOMPARE(clamped.placement, Appearance::Placement::Window);
+        QCOMPARE(clamped.fill, Appearance::Fill::Cover);
+        QCOMPARE(clamped.effect, Appearance::Effect::Translucent);
+        QCOMPARE(clamped.panelOpacity, 100);
+        QCOMPARE(clamped.blur, 2);
+        QCOMPARE(clamped.dataMask, 95);
+
+        // 数值不是整数：回到默认值而不是夹到边界。
+        store.setValue(QStringLiteral("appearance/panelOpacity"), QStringLiteral("abc"));
+        QCOMPARE(Appearance::load(&store).panelOpacity, 55);
+        // 下界与枚举字符串互转。
+        store.setValue(QStringLiteral("appearance/panelOpacity"), 3);
+        QCOMPARE(Appearance::load(&store).panelOpacity, 20);
+        QCOMPARE(Appearance::placementFromKey(Appearance::placementKey(Appearance::Placement::PortBar)),
+            Appearance::Placement::PortBar);
+        QCOMPARE(Appearance::fillFromKey(Appearance::fillKey(Appearance::Fill::Center)),
+            Appearance::Fill::Center);
+        QCOMPARE(Appearance::effectFromKey(Appearance::effectKey(Appearance::Effect::Frosted)),
+            Appearance::Effect::Frosted);
+
+        // 主色比较忽略 alpha。
+        Appearance::Settings a;
+        Appearance::Settings b;
+        b.accent.setAlpha(10);
+        QVERIFY(a == b);
+    }
+
+    void appearancePresetsAreFixed()
+    {
+        const QList<Appearance::Preset> presets = Appearance::presets();
+        QCOMPARE(presets.size(), 5);
+        const QStringList names{QStringLiteral("默认蓝"), QStringLiteral("樱花粉"),
+            QStringLiteral("薄荷绿"), QStringLiteral("薰衣草紫"), QStringLiteral("活力橙")};
+        const QStringList colors{QStringLiteral("#1d4ed8"), QStringLiteral("#db2777"),
+            QStringLiteral("#059669"), QStringLiteral("#7c3aed"), QStringLiteral("#ea580c")};
+        for (int i = 0; i < presets.size(); ++i) {
+            QCOMPARE(presets.at(i).name, names.at(i));
+            QCOMPARE(presets.at(i).color.name(), colors.at(i));
+        }
+        QCOMPARE(Appearance::defaultAccent().name(), QStringLiteral("#1d4ed8"));
+    }
+
+    void defaultAccentPaletteMatchesLegacy()
+    {
+        const auto same = [](const QColor &actual, const char *expected, const char *field) {
+            QVERIFY2(actual.name() == QLatin1String(expected),
+                qPrintable(QStringLiteral("%1: %2 != %3").arg(QLatin1String(field), actual.name(),
+                    QLatin1String(expected))));
+        };
+        const QColor accent(QStringLiteral("#1d4ed8"));
+
+        // 浅色：值取自 workbench.qss。
+        const Appearance::AccentPalette light = Appearance::accentPalette(accent, false);
+        same(light.accent, "#1d4ed8", "light.accent");
+        same(light.border, "#1a45c0", "light.border");
+        same(light.hover, "#163fb3", "light.hover");
+        same(light.pressed, "#102a6b", "light.pressed");
+        same(light.pressedBorder, "#0b1d4d", "light.pressedBorder");
+        same(light.disabled, "#b7c5e6", "light.disabled");
+        same(light.disabledBorder, "#a8b8dd", "light.disabledBorder");
+        same(light.onAccent, "#ffffff", "light.onAccent");
+        same(light.onAccentDisabled, "#f0f3fa", "light.onAccentDisabled");
+        same(light.selection, "#1d4ed8", "light.selection");
+        same(light.selectionText, "#ffffff", "light.selectionText");
+        same(light.itemSelected, "#d3e0fa", "light.itemSelected");
+        same(light.itemSelectedText, "#14326f", "light.itemSelectedText");
+        same(light.focusBorder, "#1d4ed8", "light.focusBorder");
+        same(light.tabText, "#1d4ed8", "light.tabText");
+        same(light.tabUnderline, "#1d4ed8", "light.tabUnderline");
+        same(light.checkDisabled, "#9fb1da", "light.checkDisabled");
+        same(light.checkDisabledBorder, "#8fa2cf", "light.checkDisabledBorder");
+        same(light.ink, "#1d4ed8", "light.ink");
+        QCOMPARE(light.checkIcon, QStringLiteral(":/icons/check-white.svg"));
+
+        // 深色：值取自 workbench-dark.qss。
+        const Appearance::AccentPalette dark = Appearance::accentPalette(accent, true);
+        same(dark.accent, "#1d4ed8", "dark.accent");
+        same(dark.border, "#1a45c0", "dark.border");
+        same(dark.hover, "#2860e8", "dark.hover");
+        same(dark.pressed, "#102a6b", "dark.pressed");
+        same(dark.pressedBorder, "#0b1d4d", "dark.pressedBorder");
+        same(dark.disabled, "#3d4a6b", "dark.disabled");
+        same(dark.disabledBorder, "#2d3952", "dark.disabledBorder");
+        same(dark.onAccent, "#ffffff", "dark.onAccent");
+        same(dark.onAccentDisabled, "#5a6885", "dark.onAccentDisabled");
+        same(dark.selection, "#1d4ed8", "dark.selection");
+        same(dark.selectionText, "#ffffff", "dark.selectionText");
+        same(dark.itemSelected, "#1d4ed8", "dark.itemSelected");
+        same(dark.itemSelectedText, "#ffffff", "dark.itemSelectedText");
+        same(dark.focusBorder, "#5b9eff", "dark.focusBorder");
+        same(dark.tabText, "#8eb6ff", "dark.tabText");
+        same(dark.tabUnderline, "#5b9eff", "dark.tabUnderline");
+        same(dark.checkDisabled, "#3d4a6b", "dark.checkDisabled");
+        same(dark.checkDisabledBorder, "#4a5878", "dark.checkDisabledBorder");
+        same(dark.ink, "#8eb6ff", "dark.ink");
+        QCOMPARE(dark.checkIcon, QStringLiteral(":/icons/check-white.svg"));
+    }
+
+    void customAccentPaletteDerives()
+    {
+        const auto luminance = [](const QColor &c) { return Appearance::contrastRatio(c, Qt::black); };
+        const QColor pink(QStringLiteral("#db2777"));
+
+        const Appearance::AccentPalette light = Appearance::accentPalette(pink, false);
+        QCOMPARE(light.accent.rgb(), pink.rgb());
+        QVERIFY(luminance(light.hover) < luminance(pink));        // 亮色悬停比主色暗
+        QVERIFY(luminance(light.pressed) < luminance(light.hover));
+        QVERIFY(luminance(light.disabled) > luminance(pink));
+        // 选中底在主色与白之间，字比主色更深。
+        for (const auto channel : {&QColor::red, &QColor::green, &QColor::blue}) {
+            const int base = (pink.*channel)();
+            const int selected = (light.itemSelected.*channel)();
+            QVERIFY(selected >= base && selected <= 255);
+        }
+        QVERIFY(luminance(light.itemSelectedText) < luminance(pink));
+        QCOMPARE(light.onAccent.rgb(), QColor(Qt::white).rgb());
+        QCOMPARE(light.checkIcon, QStringLiteral(":/icons/check-white.svg"));
+        QCOMPARE(light.focusBorder.rgb(), pink.rgb());
+        QCOMPARE(light.ink.rgb(), pink.rgb());
+
+        const Appearance::AccentPalette dark = Appearance::accentPalette(pink, true);
+        QVERIFY(luminance(dark.hover) > luminance(pink));         // 暗色悬停比主色亮
+        QCOMPARE(dark.itemSelected.rgb(), pink.rgb());
+        QCOMPARE(dark.itemSelectedText.rgb(), dark.onAccent.rgb());
+        QVERIFY(luminance(dark.focusBorder) > luminance(pink));
+        QVERIFY(luminance(dark.ink) > luminance(dark.focusBorder));
+        QCOMPARE(dark.onAccent.rgb(), QColor(Qt::white).rgb());
+
+        // 很浅的主色：白字对比度不足，改用深色字与深色勾。
+        const QColor pale(QStringLiteral("#fde68a"));
+        for (const bool isDark : {false, true}) {
+            const Appearance::AccentPalette p = Appearance::accentPalette(pale, isDark);
+            QCOMPARE(p.onAccent.name(), QStringLiteral("#111827"));
+            QCOMPARE(p.selectionText.name(), QStringLiteral("#111827"));
+            QCOMPARE(p.checkIcon, QStringLiteral(":/icons/check-dark.svg"));
+        }
+
+        QVERIFY(qAbs(Appearance::contrastRatio(Qt::white, Qt::black) - 21.0) < 0.01);
+        QVERIFY(qAbs(Appearance::contrastRatio(Qt::black, Qt::white) - 21.0) < 0.01);
+        QVERIFY(qAbs(Appearance::contrastRatio(pink, pink) - 1.0) < 0.001);
+        // 预设里的五个主色都满足白字门槛（默认蓝、粉、绿、紫、橙）。
+        for (const auto &preset : Appearance::presets())
+            QVERIFY(Appearance::contrastRatio(Qt::white, preset.color) >= 3.0);
     }
 
     void settingsSchemePreviewAndCancel()

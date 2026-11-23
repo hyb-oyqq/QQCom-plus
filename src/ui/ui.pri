@@ -20,6 +20,8 @@ SOURCES += \
     $$PWD/panels/sending/sendpanel.cpp \
     $$PWD/panels/sending/filetransferwidget.cpp \
     $$PWD/panels/routing/routeeditorwidget.cpp \
+    $$PWD/appearance/accentpalette.cpp \
+    $$PWD/appearance/appearancesettings.cpp \
     $$PWD/common/apptheme.cpp \
     $$PWD/common/endpointalertstate.cpp \
     $$PWD/common/endpointformat.cpp \
@@ -33,6 +35,8 @@ SOURCES += \
     $$PWD/settings/settingstoggles.cpp
 
 HEADERS += \
+    $$PWD/appearance/accentpalette.h \
+    $$PWD/appearance/appearancesettings.h \
     $$PWD/common/apptheme.h \
     $$PWD/common/endpointalertstate.h \
     $$PWD/common/tintedicon.h \
