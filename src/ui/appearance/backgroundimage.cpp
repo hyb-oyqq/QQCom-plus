@@ -111,6 +111,14 @@ QString directory()
         + QStringLiteral("/backgrounds");
 }
 
+bool isStored(const QString &path)
+{
+    if (path.isEmpty())
+        return false;
+    // QFileInfo 比较在目录存在时取规范路径，Windows 上不分大小写、不受斜杠写法影响。
+    return QFileInfo(QFileInfo(path).absolutePath()) == QFileInfo(directory());
+}
+
 QImage load(const QString &path, QString *error)
 {
     const QImage image = readImage(path);

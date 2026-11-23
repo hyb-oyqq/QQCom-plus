@@ -8,6 +8,7 @@
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/commands/commandpanel.h"
 #include "ui/appearance/backdrop.h"
+#include "ui/appearance/backgroundimage.h"
 #include "ui/common/payloadcodec.h"
 #include "ui/common/bytesformat.h"
 #include "ui/common/apptheme.h"
@@ -810,6 +811,23 @@ void MainWindow::applyAppearance(const Appearance::Settings &settings)
     update();
 }
 
+bool MainWindow::commitAppearance(const Appearance::Settings &settings, QString *error)
+{
+    Appearance::Settings result = settings;
+    const QString directory = BackgroundImage::directory();
+    // 预览时直接读原图；确定时才复制进配置目录。已经在目录里的（打开时就有的那张）不再复制。
+    if (!result.background.isEmpty() && !BackgroundImage::isStored(result.background)) {
+        const QString imported = BackgroundImage::import(result.background, directory, error);
+        if (imported.isEmpty()) return false;
+        result.background = imported;
+    }
+    Appearance::save(m_preferences, result);
+    applyAppearance(result);
+    // 此刻起只有新图被引用：旧图和中途留下的复制件一并清掉。
+    BackgroundImage::removeUnused(directory, result.background);
+    return true;
+}
+
 Appearance::Settings MainWindow::appearance() const
 {
     return m_backdrop ? m_backdrop->settings() : Appearance::Settings{};
@@ -1373,6 +1391,11 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     context.updatesAvailable = m_updatesAvailable;
     context.colorScheme = [] { return AppTheme::modeKey(AppTheme::mode()); };
     context.setColorScheme = [this](const QString &key) { setColorScheme(key, true); };
+    context.appearance = [this] { return appearance(); };
+    context.previewAppearance = [this](const Appearance::Settings &settings) { applyAppearance(settings); };
+    context.commitAppearance = [this](const Appearance::Settings &settings, QString *error) {
+        return commitAppearance(settings, error);
+    };
     auto *dialog = new SettingsDialog(context, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     m_settingsDialog = dialog;

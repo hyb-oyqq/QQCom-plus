@@ -7,7 +7,11 @@
 #include "ui/panels/traffic/filterflags.h"
 
 class QCheckBox;
+class QLabel;
+class QPushButton;
 class QRadioButton;
+class QSlider;
+class QTimer;
 class QAction;
 
 // 常规：窗口置顶（跟状态栏的图钉按钮是同一个状态）和专家模式。
@@ -34,7 +38,10 @@ private:
     QCheckBox *m_expert = nullptr;
 };
 
-// 外观：亮色 / 暗色 / 跟随系统。点选即应用，取消时应用回打开时的值。
+// 外观：明暗、主色、背景图与面板效果。点选即预览，取消时回到打开时的外观。
+// 明暗沿用旧行为（点选即应用并写偏好，取消时应用回原值）；主色、背景图与面板效果只预览，
+// 偏好与图片复制都留到「确定」：confirmCommit 先把图复制进配置目录（失败就留在窗口里提示），
+// commit 再写偏好。
 class AppearanceSettingsPage final : public SettingsPage
 {
     Q_OBJECT
@@ -43,18 +50,68 @@ public:
     QString title() const override;
     void capture() override;
     void revert() override;
+    void commit() override;
     void restoreDefaults() override;
+    bool confirmCommit() override;
+
+    // 测试钩子（同 GeneralSettingsPage 的做法）：替换系统文件框 / 取色框；传空函数恢复默认。
+    // 图片钩子返回所选文件路径，空串表示取消；取色钩子收到当前主色，返回无效颜色表示取消。
+    void setImagePicker(std::function<QString()> picker);
+    void setColorPicker(std::function<QColor(const QColor &current)> picker);
 
 private:
-    // 应用并让单选钮跟上；单选钮自己的 toggled 不再回头调用，避免重复应用。
     void apply(const QString &key);
     void showSelection(const QString &key);
+    // 让所有控件显示 m_current（不触发预览）。
+    void showSettings();
+    void showAccent();
+    void showImage();
+    void showSliderValues();
+    void updateEnabled();
+    void showError(const QString &text);
+    // 预览 m_current；滑块的预览先排队合并。
+    void preview();
+    void chooseImage();
+    void chooseCustomAccent();
+    void clearImage();
+    void setAccent(const QColor &color);
+    // 丢掉确定时（confirmCommit）已复制、尚未提交的那份图。
+    void discardImport();
 
     SettingsContext m_context;
     QString m_original;
+    Appearance::Settings m_originalAppearance;
+    Appearance::Settings m_current;
+    // 确定时已复制好的图（来自 m_importedSource 这张原图）；commit 用它，不再复制第二次。
+    QString m_imported;
+    QString m_importedSource;
+    // 缩略图当前对应的路径，没变就不重读。
+    QString m_thumbnailPath;
+    std::function<QString()> m_imagePicker;
+    std::function<QColor(const QColor &)> m_colorPicker;
+    QTimer *m_previewTimer = nullptr;
+
     QRadioButton *m_light = nullptr;
     QRadioButton *m_dark = nullptr;
     QRadioButton *m_system = nullptr;
+    QList<QPushButton *> m_presets;
+    QPushButton *m_custom = nullptr;
+    QLabel *m_thumbnail = nullptr;
+    QLabel *m_imageName = nullptr;
+    QLabel *m_imageError = nullptr;
+    QPushButton *m_clear = nullptr;
+    QComboBox *m_placement = nullptr;
+    QComboBox *m_fill = nullptr;
+    QRadioButton *m_translucent = nullptr;
+    QRadioButton *m_frosted = nullptr;
+    QSlider *m_opacity = nullptr;
+    QSlider *m_blur = nullptr;
+    QSlider *m_mask = nullptr;
+    QLabel *m_opacityValue = nullptr;
+    QLabel *m_blurValue = nullptr;
+    QLabel *m_maskValue = nullptr;
+    // 随「有图」「铺在哪里」「效果」置灰的整行：标签与控件一起。
+    QList<QWidget *> m_placementRow, m_fillRow, m_effectRow, m_opacityRow, m_blurRow, m_maskRow;
 };
 
 // 数据显示：数据区里行内容与事件类型的十个开关，就是面板菜单里同一批命令。

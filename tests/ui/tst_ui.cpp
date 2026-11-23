@@ -21,6 +21,7 @@
 #include "ui/panels/traffic/filterbar.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/traffic/traffictextview.h"
+#include "ui/settings/basicsettingspages.h"
 #include "ui/settings/logsettingspage.h"
 #include "ui/settings/settingsdialog.h"
 #include "ui/settings/updatesettingspage.h"
@@ -44,6 +45,7 @@
 #include <QEvent>
 #include <QFile>
 #include <QFrame>
+#include <QGroupBox>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QStatusBar>
@@ -11022,6 +11024,449 @@ private slots:
         QVERIFY(AppTheme::isDark());
         dialog->reject();
         QCOMPARE(AppTheme::mode(), AppTheme::Mode::Light);
+    }
+
+    // ---- 外观设置页（主色、背景图、面板效果）----------------------------------------------------
+    // 选图一律走页面的钩子，不开系统文件框、取色框；图片是 QTemporaryDir 里生成的小图。
+    // 取消、恢复默认和确定后配置目录下的 backgrounds/ 与 appearance/* 键各是什么状态，逐一断言。
+
+    static QStringList storedBackgroundFiles()
+    {
+        return QDir(BackgroundImage::directory()).entryList(QDir::Files);
+    }
+
+    static AppearanceSettingsPage *appearancePageOf(SettingsDialog *dialog)
+    {
+        return qobject_cast<AppearanceSettingsPage *>(dialog->page(SettingsDialog::Appearance));
+    }
+
+    static QStringList appearanceKeys()
+    {
+        return {QString::fromLatin1(Appearance::AccentKey), QString::fromLatin1(Appearance::BackgroundKey),
+            QString::fromLatin1(Appearance::PlacementKey), QString::fromLatin1(Appearance::FillKey),
+            QString::fromLatin1(Appearance::EffectKey), QString::fromLatin1(Appearance::PanelOpacityKey),
+            QString::fromLatin1(Appearance::BlurKey), QString::fromLatin1(Appearance::DataMaskKey)};
+    }
+
+    void appearancePageLayoutAndCopy()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        QVERIFY(page);
+        QVERIFY(dialog->sizeHint().height() <= 640);
+
+        QStringList groups;
+        for (const auto *group : page->findChildren<QGroupBox *>()) groups << group->title();
+        QCOMPARE(groups, (QStringList{QStringLiteral("主题"), QStringLiteral("背景图片")}));
+
+        QStringList labels;
+        for (const auto *label : page->findChildren<QLabel *>()) labels << label->text();
+        for (const QString &text : {QStringLiteral("明暗"), QStringLiteral("主色"), QStringLiteral("图片"),
+                 QStringLiteral("铺在哪里"), QStringLiteral("填充方式"), QStringLiteral("面板效果"),
+                 QStringLiteral("面板不透明度"), QStringLiteral("模糊强度"), QStringLiteral("数据区遮罩"),
+                 QStringLiteral("遮罩越浓，日志字越清楚、图越淡。")})
+            QVERIFY2(labels.contains(text), qPrintable(text));
+
+        const auto button = [page](const char *name) {
+            return page->findChild<QPushButton *>(QString::fromLatin1(name));
+        };
+        QVERIFY(button("appearanceCustomAccent"));
+        QCOMPARE(button("appearanceCustomAccent")->text(), QStringLiteral("自定义…"));
+        QCOMPARE(button("appearanceChooseImage")->text(), QStringLiteral("选择…"));
+        QCOMPARE(button("appearanceClearImage")->text(), QStringLiteral("清  除"));
+        const auto presets = Appearance::presets();
+        for (int i = 0; i < presets.size(); ++i) {
+            auto *swatch = page->findChild<QPushButton *>(QStringLiteral("appearancePreset%1").arg(i));
+            QVERIFY(swatch);
+            QCOMPARE(swatch->toolTip(), presets.at(i).name);
+        }
+        QVERIFY(page->findChild<QPushButton *>(QStringLiteral("appearancePreset0"))->isChecked());
+        QVERIFY(!page->findChild<QPushButton *>(QStringLiteral("appearancePreset1"))->isChecked());
+
+        for (const char *name : {"settingsSchemeLight", "settingsSchemeDark", "settingsSchemeSystem"})
+            QVERIFY(page->findChild<QRadioButton *>(QString::fromLatin1(name)));
+        QCOMPARE(page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectTranslucent"))->text(),
+            QStringLiteral("半透明"));
+        QCOMPARE(page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"))->text(),
+            QStringLiteral("毛玻璃"));
+
+        const auto itemTexts = [](const QComboBox *combo) {
+            QStringList texts;
+            for (int i = 0; i < combo->count(); ++i) texts << combo->itemText(i);
+            return texts;
+        };
+        auto *placement = page->findChild<QComboBox *>(QStringLiteral("appearancePlacement"));
+        auto *fill = page->findChild<QComboBox *>(QStringLiteral("appearanceFill"));
+        QVERIFY(placement && fill);
+        QCOMPARE(itemTexts(placement), (QStringList{QStringLiteral("整个窗口"), QStringLiteral("仅数据区"),
+                                           QStringLiteral("仅端口栏")}));
+        QCOMPARE(itemTexts(fill), (QStringList{QStringLiteral("铺满裁切"), QStringLiteral("完整显示"),
+                                      QStringLiteral("拉伸"), QStringLiteral("平铺"), QStringLiteral("居中")}));
+
+        auto *thumbnail = page->findChild<QLabel *>(QStringLiteral("appearanceThumbnail"));
+        QVERIFY(thumbnail);
+        QCOMPARE(thumbnail->size(), QSize(78, 46));
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(),
+            QStringLiteral("未选择图片"));
+        auto *error = page->findChild<QLabel *>(QStringLiteral("appearanceImageError"));
+        QVERIFY(error && !error->isVisible());
+
+        const struct {
+            const char *slider;
+            const char *value;
+            int low;
+            int high;
+            int now;
+            const char *text;
+        } sliders[] = {{"appearancePanelOpacity", "appearancePanelOpacityValue", 20, 100, 55, "55%"},
+            {"appearanceBlur", "appearanceBlurValue", 2, 40, 12, "12 px"},
+            {"appearanceDataMask", "appearanceDataMaskValue", 0, 95, 65, "65%"}};
+        for (const auto &row : sliders) {
+            auto *slider = page->findChild<QSlider *>(QString::fromLatin1(row.slider));
+            QVERIFY2(slider, row.slider);
+            QCOMPARE(slider->orientation(), Qt::Horizontal);
+            QCOMPARE(slider->minimum(), row.low);
+            QCOMPARE(slider->maximum(), row.high);
+            QCOMPARE(slider->value(), row.now);
+            QCOMPARE(page->findChild<QLabel *>(QString::fromLatin1(row.value))->text(),
+                QString::fromLatin1(row.text));
+            // 没有图片时，除「图片」一行以外整组置灰。
+            QVERIFY(!slider->isEnabled());
+        }
+        QVERIFY(!placement->isEnabled());
+        QVERIFY(!fill->isEnabled());
+        QVERIFY(!page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectTranslucent"))->isEnabled());
+        QVERIFY(!page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"))->isEnabled());
+        QVERIFY(button("appearanceChooseImage")->isEnabled());
+        QVERIFY(button("appearanceCustomAccent")->isEnabled());
+        QVERIFY(page->findChild<QPushButton *>(QStringLiteral("appearancePreset1"))->isEnabled());
+        dialog->reject();
+    }
+
+    // 有图之后，各控件是否可用取决于「铺在哪里」与「面板效果」：面板效果、模糊只对整个窗口有意义，
+    // 不透明度作用于整个窗口与端口栏，数据区遮罩作用于整个窗口与数据区。
+    void appearanceControlEnablementFollowsPlacement()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        QVERIFY(!png.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        QVERIFY(window.backdrop()->hasImage());
+
+        auto *placement = page->findChild<QComboBox *>(QStringLiteral("appearancePlacement"));
+        auto *effectTranslucent = page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectTranslucent"));
+        auto *effectFrosted = page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"));
+        auto *opacity = page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"));
+        auto *blur = page->findChild<QSlider *>(QStringLiteral("appearanceBlur"));
+        auto *mask = page->findChild<QSlider *>(QStringLiteral("appearanceDataMask"));
+        QVERIFY(page->findChild<QComboBox *>(QStringLiteral("appearanceFill"))->isEnabled());
+        QVERIFY(page->findChild<QPushButton *>(QStringLiteral("appearanceClearImage"))->isEnabled());
+
+        // 整个窗口 + 半透明：模糊强度不可用。
+        QVERIFY(effectTranslucent->isEnabled() && effectFrosted->isEnabled());
+        QVERIFY(opacity->isEnabled() && mask->isEnabled());
+        QVERIFY(!blur->isEnabled());
+        effectFrosted->click();
+        QVERIFY(blur->isEnabled());
+        // 仅数据区：只有遮罩可用。
+        placement->setCurrentIndex(1);
+        QVERIFY(!effectTranslucent->isEnabled() && !effectFrosted->isEnabled());
+        QVERIFY(!opacity->isEnabled() && !blur->isEnabled());
+        QVERIFY(mask->isEnabled());
+        // 仅端口栏：只有不透明度可用。
+        placement->setCurrentIndex(2);
+        QVERIFY(!effectTranslucent->isEnabled() && !effectFrosted->isEnabled());
+        QVERIFY(opacity->isEnabled() && !blur->isEnabled());
+        QVERIFY(!mask->isEnabled());
+        placement->setCurrentIndex(0);
+        QVERIFY(effectFrosted->isEnabled() && blur->isEnabled() && opacity->isEnabled() && mask->isEnabled());
+        dialog->reject();
+    }
+
+    void appearancePreviewAndCommit()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        QVERIFY(!png.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        QVERIFY(storedBackgroundFiles().isEmpty());
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        QVERIFY(page);
+        page->setImagePicker([png] { return png; });
+
+        page->findChild<QPushButton *>(QStringLiteral("appearancePreset1"))->click();
+        QCOMPARE(AppTheme::accent().name(), QStringLiteral("#db2777"));
+        QVERIFY(page->findChild<QPushButton *>(QStringLiteral("appearancePreset1"))->isChecked());
+        QVERIFY(!page->findChild<QPushButton *>(QStringLiteral("appearancePreset0"))->isChecked());
+        for (const QString &key : appearanceKeys())
+            QVERIFY2(!window.preferencesStore()->contains(key), qPrintable(key));
+
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        QVERIFY(window.backdrop()->hasImage());
+        QCOMPARE(window.appearance().background, png); // 预览直接读原图
+        QVERIFY(storedBackgroundFiles().isEmpty());
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(), QStringLiteral("pick.png"));
+        QVERIFY(!page->findChild<QLabel *>(QStringLiteral("appearanceThumbnail"))->pixmap().isNull());
+        QVERIFY(page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->isEnabled());
+
+        // 滑块经 150 ms 的单次定时器合并后预览。
+        page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->setValue(40);
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearancePanelOpacityValue"))->text(),
+            QStringLiteral("40%"));
+        QTRY_COMPARE(window.appearance().panelOpacity, 40);
+        page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"))->click();
+        QCOMPARE(window.appearance().effect, Appearance::Effect::Frosted);
+        QVERIFY(storedBackgroundFiles().isEmpty());
+        for (const QString &key : appearanceKeys())
+            QVERIFY2(!window.preferencesStore()->contains(key), qPrintable(key));
+
+        dialog->accept();
+        const QStringList stored = storedBackgroundFiles();
+        QCOMPARE(stored.size(), 1);
+        const QString saved =
+            window.preferencesStore()->value(QString::fromLatin1(Appearance::BackgroundKey)).toString();
+        QVERIFY(QFileInfo::exists(saved));
+        QVERIFY(saved != png);
+        QCOMPARE(QFileInfo(saved).absolutePath(), QFileInfo(BackgroundImage::directory()).absoluteFilePath());
+        QCOMPARE(QFileInfo(saved).fileName(), stored.first());
+        QCOMPARE(window.preferencesStore()->value(QString::fromLatin1(Appearance::AccentKey)).toString(),
+            QStringLiteral("#db2777"));
+        QCOMPARE(window.preferencesStore()->value(QString::fromLatin1(Appearance::EffectKey)).toString(),
+            QStringLiteral("frosted"));
+        QCOMPARE(window.preferencesStore()->value(QString::fromLatin1(Appearance::PanelOpacityKey)).toInt(), 40);
+        QVERIFY(window.backdrop()->hasImage());
+        QCOMPARE(window.appearance().background, saved);
+        QVERIFY(QFileInfo::exists(png)); // 原图不动
+    }
+
+    void appearanceCancelLeavesNoTrace()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearancePreset1"))->click();
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->setValue(40);
+        page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"))->click();
+        QVERIFY(window.backdrop()->hasImage());
+        QCOMPARE(AppTheme::accent().name(), QStringLiteral("#db2777"));
+
+        dialog->reject();
+        // 滑块尚在定时器里的预览不能在取消之后再落下来。
+        QTest::qWait(250);
+        QVERIFY(storedBackgroundFiles().isEmpty());
+        for (const QString &key : appearanceKeys())
+            QVERIFY2(!window.preferencesStore()->contains(key), qPrintable(key));
+        QCOMPARE(AppTheme::accent().name(), Appearance::defaultAccent().name());
+        QVERIFY(!window.backdrop()->hasImage());
+        QVERIFY(window.appearance() == Appearance::Settings{});
+    }
+
+    void appearanceClearRemovesCopiedFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        QString error;
+        const QString stored = BackgroundImage::import(png, BackgroundImage::directory(), &error);
+        QVERIFY2(!stored.isEmpty(), qPrintable(error));
+        const QString ini = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            + QStringLiteral("/preferences.ini");
+        {
+            PreferencesStore store(nullptr, ini);
+            Appearance::Settings saved;
+            saved.background = stored;
+            Appearance::save(&store, saved);
+            store.sync();
+        }
+        MainWindow window;
+        showForSettings(window);
+        QVERIFY(window.backdrop()->hasImage());
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(),
+            QFileInfo(stored).fileName());
+        QVERIFY(page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->isEnabled());
+
+        page->findChild<QPushButton *>(QStringLiteral("appearanceClearImage"))->click();
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(),
+            QStringLiteral("未选择图片"));
+        QVERIFY(!window.backdrop()->hasImage());
+        QVERIFY(!page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->isEnabled());
+        QVERIFY(QFileInfo::exists(stored)); // 确定之前只是预览
+
+        dialog->accept();
+        QVERIFY(!window.preferencesStore()->contains(QString::fromLatin1(Appearance::BackgroundKey)));
+        QVERIFY(!QFileInfo::exists(stored));
+        QVERIFY(storedBackgroundFiles().isEmpty());
+        QVERIFY(!window.backdrop()->hasImage());
+    }
+
+    void appearanceRejectsUnreadableImage()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString text = dir.filePath(QStringLiteral("notes.png"));
+        QFile file(text);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("not an image");
+        file.close();
+        const QString good = saveBackdropImage(dir, QStringLiteral("good.png"), solidBackdrop(QColor("#336699")));
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        QString chosen = text;
+        page->setImagePicker([&chosen] { return chosen; });
+        const Appearance::Settings before = window.appearance();
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+
+        auto *error = page->findChild<QLabel *>(QStringLiteral("appearanceImageError"));
+        QVERIFY(error->isVisible());
+        QCOMPARE(error->text(), QStringLiteral("无法读取这张图片。"));
+        QVERIFY(window.appearance() == before);
+        QVERIFY(!window.backdrop()->hasImage());
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(),
+            QStringLiteral("未选择图片"));
+        QVERIFY(!page->findChild<QSlider *>(QStringLiteral("appearanceBlur"))->isEnabled());
+
+        // 换一张读得出的图，错误提示消失。
+        chosen = good;
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        QVERIFY(!error->isVisible());
+        QVERIFY(window.backdrop()->hasImage());
+        dialog->reject();
+    }
+
+    // 「确定」时复制失败：对话框不关、页面显示原因、什么都不提交；排除故障后再点「确定」可以成功。
+    void appearanceImportFailureKeepsDialogOpen()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        // 配置目录下的 backgrounds 位置被一个同名文件占着，建不出目录。
+        const QString blocker = BackgroundImage::directory();
+        QVERIFY(QDir().mkpath(QFileInfo(blocker).absolutePath()));
+        QFile blockerFile(blocker);
+        QVERIFY(blockerFile.open(QIODevice::WriteOnly));
+        blockerFile.close();
+        const auto unblock = qScopeGuard([&blocker] { QFile::remove(blocker); });
+
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearancePreset1"))->click();
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        QVERIFY(window.backdrop()->hasImage());
+
+        dialog->accept();
+        QVERIFY(dialog->isVisible());
+        auto *error = page->findChild<QLabel *>(QStringLiteral("appearanceImageError"));
+        QVERIFY(error->isVisible());
+        QCOMPARE(error->text(), QStringLiteral("无法保存这张图片。"));
+        for (const QString &key : appearanceKeys())
+            QVERIFY2(!window.preferencesStore()->contains(key), qPrintable(key));
+        QVERIFY(window.backdrop()->hasImage()); // 预览还在，用户可以改选或清除
+
+        QFile::remove(blocker);
+        dialog->accept();
+        QVERIFY(!dialog->isVisible());
+        QCOMPARE(storedBackgroundFiles().size(), 1);
+        QVERIFY(window.preferencesStore()->contains(QString::fromLatin1(Appearance::BackgroundKey)));
+    }
+
+    // 保存的背景图丢了：照常启动，按无图处理，设置页写「未选择图片」，不弹窗。
+    void missingBackgroundFileStartsPlain()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString missing = dir.filePath(QStringLiteral("background-gone.png"));
+        const QString ini = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            + QStringLiteral("/preferences.ini");
+        {
+            PreferencesStore store(nullptr, ini);
+            store.setValue(QString::fromLatin1(Appearance::BackgroundKey), missing);
+            store.sync();
+            const Appearance::Settings saved = Appearance::load(&store);
+            AppTheme::setAppearance(saved, QFileInfo::exists(saved.background));
+        }
+        MainWindow window;
+        showForSettings(window);
+        QVERIFY(!window.backdrop()->hasImage());
+        QVERIFY(!AppTheme::backgroundShown());
+        QCOMPARE(qApp->styleSheet(), AppTheme::defaultStyleSheet(false));
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(),
+            QStringLiteral("未选择图片"));
+        QVERIFY(!page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->isEnabled());
+        dialog->reject();
+    }
+
+    void appearanceRestoreDefaults()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->setColorPicker([](const QColor &) { return QColor(QStringLiteral("#10b981")); });
+        // 另一页的预览改动，恢复默认不应碰它。
+        auto *stayOnTop = dialog->findChild<QCheckBox *>(QStringLiteral("settingsStayOnTop"));
+        QVERIFY(stayOnTop);
+        stayOnTop->setChecked(true);
+
+        page->findChild<QPushButton *>(QStringLiteral("appearanceCustomAccent"))->click();
+        QCOMPARE(AppTheme::accent().name(), QStringLiteral("#10b981"));
+        for (int i = 0; i < Appearance::presets().size(); ++i)
+            QVERIFY(!page->findChild<QPushButton *>(QStringLiteral("appearancePreset%1").arg(i))->isChecked());
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        page->findChild<QComboBox *>(QStringLiteral("appearancePlacement"))->setCurrentIndex(1);
+        page->findChild<QComboBox *>(QStringLiteral("appearanceFill"))->setCurrentIndex(3);
+        page->findChild<QSlider *>(QStringLiteral("appearanceDataMask"))->setValue(20);
+        QVERIFY(window.backdrop()->hasImage());
+
+        dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"))->click();
+        QVERIFY(stayOnTop->isChecked());
+        QVERIFY(page->findChild<QPushButton *>(QStringLiteral("appearancePreset0"))->isChecked());
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(),
+            QStringLiteral("未选择图片"));
+        QCOMPARE(page->findChild<QComboBox *>(QStringLiteral("appearancePlacement"))->currentIndex(), 0);
+        QCOMPARE(page->findChild<QComboBox *>(QStringLiteral("appearanceFill"))->currentIndex(), 0);
+        QVERIFY(page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectTranslucent"))->isChecked());
+        QCOMPARE(page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->value(), 55);
+        QCOMPARE(page->findChild<QSlider *>(QStringLiteral("appearanceBlur"))->value(), 12);
+        QCOMPARE(page->findChild<QSlider *>(QStringLiteral("appearanceDataMask"))->value(), 65);
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceDataMaskValue"))->text(),
+            QStringLiteral("65%"));
+        QVERIFY(!page->findChild<QSlider *>(QStringLiteral("appearanceDataMask"))->isEnabled());
+        QVERIFY(!window.backdrop()->hasImage());
+        QVERIFY(window.appearance() == Appearance::Settings{});
+        QCOMPARE(AppTheme::accent().name(), Appearance::defaultAccent().name());
+        // 只是预览：取消后回到打开时。
+        dialog->reject();
+        QVERIFY(!window.backdrop()->hasImage());
     }
 
     void settingsStayOnTopFollowsStatusPin()

@@ -17,6 +17,9 @@ constexpr int MaxLongEdge = 3840;
 // 复制后的背景图所在目录：配置目录下的 backgrounds。
 QString directory();
 
+// path 是否已经在 directory() 里（即已是复制过的背景图，不必再导入）。不检查文件是否存在。
+bool isStored(const QString &path);
+
 // 读图（按 EXIF 方向转正，GIF 只取第一帧）。失败返回空图，并把原因写进 *error（可为空指针）。
 QImage load(const QString &path, QString *error);
 
