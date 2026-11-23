@@ -12082,7 +12082,14 @@ private slots:
             return QString();
         };
 
-        QImage shot = window.grab().toImage();
+        // 几何一变，第一帧先拉伸旧图顶上，停住后才按新尺寸重铺：取图前先让它重铺好（跳过约 120 ms 的等待）。
+        const auto settledShot = [&] {
+            window.grab();
+            window.backdrop()->settleNow();
+            return window.grab().toImage();
+        };
+
+        QImage shot = settledShot();
         QImage ref = reference();
         const QColor atSeam = underGlass(AppTheme::panelColor(), frosted.panelOpacity, logicalPixel(shot, seam));
         QVERIFY2(atSeam.red() > 60 && atSeam.blue() > 60, qPrintable(atSeam.name()));
@@ -12101,7 +12108,7 @@ private slots:
         QTest::qWait(50);
         QVERIFY(commands->isVisible());
         QVERIFY(panelsMoved.count() > moved);
-        shot = window.grab().toImage();
+        shot = settledShot();
         ref = reference();
         problem = glassMatches(shot, ref, send, true);
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
@@ -12114,7 +12121,7 @@ private slots:
             window.applyExpertMode(expert);
             QTest::qWait(50);
             QVERIFY(panelsMoved.count() > moved);
-            shot = window.grab().toImage();
+            shot = settledShot();
             ref = reference();
             problem = glassMatches(shot, ref, bar, false);
             QVERIFY2(problem.isEmpty(), qPrintable(problem));
@@ -12131,7 +12138,7 @@ private slots:
         QTest::qWait(50);
         QVERIFY(send->mapTo(&window, QPoint(0, 0)).y() < sendTop);
         QVERIFY(panelsMoved.count() > moved);
-        shot = window.grab().toImage();
+        shot = settledShot();
         ref = reference();
         problem = glassMatches(shot, ref, send, true);
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
@@ -12292,19 +12299,34 @@ private slots:
         QCOMPARE(backdrop->renderCount(), first);
         QVERIFY(colorNear(canvas.pixelColor(2, 2), QColor(255, 0, 0), 3));
 
-        // 换尺寸：重算一次，之后又命中缓存。
-        window.resize(1100, 640);
-        QTest::qWait(30);
+        // 拖窗口边缘：连续 5 次改尺寸、每次都画一帧。拖动中先把上一份铺好的图按比例拉伸顶上，
+        // 不重铺；停下约 120 ms 后按最终尺寸只重铺一次。
+        for (int step = 0; step < 5; ++step) {
+            window.resize(1100 + step * 20, 640 + step * 10);
+            window.grab();
+        }
+        QCOMPARE(backdrop->renderCount(), first);
+        QTRY_COMPARE(backdrop->renderCount(), first + 1);
+        QTest::qWait(200);
         window.grab();
         window.grab();
         QCOMPARE(backdrop->renderCount(), first + 1);
 
-        // 换铺法：缓存作废，重算一次。
+        // 单次改尺寸也一样：先顶上旧图，停下后重铺一次，之后命中缓存。
+        window.resize(1180, 700);
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first + 1);
+        QTRY_COMPARE(backdrop->renderCount(), first + 2);
+        window.grab();
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first + 2);
+
+        // 换铺法：缓存作废，没有旧图可顶，当场重铺一次。
         settings.fill = Appearance::Fill::Contain;
         window.applyAppearance(settings);
         window.grab();
         window.grab();
-        QCOMPARE(backdrop->renderCount(), first + 2);
+        QCOMPARE(backdrop->renderCount(), first + 3);
     }
 
     // 默认设置（没有背景图）：不读图、不建缓存、不装过滤器，窗口看起来与原来一致；
@@ -12348,6 +12370,7 @@ private slots:
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
         QCOMPARE(backdrop->renderCount(), 0);
         QCOMPARE(panelsMoved.count(), 0);
+        QVERIFY(backdrop->findChildren<QTimer *>().isEmpty()); // 没有图就没有重铺计时器
 
         // 套上图：过滤器装上；撤掉：过滤器拆掉，之后改尺寸既不通知也不再铺图。
         QTemporaryDir dir;
@@ -12374,6 +12397,7 @@ private slots:
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
         QCOMPARE(panelsMoved.count(), 0);
         QCOMPARE(backdrop->renderCount(), rendered);
+        QVERIFY(backdrop->findChildren<QTimer *>().isEmpty());
 
         // 存着的背景图文件在、却读不出来：入口按「文件存在」先当有图，构造窗口时纠正为无图。
         const QString broken = dir.filePath(QStringLiteral("background-broken.png"));

@@ -5,9 +5,17 @@
 #include <QEvent>
 #include <QPaintDevice>
 #include <QPainter>
+#include <QTimer>
 #include <QWidget>
 
 #include <utility>
+
+namespace {
+
+// 缩放停住多久后按最终尺寸重铺。拖窗口边缘时每一帧都是新尺寸，这段时间里只拉伸旧图。
+constexpr int SettleDelayMs = 120;
+
+} // namespace
 
 Backdrop::Backdrop(QObject *parent) : QObject(parent) {}
 
@@ -19,11 +27,15 @@ void Backdrop::setSettings(const Appearance::Settings &settings)
         // 读不出来（文件被删、挪走或损坏）就当没有图：宿主照常按默认外观画。
         m_image = settings.background.isEmpty() ? QImage()
                                                 : BackgroundImage::load(settings.background, nullptr);
+        // 读进来就转成预乘格式：铺图时不必每次再把整张原图（最长 3840 px）转一遍。
+        if (!m_image.isNull() && m_image.format() != QImage::Format_ARGB32_Premultiplied)
+            m_image = m_image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         dropCaches();
     } else if (settings.fill != previous.fill) {
         dropCaches();
     } else if (settings.blur != previous.blur) {
         m_blurred = QImage();
+        m_pendingBlur = false;
     }
     setTracking(hasImage());
     if (settings != previous) emit changed();
@@ -36,12 +48,69 @@ void Backdrop::paint(QPainter &painter, const QRect &targetInHost, const QSize &
     if (target.isEmpty()) return;
     const qreal ratio = painter.device() ? painter.device()->devicePixelRatio() : 1.0;
     const QSize pixelSize = (QSizeF(hostSize) * ratio).toSize();
-    const QImage &image = blurred ? blurredImage(pixelSize, ratio) : rendered(pixelSize, ratio);
+    const QImage &cache = blurred ? m_blurred : m_render;
+    const bool hit = !cache.isNull()
+        && (blurred ? m_blurredSize == pixelSize && m_blurredRatio == ratio
+                          && m_blurredRadius == qRound(m_settings.blur * ratio)
+                    : m_renderSize == pixelSize && m_renderRatio == ratio);
+    if (!hit && !cache.isNull()) {
+        // 尺寸在变：旧图按比例拉伸到新尺寸顶上（只是一次缩放拷贝），停住后再按最终尺寸重铺。
+        const qreal sx = cache.width() / qreal(hostSize.width());
+        const qreal sy = cache.height() / qreal(hostSize.height());
+        painter.drawImage(QRectF(target), cache,
+            QRectF(target.x() * sx, target.y() * sy, target.width() * sx, target.height() * sy));
+        scheduleSettle(pixelSize, ratio, blurred);
+        return;
+    }
+    // 回到了缓存的尺寸：等着的那个尺寸已经用不上了。
+    if (hit && m_pendingSize.isValid() && m_pendingSize != pixelSize) cancelSettle();
+    // 命中缓存，或还没有任何缓存（第一次画）：当场铺。
+    const QImage &image = hit ? cache
+                              : (blurred ? blurredImage(pixelSize, ratio) : rendered(pixelSize, ratio));
     if (image.isNull()) return;
     // 源矩形按图片像素取，目标按逻辑坐标给：像素比一致时是一比一的拷贝，不缩放。
     const QRectF source(target.x() * ratio, target.y() * ratio, target.width() * ratio,
         target.height() * ratio);
     painter.drawImage(QRectF(target), image, source);
+}
+
+void Backdrop::settleNow()
+{
+    if (m_settleTimer) m_settleTimer->stop();
+    if (!m_pendingSize.isValid()) return;
+    const QSize size = m_pendingSize;
+    const qreal ratio = m_pendingRatio;
+    const bool blur = m_pendingBlur;
+    cancelSettle();
+    if (m_image.isNull()) return;
+    rendered(size, ratio);
+    if (blur) blurredImage(size, ratio);
+    emit changed();
+}
+
+void Backdrop::scheduleSettle(const QSize &pixelSize, qreal ratio, bool blurred)
+{
+    if (m_pendingSize != pixelSize || m_pendingRatio != ratio) {
+        m_pendingSize = pixelSize;
+        m_pendingRatio = ratio;
+        m_pendingBlur = false;
+    }
+    m_pendingBlur = m_pendingBlur || blurred;
+    if (!m_settleTimer) {
+        m_settleTimer = new QTimer(this);
+        m_settleTimer->setSingleShot(true);
+        m_settleTimer->setInterval(SettleDelayMs);
+        connect(m_settleTimer, &QTimer::timeout, this, &Backdrop::settleNow);
+    }
+    m_settleTimer->start();
+}
+
+void Backdrop::cancelSettle()
+{
+    if (m_settleTimer) m_settleTimer->stop();
+    m_pendingSize = QSize();
+    m_pendingRatio = 0;
+    m_pendingBlur = false;
 }
 
 void Backdrop::addGlassPanel(QWidget *panel, int radius)
@@ -87,6 +156,7 @@ void Backdrop::setTracking(bool on)
 
 void Backdrop::dropCaches()
 {
+    cancelSettle();
     m_render = QImage();
     m_renderSize = QSize();
     m_renderRatio = 0;
