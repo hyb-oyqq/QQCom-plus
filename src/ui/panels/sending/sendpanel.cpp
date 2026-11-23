@@ -207,10 +207,12 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     m_sendButton = new QPushButton(tr("发  送"));
     m_sendButton->setObjectName("PrimaryButton");
     m_sendButton->setIcon(actionStateIcon(QStringLiteral(":/icons/send.svg"), GlyphSize));
-    // 发送按钮是主色底，字形随主色（白或深色）；换主色后重画。
-    connect(AppTheme::instance(), &AppTheme::accentChanged, m_sendButton, [this] {
+    // 发送按钮是主色底，字形随主色（白或深色，置灰字色还分明暗）；换主色、换明暗后重画。
+    const auto refreshSendIcon = [this] {
         m_sendButton->setIcon(actionStateIcon(QStringLiteral(":/icons/send.svg"), GlyphSize));
-    });
+    };
+    connect(AppTheme::instance(), &AppTheme::accentChanged, m_sendButton, refreshSendIcon);
+    connect(AppTheme::instance(), &AppTheme::schemeChanged, m_sendButton, refreshSendIcon);
     m_sendButton->setIconSize(QSize(GlyphSize, GlyphSize));
     m_sendButton->setEnabled(false);
     m_sendButton->setToolTip(tr("端口未连接"));

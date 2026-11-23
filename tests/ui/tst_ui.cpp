@@ -10633,6 +10633,7 @@ private slots:
         same(light.hover, "#163fb3", "light.hover");
         same(light.pressed, "#102a6b", "light.pressed");
         same(light.pressedBorder, "#0b1d4d", "light.pressedBorder");
+        same(light.checkedPressed, "#12369c", "light.checkedPressed");
         same(light.disabled, "#b7c5e6", "light.disabled");
         same(light.disabledBorder, "#a8b8dd", "light.disabledBorder");
         same(light.onAccent, "#ffffff", "light.onAccent");
@@ -10656,6 +10657,7 @@ private slots:
         same(dark.hover, "#2860e8", "dark.hover");
         same(dark.pressed, "#102a6b", "dark.pressed");
         same(dark.pressedBorder, "#0b1d4d", "dark.pressedBorder");
+        same(dark.checkedPressed, "#1a45c0", "dark.checkedPressed");
         same(dark.disabled, "#3d4a6b", "dark.disabled");
         same(dark.disabledBorder, "#2d3952", "dark.disabledBorder");
         same(dark.onAccent, "#ffffff", "dark.onAccent");
@@ -10692,11 +10694,14 @@ private slots:
         QVERIFY(luminance(light.itemSelectedText) < luminance(pink));
         QCOMPARE(light.onAccent.rgb(), QColor(Qt::white).rgb());
         QCOMPARE(light.checkIcon, QStringLiteral(":/icons/check-white.svg"));
+        // 扩展开关展开态按下色：亮色 = 主色向黑混 30%（#db2777 -> #991b53），暗色 = 边框色。
+        QCOMPARE(light.checkedPressed.name(), QStringLiteral("#991b53"));
         QCOMPARE(light.focusBorder.rgb(), pink.rgb());
         QCOMPARE(light.ink.rgb(), pink.rgb());
 
         const Appearance::AccentPalette dark = Appearance::accentPalette(pink, true);
         QVERIFY(luminance(dark.hover) > luminance(pink));         // 暗色悬停比主色亮
+        QCOMPARE(dark.checkedPressed.rgb(), dark.border.rgb());
         QCOMPARE(dark.itemSelected.rgb(), pink.rgb());
         QCOMPARE(dark.itemSelectedText.rgb(), dark.onAccent.rgb());
         QVERIFY(luminance(dark.focusBorder) > luminance(pink));
@@ -10802,6 +10807,11 @@ private slots:
             const QString custom = AppTheme::styleSheet(dark, pink, false);
             QVERIFY(custom.contains(QStringLiteral("#db2777")));
             QVERIFY(custom != base);
+            // 扩展开关展开态按下色跟主色走：亮色表里不再残留原来的 #12369c，暗色取边框色。
+            QVERIFY(!custom.contains(QStringLiteral("#12369c")));
+            QVERIFY(styleRule(custom, QStringLiteral("QPushButton#commandPanelToggle:checked:pressed"))
+                        .contains(dark ? Appearance::accentPalette(pink.accent, true).border.name()
+                                       : QStringLiteral("#991b53")));
             QVERIFY(!custom.contains(QLatin1Char('@')));
             for (const QString &selector : fixedSelectors) {
                 const QString fixedRule = styleRule(base, selector);

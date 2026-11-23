@@ -52,7 +52,8 @@ RouteEditorWidget::RouteEditorWidget(QWidget *parent) : QWidget(parent)
     m_direction->addItem(QIcon(), tr("A ↔ B"));
     refreshDirectionIcons();
     connect(AppTheme::instance(), &AppTheme::schemeChanged, m_direction, refreshDirectionIcons);
-    // 桥接按钮的字形在主色底上随主色变（回调执行时 m_bridge 早已创建）。
+    // 桥接按钮的字形在主色底上随主色、明暗变（回调执行时 m_bridge 早已创建）。
+    connect(AppTheme::instance(), &AppTheme::schemeChanged, this, [this] { updateBridgeState(); });
     connect(AppTheme::instance(), &AppTheme::accentChanged, this, [this] { updateBridgeState(); });
     m_direction->setCurrentIndex(2);
     fitComboToItems(m_direction);

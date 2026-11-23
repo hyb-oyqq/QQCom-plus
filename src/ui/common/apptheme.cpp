@@ -194,6 +194,7 @@ QString AppTheme::styleSheet(bool dark, const Appearance::Settings &settings, bo
         {QStringLiteral("hover"), p.hover.name()},
         {QStringLiteral("pressed"), p.pressed.name()},
         {QStringLiteral("pressedBorder"), p.pressedBorder.name()},
+        {QStringLiteral("checkedPressed"), p.checkedPressed.name()},
         {QStringLiteral("disabled"), p.disabled.name()},
         {QStringLiteral("disabledBorder"), p.disabledBorder.name()},
         {QStringLiteral("onAccent"), p.onAccent.name()},

@@ -173,7 +173,8 @@ FileTransferWidget::FileTransferWidget(QWidget *host) : QObject(host)
     connect(m_service, &FileTransferService::transferFailed, this,
         [this](const QString &text) { setStatus(tr("失败：%1").arg(text)); });
     connect(m_service, &FileTransferService::busyChanged, this, [this](bool) { updateControls(); });
-    // 开始按钮的字形在主色底上取主色上的字色，换主色要重画。
+    // 开始按钮的字形在主色底上取主色上的字色（置灰字色还分明暗），换主色、换明暗都要重画。
+    connect(AppTheme::instance(), &AppTheme::schemeChanged, this, [this] { updateControls(); });
     connect(AppTheme::instance(), &AppTheme::accentChanged, this, [this] { updateControls(); });
 
     const auto armDigestTimer = [this](QTimer **slot, Page *page) {

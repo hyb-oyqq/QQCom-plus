@@ -9,6 +9,7 @@ namespace Appearance {
 // 主色派生的整套配色。样式表模板按这些字段填值，代码取色（accentInk 等）也读它。
 // 字段名对应界面用途：
 //   accent/border/hover/pressed/pressedBorder/disabled/disabledBorder  蓝色主按钮及其状态
+//   checkedPressed                                                    指令面板扩展开关展开态按下时的底色
 //   onAccent/onAccentDisabled                                         主色底上的文字（禁用态另算）
 //   selection/selectionText                                           输入框文本选区
 //   itemSelected/itemSelectedText                                     菜单、列表、表格的选中项
@@ -19,6 +20,7 @@ namespace Appearance {
 //   checkIcon                                                         勾选框里的勾（深浅两版图标）
 struct AccentPalette {
     QColor accent, border, hover, pressed, pressedBorder, disabled, disabledBorder;
+    QColor checkedPressed;
     QColor onAccent, onAccentDisabled;
     QColor selection, selectionText;
     QColor itemSelected, itemSelectedText;

@@ -443,7 +443,8 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
         refreshThemeIcons();
         updateAdvancedToggle();
     });
-    // 动作按钮的字形在主色底上取主色上的字色，换主色要重画。
+    // 动作按钮的字形在主色底上取主色上的字色（置灰字色还分明暗），换主色、换明暗都要重画。
+    connect(AppTheme::instance(), &AppTheme::schemeChanged, this, [this] { updateActionLabels(); });
     connect(AppTheme::instance(), &AppTheme::accentChanged, this, [this] { updateActionLabels(); });
     updateAdvancedToggle();
 

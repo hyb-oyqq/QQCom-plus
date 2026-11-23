@@ -67,7 +67,7 @@ QPushButton#showPortA:!checked, QPushButton#showPortB:!checked { background: #2d
 QPushButton#showPortA:!checked:hover, QPushButton#showPortB:!checked:hover { border-color: #5a6885; color: #9aa7bd; }
 QPushButton#commandPanelToggle:checked { background: @accent@; border-color: @border@; color: @onAccent@; font-size: 12px; font-weight: 600; }
 QPushButton#commandPanelToggle:checked:hover { background: @hover@; border-color: @hover@; }
-QPushButton#commandPanelToggle:checked:pressed { background: @border@; }
+QPushButton#commandPanelToggle:checked:pressed { background: @checkedPressed@; }
 QPushButton#commandPanelToggle:!checked { background: #d97706; border-color: #92400e; color: #fef3c7; font-size: 12px; font-weight: 600; }
 QPushButton#commandPanelToggle:!checked:hover { background: #f59e0b; border-color: #b45309; color: #fffbeb; }
 QPushButton#commandPanelToggle:!checked:pressed { background: #b45309; border-color: #92400e; }

@@ -46,6 +46,7 @@ AccentPalette legacyLight()
     p.hover = hex("#163fb3");                 // :101
     p.pressed = hex("#102a6b");               // :103
     p.pressedBorder = hex("#0b1d4d");         // :103
+    p.checkedPressed = hex("#12369c");        // :82（扩展开关展开态按下）
     p.disabled = hex("#b7c5e6");              // :104
     p.disabledBorder = hex("#a8b8dd");        // :104
     p.onAccent = hex("#ffffff");              // :100
@@ -73,6 +74,7 @@ AccentPalette legacyDark()
     p.hover = hex("#2860e8");                 // :83
     p.pressed = hex("#102a6b");               // :85
     p.pressedBorder = hex("#0b1d4d");         // :85
+    p.checkedPressed = hex("#1a45c0");        // :70（扩展开关展开态按下，与 border 同值）
     p.disabled = hex("#3d4a6b");              // :86
     p.disabledBorder = hex("#2d3952");        // :86
     p.onAccent = hex("#ffffff");              // :82
@@ -135,6 +137,7 @@ AccentPalette accentPalette(const QColor &accent, bool dark)
 
     if (dark) {
         p.hover = mix(opaque, white, 0.15);
+        p.checkedPressed = p.border;
         p.disabled = mix(opaque, darkSurface, 0.65);
         p.disabledBorder = mix(opaque, darkSurface, 0.55);
         p.onAccentDisabled = hex("#5a6885");
@@ -148,6 +151,7 @@ AccentPalette accentPalette(const QColor &accent, bool dark)
         p.ink = p.tabText;
     } else {
         p.hover = mix(opaque, black, 0.20);
+        p.checkedPressed = mix(opaque, black, 0.30);
         p.disabled = mix(opaque, white, 0.65);
         p.disabledBorder = mix(opaque, white, 0.55);
         p.onAccentDisabled = hex("#f0f3fa");

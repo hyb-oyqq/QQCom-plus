@@ -79,7 +79,7 @@ QPushButton#showPortA:!checked:hover, QPushButton#showPortB:!checked:hover { bor
    图标随勾选态在 C++ 里手动换（白箭头 / 深琥珀箭头），QSS 只管底色与文字色。 */
 QPushButton#commandPanelToggle:checked { background: @accent@; border-color: @border@; color: @onAccent@; font-size: 12px; font-weight: 600; }
 QPushButton#commandPanelToggle:checked:hover { background: @hover@; border-color: @hover@; }
-QPushButton#commandPanelToggle:checked:pressed { background: #12369c; }
+QPushButton#commandPanelToggle:checked:pressed { background: @checkedPressed@; }
 QPushButton#commandPanelToggle:!checked { background: #fbbf24; border-color: #b45309; color: #7a3f00; font-size: 12px; font-weight: 600; }
 QPushButton#commandPanelToggle:!checked:hover { background: #f5b016; border-color: #92400e; color: #5c2f00; }
 QPushButton#commandPanelToggle:!checked:pressed { background: #e09f0a; border-color: #7a3f00; }
