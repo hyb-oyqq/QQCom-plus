@@ -50,13 +50,15 @@ Windows 串口控制线回归默认跳过。可在上述 cmd 环境中执行 `se
 | --- | --- |
 | `tests/core` | TCP/UDP 回环收发、peer 来源、打开失败、组帧边界/兜底、按 peer 隔离、空闲重计时、关闭排空、指令格式往返、旧配置迁移 |
 | `tests/update` | OTA 清单协议、版本比较和发布包大小/SHA-256；镜像线路推导、回退与测速（本地回环服务）。更新器覆盖、配置保留和失败日志由 `scripts/test_ota.ps1` 覆盖。真实程序的检查、下载、覆盖和重启由 `scripts/local_update_test.ps1` 覆盖 |
-| `tests/ui` | 16 种端口类型组合、完整网卡地址/波特率显示、高级行布局、发送编码、过滤和重绘、历史容量、日志会话/退出、指令编辑与导入导出、设置窗口预览/取消/确定、精简/专家模式（布局切换、切换拦截、B 端自动切回） |
+| `tests/ui` | 16 种端口类型组合、完整网卡地址/波特率显示、高级行布局、发送编码、过滤和重绘、历史容量、日志会话/退出、指令编辑与导入导出、设置窗口预览/取消/确定、外观（主色、背景图与面板效果的预览、确定、取消和恢复默认，保存的图丢失时按无图启动）、精简/专家模式（布局切换、切换拦截、B 端自动切回） |
 | `tests/perf` | 实际组帧器、监视面板、指令表格探针；见 [性能说明](../tests/PERFORMANCE_TEST.md) |
 | `tests/stress` | TCP/UDP 发压、事件循环延迟分析、占用端口辅助工具 |
 
 修改共享运行时、消息或持久化时执行核心和 UI 全套；窄范围布局修改执行对应 UI 用例并检查实际文本绘制区域。测试数量随用例增长，以当前执行报告为准，历史计数只保留在归档记录。
 
 没有 `window/expertMode` 的新配置会按内容判定为精简或专家，所以 `UiSmokeTest::init()` 在每个用例开始前把它写成专家模式，既有用例照旧按专家布局断言；`cleanup()` 清掉这个键。需要精简模式的用例自己调用 `applyExpertMode(false)`，或在建窗口前写入该键。切到精简的确认框是模态的，用例不能让它弹出：用 `MainWindow::setLeaveExpertConfirmation` 装上钩子，并在用例结束前清掉。
+
+外观用例同样不开系统文件框和取色框：用 `AppearanceSettingsPage::setImagePicker` / `setColorPicker` 装上钩子，图片是临时目录里生成的小图。默认外观（默认蓝、无背景图）填出的样式表必须与 `tests/ui/fixtures/workbench-default-light.qss`、`workbench-default-dark.qss` 逐字相同；这两份基准文件是 `resources/styles` 里两份 QSS 模板的默认填充结果，改了模板就要同步它们，需要原文的测试调用 `AppTheme::defaultStyleSheet(dark)`，不再直接读资源。导入的背景图落在配置目录的 `backgrounds/` 下，不随偏好键一起消失，所以 `cleanup()` 清掉全部 `appearance/*` 键、把 `AppTheme` 外观复位，并在 `QStandardPaths` 测试模式下删除测试配置目录里的 `backgrounds/`；新用例不用自己清，也不要在非测试模式下碰这个目录。
 
 AI 接入测试包含核心 CLI 参数/JSON 输入校验，以及 UI 中的命名管道发现、多实例选择、自动启动、真实 TCP/UDP 收发和历史查询。CLI 的跨进程 UI 用例默认调用 `build/release/release/QQCom-plus.exe`，需先构建主程序；也可用 `QQCOM_CLI_TEST_EXECUTABLE` 指定待测程序。缺少程序会明确跳过，不能当作集成验证通过。自动启动用例使用测试程序作为短时退出的独立窗口，避免触及生产配置。
 

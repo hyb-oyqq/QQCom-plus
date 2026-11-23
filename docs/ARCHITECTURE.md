@@ -15,6 +15,7 @@
 | `src/update` | OTA 清单解析、下载和校验、更新器启动；更新线路与镜像推导 | 稳定清单来自 GitHub；覆盖与重启由独立更新器执行。`updatecore.pri`（updatemanifest + updateroute，只依赖 QtCore）由更新服务和设置窗口共用 |
 | `src/ui/common` | 编码、格式化、图标、尺寸与公共对话框 | 不重复实现业务文件格式 |
 | `src/ui/panels` | 端口、监视、发送、快捷指令、A/B 桥接 | 面板各自管理交互，主窗口接线 |
+| `src/ui/appearance` | 外观设置模型与偏好读写、主色派生配色、背景图的读取/导入/铺放/模糊、窗口背景运行时状态（`Backdrop`） | `resources/styles` 里的两份 QSS 是带 `@token@` 的模板，`AppTheme` 按明暗、主色和是否显示背景图填好整份再套用；默认外观的填充结果与原 QSS 逐字一致。无图时不缓存、不装事件过滤器 |
 | `src/ui/settings` | 设置窗口及常规、外观、数据显示、发送、日志、更新各页 | 各页绑定面板已有的命令和偏好，不另存一份状态；更新页的即时动作经主窗口转给更新服务 |
 | `resources` | QSS、图标和 Qt 资源 | 图标随资源一起提交 |
 | `tests` | core、ui、perf、stress | 与产品共享实际模块源码 |
