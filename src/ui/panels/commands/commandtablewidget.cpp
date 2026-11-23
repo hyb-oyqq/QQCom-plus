@@ -76,7 +76,8 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        painter.fillRect(rect(), QColor(0x1D, 0x4E, 0xD8));
+        // 落点线取当前主色（每次绘制现取，换主色后下一次拖动就是新颜色）。
+        painter.fillRect(rect(), AppTheme::accent());
     }
 };
 

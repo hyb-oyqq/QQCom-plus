@@ -52,6 +52,8 @@ RouteEditorWidget::RouteEditorWidget(QWidget *parent) : QWidget(parent)
     m_direction->addItem(QIcon(), tr("A ↔ B"));
     refreshDirectionIcons();
     connect(AppTheme::instance(), &AppTheme::schemeChanged, m_direction, refreshDirectionIcons);
+    // 桥接按钮的字形在主色底上随主色变（回调执行时 m_bridge 早已创建）。
+    connect(AppTheme::instance(), &AppTheme::accentChanged, this, [this] { updateBridgeState(); });
     m_direction->setCurrentIndex(2);
     fitComboToItems(m_direction);
     m_direction->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
@@ -122,7 +124,9 @@ void RouteEditorWidget::updateBridgeState()
     m_direction->setEnabled(!m_active);
     m_bridge->setEnabled(m_active || m_ready);
     m_bridge->setText(m_active ? tr("停止桥接") : tr("建立桥接"));
-    m_bridge->setIcon(actionStateIcon(QStringLiteral(":/icons/swap-horizontal.svg"), BridgeIconSize));
+    // 已建立是固定的红，字形保持白；还没建立时是主色底，字形随主色。
+    m_bridge->setIcon(actionStateIcon(QStringLiteral(":/icons/swap-horizontal.svg"), BridgeIconSize,
+        !m_active));
     // 已建立和已连接端口用同一套红：蓝是还没开始的动作，红是正在运行、再点就停。
     m_bridge->setProperty("open", m_active);
     m_bridge->style()->unpolish(m_bridge);

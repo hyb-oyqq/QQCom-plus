@@ -1,0 +1,398 @@
+QWidget {
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";
+    /* 控件 12px，次要说明与状态栏 11px。数据显示区单独锁在 13px，不跟控件一起缩。 */
+    font-size: 12px;
+    color: #182334;
+}
+/* 监视区、发送正文、字节预览是数据，不是按钮。字号停在原来的 13px。 */
+QPlainTextEdit#trafficText,
+QPlainTextEdit#sendEditor,
+QLabel#payloadPreview {
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";
+    font-size: 13px;
+    color: #738097;
+    background: #f4f6fa;
+    border-radius: 4px;
+    padding: 0 6px;
+}
+QLabel#payloadPreview[invalid="true"] { color: #c44343; background: #fdf4f3; }
+QMainWindow, QWidget#centralwidget { background: #e9edf4; }
+QLabel#Muted, QLabel#udpPeerHint, QLabel#StatusNote { color: #5c6880; font-size: 11px; }
+/* 打开失败和运行时错误。字号必须写上：只写字重时 Qt 会把字号清回默认。 */
+QLabel#StatusNote[tone="error"] { color: #c0392b; font-size: 11px; font-weight: 600; }
+QLabel#openFailure {
+    color: #c0392b;
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+    padding-left: 25px;
+}
+/* 回车提示是操作说明，不是字节预览。单独铺一层浅琥珀，和左边的灰底数据块分开。 */
+QLabel#enterToSendHint {
+    color: #7a3f00;
+    font-size: 11px;
+    background: #fff6e0;
+    border: 1px solid #f3d7a1;
+    border-radius: 4px;
+    /* 上下不留白。高度由代码锁成和按钮一样，再加 padding 会把色块撑出按钮。 */
+    padding: 0 6px;
+}
+/* 组帧说明与上面的设置同一字号。字号写全：Qt 只写 font-size 时才不会被父级规则清掉。 */
+QLabel#framingHint { font-size: 12px; color: #5c6880; }
+/* 字节数的颜色**不在这里**：它与预览文本合并在同一个 QLabel 里、用富文本 span 着色
+   （见 sendpanel.cpp 的 ByteCountColor）。QSS 不作用于 span，所以那个值必须写在代码里。 */
+QLabel#EmptyState { background: #fbfcfe; color: #5c6880; border: 1px dashed #c3ccda; border-radius: 5px; }
+QWidget#Surface { background: #ffffff; border: 1px solid #c8d1e0; border-radius: 8px; }
+/* 端口条与数据显示区用**同一套卡片外观**（白底 + 1px 边框 + 8px 圆角），
+   而不是原来的"通栏白底 + 底部分割线"：它现在与数据区上下相邻、同宽同缩进，
+   外观不一致会看成两个体系（用户反馈"白底也要跟数据显示区一样有圆弧倒角"）。
+   原来的 border-bottom 分割线一并去掉——两张卡片之间的 8px 空隙已经承担了分隔。 */
+QFrame#EndpointBar { background: #ffffff; border: 1px solid #c8d1e0; border-radius: 8px; }
+QFrame#EndpointDivider { color: #d9e0ea; max-height: 1px; }
+QFrame#BridgeDivider { color: #c8d1e0; max-width: 1px; }
+/* 端口身份色，与数据区纯数据正文一致：A 琥珀 #B45309，B 青 #0E7490。白字。
+   顶栏用来过滤的 A/B 仍走勾选黄，不在这里改。 */
+QLabel#EndpointBadge { background: #1d4ed8; color: #ffffff; border: 1px solid #1a45c0; border-radius: 10px; font-size: 12px; font-weight: 700; }
+QLabel#EndpointBadge[port="A"] { background: #B45309; border: 1px solid #92400e; }
+QLabel#EndpointBadge[port="B"] { background: #0E7490; border: 1px solid #155e75; }
+/* 端点行自己**不再铺白底**：它铺满端口条整宽，自绘背景会把父级的 8px 圆角盖成直角
+   ——圆角只有背景层能画，子控件不透明就等于把它擦掉了。白底统一由 EndpointBar 提供。 */
+PortSelectorWidget { background: transparent; }
+QScrollArea { background: transparent; border: none; }
+QScrollArea > QWidget > QWidget { background: #ffffff; }
+QPushButton, QToolButton { background: #f4f6fa; border: 1px solid #a9b5c9; border-radius: 4px; padding: 2px 8px; min-height: 16px; color: #1f2a3d; }
+QPushButton:hover, QToolButton:hover { color: #14326f; border-color: #6d87b8; background: #e8eefb; }
+QPushButton:pressed, QToolButton:pressed { background: #d7e2f7; border-color: #4d6ba3; }
+/* 勾选态的黄与「扩展」收起态同一套（#fbbf24），不要再另用一档浅琥珀。
+   展开中的「扩展」写在后面，特异性更高，不会被这里盖掉。
+   A/B 使能也走这套黄，未使能保持灰。 */
+QPushButton:checked { background: #fbbf24; border-color: #b45309; color: #7a3f00; }
+QPushButton:checked:hover { background: #f5b016; border-color: #92400e; color: #5c2f00; }
+QPushButton:checked:pressed { background: #e09f0a; border-color: #7a3f00; }
+QPushButton:disabled { background: #eceff5; border-color: #c3ccda; color: #7a8599; }
+/* A/B 端点开关：单字母。宽度钉死，左右内边距不再把字母裁掉或撑成方块。使能走上面那套黄。 */
+QPushButton#showPortA, QPushButton#showPortB { font-size: 12px; font-weight: 700; padding: 2px 0; min-width: 16px; max-width: 16px; }
+QPushButton#showPortA:!checked, QPushButton#showPortB:!checked { background: #e3e7ee; border-color: #c3ccda; color: #8a94a6; }
+QPushButton#showPortA:!checked:hover, QPushButton#showPortB:!checked:hover { border-color: #9aa7bd; color: #6b7690; }
+/* 指令面板「扩展」开关：展开时实心蓝（面板在位），收起时换成琥珀"提醒色"——
+   面板被收走后按钮仍在，必须比常态更显眼，用户才会想起它还在那儿（用户钦定）。
+   图标随勾选态在 C++ 里手动换（白箭头 / 深琥珀箭头），QSS 只管底色与文字色。 */
+QPushButton#commandPanelToggle:checked { background: #1d4ed8; border-color: #1a45c0; color: #ffffff; font-size: 12px; font-weight: 600; }
+QPushButton#commandPanelToggle:checked:hover { background: #163fb3; border-color: #163fb3; }
+QPushButton#commandPanelToggle:checked:pressed { background: #12369c; }
+QPushButton#commandPanelToggle:!checked { background: #fbbf24; border-color: #b45309; color: #7a3f00; font-size: 12px; font-weight: 600; }
+QPushButton#commandPanelToggle:!checked:hover { background: #f5b016; border-color: #92400e; color: #5c2f00; }
+QPushButton#commandPanelToggle:!checked:pressed { background: #e09f0a; border-color: #7a3f00; }
+QPushButton#commandPanelToggle[collapsed="true"] { background: #fbbf24; border-color: #b45309; color: #7a3f00; font-size: 12px; font-weight: 600; }
+QPushButton#commandPanelToggle[collapsed="false"] { background: #1d4ed8; border-color: #1a45c0; color: #ffffff; font-size: 12px; font-weight: 600; }
+/* 清空会丢掉当前会话。旁边的滚动、扩展都是高对比色，纯灰按钮会淹没在里面。
+   字号和字重写在一起，避免只写字重时字号被清回默认。 */
+QPushButton#clearTraffic { background: #fdecea; border-color: #e7b2ab; color: #a7301f; font-size: 12px; font-weight: 600; }
+QPushButton#clearTraffic:hover { background: #f8d6d1; border-color: #c0392b; color: #8e2618; }
+QPushButton#clearTraffic:pressed { background: #f3c4bd; border-color: #a7301f; color: #8e2618; }
+QPushButton#clearTraffic:disabled { background: #eceff5; border-color: #c3ccda; color: #7a8599; }
+/* 发送是这一排的主操作。高度与同排的 A/B、下拉框一致，只靠颜色和字重区分，
+   避免按钮高低不齐。横向仍加宽。
+   字号必须和字重一起写：Qt 只写 font-weight 时会把 font-size 清回默认。
+   这条规则带了对象名，通用的 QPushButton:pressed 盖不住它，按下必须单独写。
+   悬停只比常态略深；按下再深一档，按住时才看得出点上了。
+   :pressed 和 :hover 特异性相同，按下要写在悬停后面，写反了按住时仍是悬停色。 */
+QPushButton#PrimaryButton { background: #1d4ed8; border-color: #1a45c0; color: #ffffff; font-size: 12px; font-weight: 600; min-height: 16px; padding: 2px 14px; }
+QPushButton#PrimaryButton:hover { background: #163fb3; border-color: #163fb3; }
+QPushButton#PrimaryButton:pressed,
+QPushButton#PrimaryButton:hover:pressed { background: #102a6b; border-color: #0b1d4d; }
+QPushButton#PrimaryButton:disabled { background: #b7c5e6; border-color: #a8b8dd; color: #f0f3fa; }
+QPushButton#fileTransferStart, QPushButton#fileReceiveStart { background: #1d4ed8; border-color: #1a45c0; color: #ffffff; font-size: 12px; font-weight: 600; }
+QPushButton#fileTransferStart:hover, QPushButton#fileReceiveStart:hover { background: #163fb3; border-color: #163fb3; }
+QPushButton#fileTransferStart:disabled, QPushButton#fileReceiveStart:disabled { background: #b7c5e6; border-color: #a8b8dd; color: #f0f3fa; }
+QPushButton#fileTransferStart[busy="true"], QPushButton#fileReceiveStart[busy="true"] { background: #c0392b; border-color: #a7301f; color: #ffffff; }
+QPushButton#fileTransferStart[busy="true"]:hover, QPushButton#fileReceiveStart[busy="true"]:hover { background: #a7301f; border-color: #a7301f; }
+QProgressBar#fileTransferProgress, QProgressBar#fileReceiveProgress { border: 1px solid #a9b5c9; border-radius: 5px; background: #f4f6fa; text-align: center; color: #182334; }
+QProgressBar#fileTransferProgress::chunk, QProgressBar#fileReceiveProgress::chunk { background: #1d4ed8; border-radius: 4px; margin: 1px; }
+QPushButton#bridgeButton { background: #1d4ed8; border-color: #1a45c0; color: #ffffff; font-size: 12px; font-weight: 600; }
+QPushButton#bridgeButton:hover { background: #163fb3; border-color: #163fb3; }
+QPushButton#bridgeButton[open="true"] { background: #c0392b; border-color: #a7301f; }
+QPushButton#bridgeButton[open="true"]:hover { background: #a7301f; border-color: #a7301f; }
+QPushButton#endpointAction { background: #1d4ed8; border-color: #1a45c0; color: #ffffff; font-size: 12px; font-weight: 600; }
+QPushButton#endpointAction:hover { background: #163fb3; border-color: #163fb3; }
+QPushButton#endpointAction:disabled { background: #b7c5e6; border-color: #a8b8dd; color: #f0f3fa; }
+QPushButton#endpointAction[open="true"] { background: #c0392b; border-color: #a7301f; }
+QPushButton#endpointAction[open="true"]:hover { background: #a7301f; border-color: #a7301f; }
+/* 等待自动恢复：黄色，点击取消本次等待。 */
+QPushButton#endpointAction[recovering="true"] { background: #facc15; border-color: #a16207; color: #713f12; }
+QPushButton#endpointAction[recovering="true"]:hover { background: #fde047; border-color: #854d0e; color: #713f12; }
+QPushButton#endpointAction[simple="true"] { min-width: 96px; font-size: 13px; font-weight: 700; }
+QLabel[simpleCaption="true"] { font-weight: 600; }
+QPushButton#bridgeButton:disabled { background: #b7c5e6; border-color: #a8b8dd; color: #f0f3fa; }
+QToolButton::menu-indicator { width: 0px; }
+QToolButton#advancedToggle { border: none; background: transparent; color: #647590; padding: 1px 2px; }
+QToolButton#advancedToggle:hover { color: #3465d5; background: transparent; }
+QToolButton#advancedToggle:checked { color: #3465d5; background: transparent; }
+QWidget#advancedPanel { background: #f1f4fa; border-top: 1px solid #dde3ed; }
+QLineEdit, QComboBox, QSpinBox { background: #ffffff; border: 1px solid #a9b5c9; border-radius: 4px; padding: 2px 6px; min-height: 16px; selection-background-color: #1d4ed8; selection-color: #ffffff; }
+/* 内嵌编辑框位于外层已经算好的编辑区里。再继承通用输入框的边框、内边距和最小高度，
+   下拉框会把短值向左裁掉，数字框还会比下拉框高出一截，串口行就比 TCP/UDP 矮。 */
+QComboBox QLineEdit, QSpinBox QLineEdit { background: transparent; border: none; border-radius: 0; padding: 0; min-height: 0; }
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border-color: #76869f; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: #1d4ed8; }
+QLineEdit[invalid="true"], QComboBox[invalid="true"], QSpinBox[invalid="true"] { border-color: #c0392b; background: #fdf4f3; }
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background: #eceff5; color: #7a8599; border-color: #c3ccda; }
+QComboBox { padding-right: 20px; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 18px; border: none; }
+QComboBox::down-arrow { image: url(:/icons/chevron-down.xpm); width: 10px; height: 6px; }
+QComboBox QAbstractItemView { background: white; selection-background-color: #1d4ed8; selection-color: #ffffff; border: 1px solid #a9b5c9; outline: none; }
+QPlainTextEdit { background: #ffffff; border: 1px solid #a9b5c9; border-radius: 5px; padding: 9px; selection-background-color: #1d4ed8; selection-color: #ffffff; }
+QCheckBox { spacing: 4px; color: #1f2a3d; }
+/* 依赖项关掉时选项要看得出置灰：字色与置灰按钮、输入框同一档。 */
+QCheckBox:disabled, QRadioButton:disabled { color: #7a8599; }
+/* 勾选态必须是"看得见的勾"而不是一块纯色块：用户反馈只填蓝底时分不清有没有勾上。
+   勾画成三段折线的 SVG 内联图（data URI），随底色一起缩放，不依赖外部资源。 */
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #8b99b0; border-radius: 3px; background: #ffffff; }
+QCheckBox::indicator:hover { border-color: #1d4ed8; }
+QCheckBox::indicator:checked {
+    background: #1d4ed8;
+    border-color: #1a45c0;
+    image: url(:/icons/check-white.svg);
+}
+QCheckBox::indicator:checked:hover { background: #163fb3; }
+QCheckBox::indicator:disabled { background: #eceff5; border-color: #c3ccda; }
+/* 置灰但勾着的框：底色换成浅蓝灰并留着白勾。只写上一条的话浅灰底会盖掉勾选的蓝底，
+   白勾落在浅灰上看不见，勾着的框像没勾。必须排在上一条之后。 */
+QCheckBox::indicator:checked:disabled { background: #9fb1da; border-color: #8fa2cf; image: url(:/icons/check-white.svg); }
+/* 批量发送进度（用户钦定：要能看出"发到哪一条了"）。勾选状态用**颜色**区分：
+   琥珀 = 正在发送这一条，绿色 = 这一轮已经发过。两者都只在勾选态上覆盖底色，
+   白色勾始终保留——"发了没发"和"勾没勾"是两个维度，不能靠有没有勾来判断。
+   色值刻意避开 RX 的 #047857，免得在监视区旁边被读成"接收"。 */
+QCheckBox[sendState="sending"]::indicator:checked { background: #f59e0b; border-color: #b45309; }
+QCheckBox[sendState="sent"]::indicator:checked { background: #059669; border-color: #036c50; }
+/* 正在发送的那一行，发送按钮换成与「扩展」同一套琥珀，视线不必来回找。 */
+QPushButton[sending="true"] { background: #fbbf24; border-color: #b45309; color: #7a3f00; font-size: 12px; font-weight: 600; }
+QPushButton[sending="true"]:hover { background: #f5b016; border-color: #92400e; color: #5c2f00; }
+QWidget#BridgeRow { background: #eef2f9; }
+QSplitter::handle { background: transparent; }
+/* 监视区卡片与发送区卡片之间的缝：两张卡片各有 1px 边框，6px 已经足够分开，
+   再宽就成了"两块板子中间空一块"（用户反馈区域之间要窄一些）。 */
+QSplitter::handle:vertical { height: 6px; }
+QSplitter::handle:horizontal { width: 4px; }
+QSplitter::handle:hover { background: #d8e3f7; }
+/* 状态栏里所有文字**统一字号**：原来只有 StatusNote 写了 12px、其余继承默认字号。
+   按容器统一下发，新增标签自动跟随。凡是下面再写 font-weight 的规则，必须把
+   font-size 一起写上——Qt 只写字重时会把字号清回默认。 */
+QStatusBar QLabel { font-size: 11px; }
+QStatusBar { background: #ffffff; border-top: 1px solid #d5deea; min-height: 26px; }
+QStatusBar::item { border: none; }
+QFrame#StatusSep { background: #d5deea; border: none; }
+QWidget#EndpointChip { background: #f4f6fa; border: 1px solid #e1e7f0; border-radius: 4px; }
+QFrame#StatusDot { background: #94a2b8; border: none; border-radius: 3px; }
+QFrame#StatusDot[state="open"] { background: #047857; }
+QFrame#StatusDot[state="opening"] { background: #d97706; }
+QFrame#StatusDot[state="closed"] { background: #94a2b8; }
+QFrame#StatusDot[state="error"] { background: #c0392b; }
+QFrame#StatusDot[state="warning"] { background: #b45309; }
+/* 状态栏动作统一浅底、字号和交互反馈，包含 CLI。 */
+QWidget[statusActionContainer="true"] { background: #f4f6fa; border: 1px solid #e1e7f0; border-radius: 4px; }
+QStatusBar QToolButton[statusAction="true"] {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 0 2px;
+    margin: 0;
+    min-height: 0;
+    min-width: 0;
+    font-size: 11px;
+    color: #3d4c66;
+}
+QStatusBar QToolButton#stayOnTop, QStatusBar QToolButton#colorScheme { padding: 0; }
+QStatusBar QToolButton[statusAction="true"]:hover {
+    background: #e8eefb;
+    border-color: transparent;
+    color: #14326f;
+}
+QStatusBar QToolButton[statusAction="true"]:pressed,
+QStatusBar QToolButton[statusAction="true"]:checked {
+    background: #d7e2f7;
+    border-color: transparent;
+    color: #14326f;
+}
+QLabel#StatusKey, QLabel#StatusKeyRx, QLabel#StatusKeyTx, QLabel#StatusKeyDrop, QLabel#EndpointName {
+    font-size: 11px;
+    font-weight: 600;
+}
+QLabel#StatusKey { color: #5c6880; }
+QLabel#StatusKeyRx { color: #047857; }
+QLabel#StatusKeyTx { color: #1d4ed8; }
+QLabel#StatusKeyDrop, QLabel#DropStatus { color: #c0392b; }
+QLabel#EndpointName { color: #182334; }
+QLabel#RxStatus, QLabel#TxStatus { color: #182334; font-size: 11px; font-weight: 600; }
+QLabel#DropStatus { font-size: 11px; font-weight: 600; }
+QLabel#StatusRate, QLabel#TrafficStatus, QLabel#RouteStatus, QLabel#EndpointState { color: #5c6880; }
+QLabel#RouteStatus[active="true"] { color: #1d4ed8; font-size: 11px; font-weight: 600; }
+QMenu { background: white; border: 1px solid #a9b5c9; padding: 4px; }
+QMenu::item { padding: 4px 14px; }
+QMenu::item:selected { background: #d3e0fa; color: #14326f; }
+QMenu::item:disabled { color: #9aa6b8; }
+/* 只写 QMenu::item 时，分隔线会被当成普通条目，高度被内容撑没，横线看不见。 */
+QMenu::separator { height: 1px; background: #d3dbe8; margin: 4px 8px; }
+QToolTip { color: #f4f6fa; background: #26324a; border: 1px solid #26324a; padding: 5px; }
+QScrollBar:vertical { background: #e4eaf4; width: 9px; margin: 0; }
+QScrollBar::handle:vertical { background: #94a2b8; min-height: 30px; border-radius: 4px; }
+QScrollBar::handle:vertical:hover { background: #76869f; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: #e4eaf4; height: 9px; margin: 0; }
+QScrollBar::handle:horizontal { background: #94a2b8; min-width: 30px; border-radius: 4px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+
+/* 过滤条（监视区第二行）：竖线用与端点分隔线同一族的浅灰；chip 用主色浅底，
+   和工具条按钮区分开——它是"条件标签"，不是动作。 */
+QFrame#FilterDivider { color: #d9e0ea; max-width: 1px; }
+/* 常驻顶栏的方向 / 显示开关 与 条件条上的匹配选项、重新过滤：
+   图标 + 文案，左右内边距比通用按钮收紧 3px，一行里唯一"可以再挤一点"的元素。 */
+QPushButton#filterRx, QPushButton#filterTx,
+QPushButton#viewPureData, QPushButton#viewHexEcho, QPushButton#viewLineWrap,
+QPushButton#filterCaseSensitive, QPushButton#filterRegex,
+QPushButton#filterRebuild { padding: 2px 6px; }
+
+/* 指令面板样式 */
+CommandPanel { background: #ffffff; border-left: 1px solid #c8d1e0; }
+CommandPanel QTableWidget {
+    background: #ffffff;
+    border: 1px solid #c8d1e0;
+    border-radius: 5px;
+    gridline-color: #e4eaf4;
+}
+CommandPanel QTableWidget::item {
+    padding: 0px;  /* 移除 padding，让 cellWidget 能正确定位 */
+    color: #182334;
+}
+CommandPanel QTableWidget::item:selected {
+    background: #d3e0fa;
+    color: #14326f;
+}
+CommandPanel QHeaderView::section {
+    background: #f4f6fa;
+    border: none;
+    border-right: 1px solid #e4eaf4;
+    border-bottom: 1px solid #c8d1e0;
+    padding: 4px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #5c6880;
+}
+CommandPanel QPushButton#primaryButton {
+    background: #1d4ed8;
+    border-color: #1a45c0;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+}
+CommandPanel QPushButton#primaryButton:hover {
+    background: #163fb3;
+    border-color: #163fb3;
+}
+CommandPanel QTabWidget::pane {
+    background: #ffffff;
+    border: 1px solid #c8d1e0;
+    border-radius: 5px;
+    top: -1px;
+}
+CommandPanel QTabBar::tab {
+    background: #f4f6fa;
+    border: 1px solid #c8d1e0;
+    border-bottom: none;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    padding: 3px 10px;
+    margin-right: 2px;
+    font-size: 12px;
+    color: #5c6880;
+}
+CommandPanel QTabBar::tab:selected {
+    background: #ffffff;
+    color: #1d4ed8;
+    font-size: 12px;
+    font-weight: 600;
+    border-bottom: 2px solid #1d4ed8;
+}
+CommandPanel QTabBar::tab:hover:!selected {
+    background: #e8eefb;
+    color: #14326f;
+}
+SendPanel QTabWidget::pane {
+    border: none;
+    background: transparent;
+    top: 0px;
+}
+/* 与暗色表同一条：页签之间的空隙铺卡片色，不透调色板。 */
+SendPanel QTabBar {
+    background: #ffffff;
+    border: none;
+}
+SendPanel QTabBar::tab {
+    background: #f4f6fa;
+    border: 1px solid #c8d1e0;
+    border-bottom: none;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    padding: 2px 10px;
+    margin-right: 2px;
+    font-size: 12px;
+    color: #5c6880;
+}
+SendPanel QTabBar::tab:selected {
+    background: #ffffff;
+    color: #1d4ed8;
+    font-size: 12px;
+    font-weight: 600;
+    border-bottom: 2px solid #1d4ed8;
+}
+SendPanel QTabBar::tab:hover:!selected {
+    background: #e8eefb;
+    color: #14326f;
+}
+
+/* 弹窗不在代码里再写一套浅色。消息框、输入框、导出框都吃这里，跟主界面一起换。
+   标签必须写透明底：QMessageBox 的说明文字默认会铺一块跟按钮一样的底。 */
+QMessageBox, QInputDialog, QDialog {
+    background: #ffffff;
+    color: #182334;
+}
+QMessageBox QLabel, QInputDialog QLabel {
+    color: #182334;
+    background: transparent;
+}
+QDialog QPushButton { min-width: 70px; padding: 2px 12px; }
+QDialog QPushButton:default {
+    background: #1d4ed8;
+    border-color: #1a45c0;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+}
+QDialog QPushButton:default:hover { background: #163fb3; border-color: #163fb3; }
+QListWidget {
+    background: #ffffff;
+    color: #182334;
+    border: 1px solid #a9b5c9;
+    border-radius: 5px;
+}
+QListWidget::item { padding: 4px 8px; }
+QListWidget::item:hover { background: #e8eefb; }
+QListWidget::item:selected { background: #d3e0fa; color: #14326f; }
+/* 指令行的拖动手柄。颜色放在样式表里，深色表换一份，不要在代码里写死浅灰。 */
+QLabel#commandDragHandle { color: #8a94a6; background: #f1f5f9; }
+/* 单选钮与滑块：与勾选框同一套主色语义（常态 / 悬停 / 选中 / 禁用）。
+   选中的单选钮用径向渐变画：底是主色，中心一粒「主色上的字色」圆点。 */
+QRadioButton { spacing: 4px; }
+QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid #8b99b0; border-radius: 8px; background: #ffffff; }
+QRadioButton::indicator:hover { border-color: #1d4ed8; }
+QRadioButton::indicator:checked { background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5, stop: 0 #ffffff, stop: 0.36 #ffffff, stop: 0.42 #1d4ed8, stop: 1 #1d4ed8); border-color: #1a45c0; }
+QRadioButton::indicator:checked:hover { background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5, stop: 0 #ffffff, stop: 0.36 #ffffff, stop: 0.42 #163fb3, stop: 1 #163fb3); border-color: #163fb3; }
+QRadioButton::indicator:disabled { background: #eceff5; border-color: #c3ccda; }
+QRadioButton::indicator:checked:disabled { background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5, stop: 0 #ffffff, stop: 0.36 #ffffff, stop: 0.42 #9fb1da, stop: 1 #9fb1da); border-color: #8fa2cf; }
+QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: #c8d1e0; }
+QSlider::sub-page:horizontal { background: #1d4ed8; border-radius: 2px; }
+QSlider::handle:horizontal { width: 14px; margin: -5px 0; border: 1px solid #1a45c0; border-radius: 8px; background: #1d4ed8; }
+QSlider::handle:horizontal:hover { background: #163fb3; border-color: #163fb3; }
+QSlider::groove:horizontal:disabled { background: #e4eaf4; }
+QSlider::sub-page:horizontal:disabled { background: #b7c5e6; }
+QSlider::handle:horizontal:disabled { background: #b7c5e6; border-color: #a8b8dd; }

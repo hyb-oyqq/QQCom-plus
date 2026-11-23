@@ -443,6 +443,8 @@ PortSelectorWidget::PortSelectorWidget(QWidget *parent) : QWidget(parent)
         refreshThemeIcons();
         updateAdvancedToggle();
     });
+    // 动作按钮的字形在主色底上取主色上的字色，换主色要重画。
+    connect(AppTheme::instance(), &AppTheme::accentChanged, this, [this] { updateActionLabels(); });
     updateAdvancedToggle();
 
     // 自动恢复是连接行为，常驻主行，不跟组帧参数藏在高级区。
@@ -736,7 +738,9 @@ void PortSelectorWidget::updateActionLabels()
 {
     const int kind = m_type->currentData().toInt();
     m_action->setText(m_recovering ? tr("等待中") : portActionName(kind, m_open, m_connecting));
-    m_action->setIcon(actionStateIcon(portActionIconName(kind, m_open), ActionIconSize));
+    // 红（已打开）和黄（等待恢复）是固定色，字形保持白；只有蓝色（主色）底的字形随主色。
+    m_action->setIcon(actionStateIcon(portActionIconName(kind, m_open), ActionIconSize,
+        !m_open && !m_recovering));
     // Blue invites the connect action; red marks the one that tears it down.
     // 等待恢复还没连上，用琥珀，不跟已打开的红停混在一起。
     m_action->setProperty("open", m_open);

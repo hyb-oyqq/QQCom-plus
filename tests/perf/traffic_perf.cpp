@@ -9,6 +9,7 @@
 // 第 5 个参数 >0 时追加"视图投影基准"：量把 K 行重新渲染进文本框要多久，
 // 显示设置/过滤条件"立即作用于已有内容"的代价就是它。
 #include "mainwindow.h"
+#include "ui/common/apptheme.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/traffic/traffictextview.h"
 
@@ -85,8 +86,7 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     QApplication::setStyle("Fusion");
-    QFile style(QStringLiteral(":/styles/workbench.qss"));
-    if (style.open(QIODevice::ReadOnly)) qApp->setStyleSheet(QString::fromUtf8(style.readAll()));
+    qApp->setStyleSheet(AppTheme::defaultStyleSheet(false));
 
     const int payloadBytes = argc > 1 ? std::atoi(argv[1]) : 1024;
     const int batchSize = argc > 2 ? std::atoi(argv[2]) : 20;

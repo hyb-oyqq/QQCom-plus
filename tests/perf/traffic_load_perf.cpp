@@ -1,5 +1,6 @@
 // 有换行的百万行历史 + 跨线程逐条投递；独立临时偏好与日志，不读取用户配置。
 // 参数：历史条数、每秒速率、持续秒数、载荷字节数、记录开关。
+#include "ui/common/apptheme.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "persistence/preferencesstore.h"
 #include "app/endpointruntime.h"
@@ -129,8 +130,7 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     QApplication::setStyle("Fusion");
-    QFile style(":/styles/workbench.qss");
-    if (style.open(QIODevice::ReadOnly)) app.setStyleSheet(QString::fromUtf8(style.readAll()));
+    app.setStyleSheet(AppTheme::defaultStyleSheet(false));
     const int history = argc > 1 ? std::atoi(argv[1]) : 1000000;
     const int rate = argc > 2 ? std::atoi(argv[2]) : 10000;
     const int seconds = argc > 3 ? std::atoi(argv[3]) : 10;

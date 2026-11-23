@@ -24,6 +24,7 @@
 #include <QDateTime>
 #include <QEvent>
 #include <QFile>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -1221,7 +1222,10 @@ void MainWindow::restoreSavedColorScheme()
     // 必须和窗口用同一个 PreferencesStore 路径：配色只写在 preferences.ini 里。
     // 首次启动时这里会先复制原 QQCom 的配置，迁移过来的配色同样在建窗口前生效。
     // 复制失败的提示随这个临时对象一起取消，由窗口自己的 PreferencesStore 重试并提示。
-    const PreferencesStore preferences;
+    PreferencesStore preferences;
+    // 主色与背景图先记下，随后的样式表套用一次到位。背景图文件被删或移走时按无图处理。
+    const Appearance::Settings appearance = Appearance::load(&preferences);
+    AppTheme::setAppearance(appearance, QFileInfo::exists(appearance.background));
     const QString saved = preferences.value(QStringLiteral("window/colorScheme")).toString();
     // 跟随系统是默认模式，不需要钉住。
     if (saved == QLatin1String("light") || saved == QLatin1String("dark"))

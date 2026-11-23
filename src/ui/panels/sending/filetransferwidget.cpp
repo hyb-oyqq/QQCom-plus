@@ -173,6 +173,8 @@ FileTransferWidget::FileTransferWidget(QWidget *host) : QObject(host)
     connect(m_service, &FileTransferService::transferFailed, this,
         [this](const QString &text) { setStatus(tr("失败：%1").arg(text)); });
     connect(m_service, &FileTransferService::busyChanged, this, [this](bool) { updateControls(); });
+    // 开始按钮的字形在主色底上取主色上的字色，换主色要重画。
+    connect(AppTheme::instance(), &AppTheme::accentChanged, this, [this] { updateControls(); });
 
     const auto armDigestTimer = [this](QTimer **slot, Page *page) {
         auto *timer = new QTimer(this);
@@ -823,11 +825,12 @@ void FileTransferWidget::updatePage(Page *page)
     page->afterDelay->setEnabled(!busy);
     const QString idleText = page->sending ? tr("发送文件") : tr("接收文件");
     page->startButton->setText(busy ? tr("停止") : idleText);
+    // 忙碌时按钮是固定的红，字形保持白；空闲时是主色底，字形随主色。
     page->startButton->setIcon(actionStateIcon(
         busy ? QStringLiteral(":/icons/stop.svg")
              : (page->sending ? QStringLiteral(":/icons/file-upload.svg")
                               : QStringLiteral(":/icons/file-download.svg")),
-        GlyphSize));
+        GlyphSize, !busy));
     page->startButton->setEnabled(busy || (ready && hasPath));
     if (page->startButton->property("busy").toBool() != busy) {
         page->startButton->setProperty("busy", busy);

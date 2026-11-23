@@ -28,21 +28,24 @@ inline QPixmap tintedPixmap(const QString &path, const QColor &color, int size)
     return pixmap;
 }
 
-// Glyphs on coloured buttons: white while enabled, which sits on the blue and the red
-// stylesheet backgrounds alike, and the stylesheet's disabled text colour when disabled.
-// Cached per path and size so frequent updates do not re-rasterise the SVGs.
-inline QIcon actionStateIcon(const QString &path, int size)
+// 彩色按钮上的字形。onAccentBackground 为真（默认）时按钮底是主色：字形取主色上的字色
+// （白，主色很浅时是深色），置灰时取禁用字色，都随当前主色与明暗派生。为假时按钮底是
+// 固定的红（打开 / 忙碌）或黄（等待恢复），字形仍是白和样式表里的浅灰，不随主色变。
+// 按颜色缓存，频繁刷新不会重新栅格化 SVG；换主色后取到的是新颜色的那一份。
+inline QIcon actionStateIcon(const QString &path, int size, bool onAccentBackground = true)
 {
     static QHash<QString, QIcon> cache;
-    const QString key = QString::number(size) + QLatin1Char('/') + path;
+    const QColor normal = onAccentBackground ? AppTheme::onAccent() : QColor(QStringLiteral("#ffffff"));
+    const QColor disabled = onAccentBackground ? AppTheme::accentPalette().onAccentDisabled
+                                               : QColor(QStringLiteral("#f0f3fa"));
+    const QString key = QString::number(size) + QLatin1Char('/') + path + QLatin1Char('/')
+        + normal.name() + QLatin1Char('/') + disabled.name();
     const auto found = cache.constFind(key);
     if (found != cache.constEnd()) return found.value();
     QIcon icon;
     for (const int scale : {1, 2}) {
-        icon.addPixmap(tintedPixmap(path, QColor(QStringLiteral("#ffffff")), size * scale),
-                       QIcon::Normal);
-        icon.addPixmap(tintedPixmap(path, QColor(QStringLiteral("#f0f3fa")), size * scale),
-                       QIcon::Disabled);
+        icon.addPixmap(tintedPixmap(path, normal, size * scale), QIcon::Normal);
+        icon.addPixmap(tintedPixmap(path, disabled, size * scale), QIcon::Disabled);
     }
     cache.insert(key, icon);
     return icon;
@@ -60,9 +63,11 @@ inline QColor checkedInk()
     return AppTheme::isDark() ? QColor(QStringLiteral("#fef3c7")) : QColor(QStringLiteral("#7a3f00"));
 }
 
+// 主色做字形或边线时的颜色：随主色和明暗派生（默认主色浅色 #1d4ed8、深色 #8eb6ff），
+// 太浅或太暗的主色已在调色板里提到与面板底足够的对比度。
 inline QColor accentInk()
 {
-    return AppTheme::isDark() ? QColor(QStringLiteral("#8eb6ff")) : QColor(QStringLiteral("#1d4ed8"));
+    return AppTheme::accentInk();
 }
 
 // Glyphs on light surfaces such as combo items: the stylesheet's muted text colour.

@@ -67,6 +67,7 @@
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOption>
+#include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -236,6 +237,15 @@ CliReply cliProcess(const QStringList &arguments, const QString &directory,
     const auto bytes = process.readAllStandardOutput();
     return {process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1,
         QJsonDocument::fromJson(bytes).object(), bytes + process.readAllStandardError()};
+}
+
+// 取样式表里一条规则（选择器在行首）的原文，找不到返回空串。
+QString styleRule(const QString &sheet, const QString &selector)
+{
+    const int at = sheet.indexOf(QLatin1Char('\n') + selector + QStringLiteral(" {"));
+    if (at < 0) return QString();
+    const int end = sheet.indexOf(QLatin1Char('}'), at);
+    return sheet.mid(at, end - at + 1);
 }
 
 } // namespace
@@ -2959,10 +2969,8 @@ private slots:
         // 动态属性改了但没重新 polish）都是一样的白干，而屏幕上就是没变色。
         // 所以这里**真的把它画出来看**：临时装上应用样式表，取勾选框指示器的像素。
         // （测试进程默认不带样式表，因为 QSS 是 main.cpp 装的。）
-        QFile qss(QStringLiteral(":/styles/workbench.qss"));
-        QVERIFY(qss.open(QIODevice::ReadOnly));
         const QString previousStyle = qApp->styleSheet();
-        qApp->setStyleSheet(QString::fromUtf8(qss.readAll()));
+        qApp->setStyleSheet(AppTheme::defaultStyleSheet(false));
 
         // 指示器在勾选框左侧 16×16；按"这个区域里最饱和的那个像素"取色，
         // 比盯死某个坐标稳（不同 DPI 下居中留白会变）。
@@ -3952,6 +3960,8 @@ private slots:
         // 外观是进程级单例。某个用例切到暗色后若没切回来，后面按浅色像素断言的用例会整片失败。
         if (AppTheme::mode() != AppTheme::Mode::Light)
             AppTheme::setMode(AppTheme::Mode::Light);
+        // 主色与背景同样是进程级状态：某个用例换了主色后不还原，后面的像素断言会跟着变色。
+        AppTheme::setAppearance(Appearance::Settings{}, false);
     }
 
     void portDraftsRemainIndependent()
@@ -7554,10 +7564,8 @@ private slots:
     // 行号和正文必须落在同一条基线上。垂直居中会让号比正文高出一截。
     void lineNumbersShareTheTextBaseline()
     {
-        QFile styleFile(QStringLiteral(":/styles/workbench.qss"));
-        QVERIFY(styleFile.open(QIODevice::ReadOnly));
         const QString previousStyle = qApp->styleSheet();
-        qApp->setStyleSheet(QString::fromUtf8(styleFile.readAll()));
+        qApp->setStyleSheet(AppTheme::defaultStyleSheet(false));
 
         QWidget host;
         host.setAttribute(Qt::WA_DontShowOnScreen);
@@ -9354,10 +9362,8 @@ private slots:
         QCOMPARE(logHints->parentWidget(), framingControls);
         QCOMPARE(keepBoundary->parentWidget(), framingControls);
         // 标签与输入框同一字号。Muted 是 11px，组帧行不能再用它。
-        QFile framingStyle(QStringLiteral(":/styles/workbench.qss"));
-        QVERIFY(framingStyle.open(QIODevice::ReadOnly));
         const QString previousFramingStyle = qApp->styleSheet();
-        qApp->setStyleSheet(QString::fromUtf8(framingStyle.readAll()));
+        qApp->setStyleSheet(AppTheme::defaultStyleSheet(false));
         const auto framingLabels = selector->findChild<QWidget *>(QStringLiteral("framingPanel"))
                                        ->findChildren<QLabel *>();
         QVERIFY(!framingLabels.isEmpty());
@@ -10749,6 +10755,208 @@ private slots:
         // 白字能用的主色：禁用字仍是原来的字面值，默认主色不受影响。
         const Appearance::AccentPalette pink = Appearance::accentPalette(QColor(QStringLiteral("#db2777")), false);
         QCOMPARE(pink.onAccentDisabled.name(), QStringLiteral("#f0f3fa"));
+    }
+
+    // 默认主色、无背景图时，填好的样式表必须与基准文件逐字相同：外观自定义不能让老界面变样。
+    // 基准 = 改模板之前的两份 qss 原文 + 单选钮/滑块规则（QFINDTESTDATA 按源文件所在目录找）。
+    void defaultStyleSheetMatchesFixture()
+    {
+        for (const bool dark : {false, true}) {
+            const QString path = QFINDTESTDATA(dark ? "fixtures/workbench-default-dark.qss"
+                                                    : "fixtures/workbench-default-light.qss");
+            QVERIFY2(!path.isEmpty(), "找不到样式表基准文件");
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QString fixture = QString::fromUtf8(file.readAll());
+            const QString filled = AppTheme::defaultStyleSheet(dark);
+            QVERIFY(!filled.contains(QLatin1Char('@')));
+            QVERIFY(filled == fixture);
+            QVERIFY(AppTheme::styleSheet(dark, Appearance::Settings{}, false) == filled);
+            // 没选图时，放置方式不应改变样式表。
+            Appearance::Settings window;
+            window.placement = Appearance::Placement::Window;
+            QVERIFY(AppTheme::styleSheet(dark, window, false) == filled);
+        }
+    }
+
+    // 主色只落在主色家族的规则里：端口身份色、清空红、等待黄、勾选黄、TX 状态色都不动。
+    void accentReachesOnlyAccentRules()
+    {
+        Appearance::Settings pink;
+        pink.accent = QColor(QStringLiteral("#db2777"));
+        const QStringList fixedSelectors{
+            QStringLiteral("QLabel#EndpointBadge"),
+            QStringLiteral("QLabel#EndpointBadge[port=\"A\"]"),
+            QStringLiteral("QLabel#EndpointBadge[port=\"B\"]"),
+            QStringLiteral("QPushButton#clearTraffic"),
+            QStringLiteral("QPushButton#clearTraffic:hover"),
+            QStringLiteral("QPushButton#endpointAction[recovering=\"true\"]"),
+            QStringLiteral("QPushButton#endpointAction[recovering=\"true\"]:hover"),
+            QStringLiteral("QPushButton:checked"),
+            QStringLiteral("QPushButton:checked:hover"),
+            QStringLiteral("QLabel#StatusKeyTx"),
+            QStringLiteral("QLabel#RouteStatus[active=\"true\"]"),
+            QStringLiteral("QToolButton#advancedToggle:checked")};
+        for (const bool dark : {false, true}) {
+            const QString base = AppTheme::defaultStyleSheet(dark);
+            const QString custom = AppTheme::styleSheet(dark, pink, false);
+            QVERIFY(custom.contains(QStringLiteral("#db2777")));
+            QVERIFY(custom != base);
+            QVERIFY(!custom.contains(QLatin1Char('@')));
+            for (const QString &selector : fixedSelectors) {
+                const QString fixedRule = styleRule(base, selector);
+                QVERIFY2(!fixedRule.isEmpty(), qPrintable(QStringLiteral("找不到规则 ") + selector));
+                QCOMPARE(styleRule(custom, selector), fixedRule);
+            }
+            // 主色家族的规则确实换了。
+            QVERIFY(styleRule(custom, QStringLiteral("QPushButton#PrimaryButton")).contains(QStringLiteral("#db2777")));
+            QVERIFY(styleRule(custom, QStringLiteral("QCheckBox::indicator:checked")).contains(QStringLiteral("#db2777")));
+            QVERIFY(styleRule(custom, QStringLiteral("QRadioButton::indicator:checked")).contains(QStringLiteral("#db2777")));
+            QVERIFY(styleRule(custom, QStringLiteral("QSlider::sub-page:horizontal")).contains(QStringLiteral("#db2777")));
+        }
+    }
+
+    // Review Focus 3：很浅的主色，主按钮字和勾选框的勾变成深色，仍看得清。
+    void paleAccentUsesDarkInk()
+    {
+        AppTheme::setMode(AppTheme::Mode::Light);
+        Appearance::Settings pale;
+        pale.accent = QColor(QStringLiteral("#fde68a"));
+        AppTheme::setAppearance(pale, false);
+        QCOMPARE(AppTheme::onAccent().name(), QStringLiteral("#111827"));
+        QVERIFY(qApp->styleSheet().contains(QStringLiteral("check-dark.svg")));
+        QVERIFY(!qApp->styleSheet().contains(QStringLiteral("check-white.svg")));
+
+        QPushButton primary(QStringLiteral("发  送"));
+        primary.setObjectName(QStringLiteral("PrimaryButton"));
+        primary.resize(120, 28);
+        const QImage shot = primary.grab().toImage();
+        QVERIFY(!shot.isNull());
+        int darkest = 255;
+        for (int y = 0; y < shot.height(); ++y)
+            for (int x = 0; x < shot.width(); ++x)
+                darkest = qMin(darkest, shot.pixelColor(x, y).lightness());
+        QVERIFY2(darkest < 80, qPrintable(QStringLiteral("最暗像素亮度 %1").arg(darkest)));
+    }
+
+    // 主色改变要通知图标使用者重染；同值再设不重复通知。
+    void accentChangeRepaintsIcons()
+    {
+        AppTheme::setMode(AppTheme::Mode::Light);
+        QSignalSpy changes(AppTheme::instance(), &AppTheme::accentChanged);
+        Appearance::Settings green;
+        green.accent = QColor(QStringLiteral("#059669"));
+        AppTheme::setAppearance(green, false);
+        QCOMPARE(changes.count(), 1);
+        QCOMPARE(AppTheme::accentInk().name(), QStringLiteral("#059669"));
+        QCOMPARE(AppTheme::accent().name(), QStringLiteral("#059669"));
+        AppTheme::setAppearance(green, false);
+        QCOMPARE(changes.count(), 1);
+        // 只改背景相关设置不改主色：不发信号。
+        green.placement = Appearance::Placement::Window;
+        AppTheme::setAppearance(green, true);
+        QCOMPARE(changes.count(), 1);
+        QVERIFY(AppTheme::backgroundShown());
+        AppTheme::setAppearance(Appearance::Settings{}, false);
+        QCOMPARE(changes.count(), 2);
+        QCOMPARE(AppTheme::accentInk().name(), QStringLiteral("#1d4ed8"));
+    }
+
+    // 有背景图时，面板底色带 alpha，窗口与数据区按放置方式变透明；其余保持不透明。
+    void backgroundTokensMakeSurfacesTranslucent()
+    {
+        Appearance::Settings window;
+        window.placement = Appearance::Placement::Window;
+        window.panelOpacity = 55;
+        const QString opaque = AppTheme::defaultStyleSheet(false);
+        const QString onWindow = AppTheme::styleSheet(false, window, true);
+        const QString translucent = QStringLiteral("background: rgba(255, 255, 255, 140)");
+        QVERIFY(styleRule(onWindow, QStringLiteral("QWidget#Surface")).contains(translucent));
+        QVERIFY(styleRule(onWindow, QStringLiteral("QFrame#EndpointBar")).contains(translucent));
+        QVERIFY(styleRule(onWindow, QStringLiteral("CommandPanel")).contains(translucent));
+        QVERIFY(styleRule(onWindow, QStringLiteral("QStatusBar")).contains(translucent));
+        QVERIFY(styleRule(onWindow, QStringLiteral("QMainWindow, QWidget#centralwidget"))
+                    .contains(QStringLiteral("background: transparent")));
+        // 数据区在「整个窗口」时透明；发送框与字节预览仍留在不透明的共用块里。
+        QVERIFY(onWindow.contains(QStringLiteral("QPlainTextEdit#trafficText { background: transparent; }")));
+        QVERIFY(onWindow.contains(QStringLiteral("QLabel#EmptyState { background: transparent; }")));
+        QVERIFY(!onWindow.contains(QStringLiteral("QPlainTextEdit#sendEditor { background")));
+        QVERIFY(!onWindow.contains(QStringLiteral("QLabel#payloadPreview { background")));
+        QVERIFY(onWindow.contains(QStringLiteral("    background: #f4f6fa;\n    border-radius: 4px;")));
+        QVERIFY(!onWindow.contains(QLatin1Char('@')));
+
+        // 暗色面板色是 #242936。
+        QVERIFY(styleRule(AppTheme::styleSheet(true, window, true), QStringLiteral("QWidget#Surface"))
+                    .contains(QStringLiteral("rgba(36, 41, 54, 140)")));
+
+        // 仅端口栏：窗口底透明，只有端口条带 alpha，其余面板与数据区保持不透明。
+        Appearance::Settings ports = window;
+        ports.placement = Appearance::Placement::PortBar;
+        const QString onPorts = AppTheme::styleSheet(false, ports, true);
+        QVERIFY(styleRule(onPorts, QStringLiteral("QFrame#EndpointBar")).contains(translucent));
+        QVERIFY(styleRule(onPorts, QStringLiteral("QMainWindow, QWidget#centralwidget"))
+                    .contains(QStringLiteral("background: transparent")));
+        for (const char *selector : {"QWidget#Surface", "CommandPanel", "QStatusBar"})
+            QCOMPARE(styleRule(onPorts, QString::fromLatin1(selector)),
+                styleRule(opaque, QString::fromLatin1(selector)));
+        QVERIFY(!onPorts.contains(QStringLiteral("trafficText { background: transparent")));
+
+        // 仅数据区：面板和窗口底不变，监视区与空状态透明。
+        Appearance::Settings data = window;
+        data.placement = Appearance::Placement::DataArea;
+        const QString onData = AppTheme::styleSheet(false, data, true);
+        for (const char *selector : {"QWidget#Surface", "QFrame#EndpointBar", "CommandPanel", "QStatusBar",
+                 "QMainWindow, QWidget#centralwidget"})
+            QCOMPARE(styleRule(onData, QString::fromLatin1(selector)),
+                styleRule(opaque, QString::fromLatin1(selector)));
+        QVERIFY(onData.contains(QStringLiteral("QPlainTextEdit#trafficText { background: transparent; }")));
+        QVERIFY(onData.contains(QStringLiteral("QLabel#EmptyState { background: transparent; }")));
+
+        // 没有背景图（backgroundShown=false）时与默认逐字相同。
+        QVERIFY(AppTheme::styleSheet(false, window, false) == opaque);
+        QVERIFY(AppTheme::styleSheet(false, ports, false) == opaque);
+    }
+
+    // 单选钮与滑块不再吃调色板高亮，而是画出当前主色：把它们真的画出来数主色像素。
+    void radioAndSliderFollowAccent()
+    {
+        const QColor pink(QStringLiteral("#db2777"));
+        const auto accentPixels = [&pink](QWidget *widget) {
+            const QImage shot = widget->grab().toImage();
+            int count = 0;
+            for (int y = 0; y < shot.height(); ++y)
+                for (int x = 0; x < shot.width(); ++x) {
+                    const QColor c = shot.pixelColor(x, y);
+                    if (qAbs(c.red() - pink.red()) < 12 && qAbs(c.green() - pink.green()) < 12
+                        && qAbs(c.blue() - pink.blue()) < 12)
+                        ++count;
+                }
+            return count;
+        };
+        for (const AppTheme::Mode mode : {AppTheme::Mode::Light, AppTheme::Mode::Dark}) {
+            AppTheme::setMode(mode);
+            Appearance::Settings custom;
+            custom.accent = pink;
+            AppTheme::setAppearance(custom, false);
+
+            QRadioButton checked(QStringLiteral("选中"));
+            checked.setChecked(true);
+            QRadioButton unchecked(QStringLiteral("未选"));
+            QSlider slider(Qt::Horizontal);
+            slider.setRange(0, 100);
+            slider.setValue(100);
+            slider.resize(120, 24);
+            // 选中的单选钮指示器是一块主色圆，未选中的没有。
+            QVERIFY(accentPixels(&checked) > 20);
+            QCOMPARE(accentPixels(&unchecked), 0);
+            // 滑块拉满：左侧已走过的轨道与手柄都是主色。
+            QVERIFY(accentPixels(&slider) > 100);
+
+            // 默认主色下这两个控件仍是默认蓝，不吃粉色。
+            AppTheme::setAppearance(Appearance::Settings{}, false);
+            QCOMPARE(accentPixels(&checked), 0);
+            QCOMPARE(accentPixels(&slider), 0);
+        }
     }
 
     void settingsSchemePreviewAndCancel()

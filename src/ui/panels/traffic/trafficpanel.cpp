@@ -319,7 +319,8 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     // 图标随勾选态换：QPushButton 的图标状态位跟的是 pressed 不是 checked，必须手动换。
     // 展开 → 双左箭头（提示"可以往左收起"）；收起 → 双右箭头（提示"可以往右展开"）。
     const auto refreshToggleAppearance = [this](bool expanded) {
-        const QColor ink = expanded ? QColor(0xff, 0xff, 0xff) : checkedInk();
+        // 展开态按钮底是主色：字形取主色上的字色（白，主色很浅时是深色）。收起态是固定的黄。
+        const QColor ink = expanded ? AppTheme::onAccent() : checkedInk();
         const QString path = expanded ? QStringLiteral(":/icons/chevron-double-left.svg")
                                       : QStringLiteral(":/icons/chevron-double-right.svg");
         m_commandPanelToggle->setIcon(tintedIcon(path, ink, BarIconSize));
@@ -330,6 +331,9 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     };
     connect(m_commandPanelToggle, &QPushButton::toggled, this, refreshToggleAppearance);
     connect(AppTheme::instance(), &AppTheme::schemeChanged, this, [this, refreshToggleAppearance] {
+        refreshToggleAppearance(m_commandPanelToggle->isChecked());
+    });
+    connect(AppTheme::instance(), &AppTheme::accentChanged, this, [this, refreshToggleAppearance] {
         refreshToggleAppearance(m_commandPanelToggle->isChecked());
     });
     refreshToggleAppearance(m_commandPanelToggle->isChecked());

@@ -207,6 +207,10 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     m_sendButton = new QPushButton(tr("发  送"));
     m_sendButton->setObjectName("PrimaryButton");
     m_sendButton->setIcon(actionStateIcon(QStringLiteral(":/icons/send.svg"), GlyphSize));
+    // 发送按钮是主色底，字形随主色（白或深色）；换主色后重画。
+    connect(AppTheme::instance(), &AppTheme::accentChanged, m_sendButton, [this] {
+        m_sendButton->setIcon(actionStateIcon(QStringLiteral(":/icons/send.svg"), GlyphSize));
+    });
     m_sendButton->setIconSize(QSize(GlyphSize, GlyphSize));
     m_sendButton->setEnabled(false);
     m_sendButton->setToolTip(tr("端口未连接"));
@@ -279,6 +283,8 @@ SendPanel::SendPanel(QWidget *parent) : QWidget(parent)
     };
     refreshTabIcons();
     connect(AppTheme::instance(), &AppTheme::schemeChanged, this, refreshTabIcons);
+    // 选中页签图标取主色，主色换了要重染。
+    connect(AppTheme::instance(), &AppTheme::accentChanged, this, refreshTabIcons);
     root->addWidget(m_tabs, 0);
     connect(m_tabs, &QTabWidget::currentChanged, this, [this, refreshTabIcons](int) {
         refreshTabIcons();
