@@ -11,6 +11,7 @@
 #include "ui/common/endpointalertstate.h"
 #include "ui/common/endpointformat.h"
 #include "ui/common/payloadcodec.h"
+#include "ui/common/tintedicon.h"
 #include "ui/common/uimode.h"
 #include "ui/panels/commands/commandpanel.h"
 #include "ui/panels/commands/commandtablewidget.h"
@@ -10925,6 +10926,36 @@ private slots:
         // 没有背景图（backgroundShown=false）时与默认逐字相同。
         QVERIFY(AppTheme::styleSheet(false, window, false) == opaque);
         QVERIFY(AppTheme::styleSheet(false, ports, false) == opaque);
+    }
+
+    // 主色按钮上置灰的字形：主色上是白字时（含默认主色）两种明暗下都是原来的 #f0f3fa，
+    // 默认外观与改动前一致；只有主色很浅、字形改深色时才用调色板的禁用字色。
+    void disabledGlyphKeepsDefaultColourOnAccentButtons()
+    {
+        // 取字形里第一个完全不透明像素的颜色（SourceIn 着色，实心处就是着色本身）。
+        const auto glyphColour = [](QIcon::Mode mode) {
+            const QIcon icon = actionStateIcon(QStringLiteral(":/icons/send.svg"), 16);
+            const QImage image = icon.pixmap(QSize(16, 16), mode).toImage();
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    if (image.pixelColor(x, y).alpha() == 255) return image.pixelColor(x, y).rgb();
+            return QRgb(0);
+        };
+        const QRgb legacyDisabled = QColor(QStringLiteral("#f0f3fa")).rgb();
+        for (const AppTheme::Mode mode : {AppTheme::Mode::Light, AppTheme::Mode::Dark}) {
+            AppTheme::setMode(mode);
+            AppTheme::setAppearance(Appearance::Settings{}, false);
+            QCOMPARE(glyphColour(QIcon::Disabled), legacyDisabled);
+            QCOMPARE(glyphColour(QIcon::Normal), QColor(Qt::white).rgb());
+            // 白字对比不够的浅主色：深色字形，禁用字形取调色板的禁用字色。
+            Appearance::Settings pale;
+            pale.accent = QColor(QStringLiteral("#fde68a"));
+            AppTheme::setAppearance(pale, false);
+            const Appearance::AccentPalette p = Appearance::accentPalette(pale.accent, AppTheme::isDark());
+            QCOMPARE(glyphColour(QIcon::Disabled), p.onAccentDisabled.rgb());
+            QVERIFY(glyphColour(QIcon::Disabled) != legacyDisabled);
+            QCOMPARE(glyphColour(QIcon::Normal), p.onAccent.rgb());
+        }
     }
 
     // 单选钮与滑块不再吃调色板高亮，而是画出当前主色：把它们真的画出来数主色像素。

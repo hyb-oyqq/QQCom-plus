@@ -35,9 +35,14 @@ inline QPixmap tintedPixmap(const QString &path, const QColor &color, int size)
 inline QIcon actionStateIcon(const QString &path, int size, bool onAccentBackground = true)
 {
     static QHash<QString, QIcon> cache;
-    const QColor normal = onAccentBackground ? AppTheme::onAccent() : QColor(QStringLiteral("#ffffff"));
-    const QColor disabled = onAccentBackground ? AppTheme::accentPalette().onAccentDisabled
-                                               : QColor(QStringLiteral("#f0f3fa"));
+    const QColor white(QStringLiteral("#ffffff"));
+    const QColor legacyDisabled(QStringLiteral("#f0f3fa"));
+    const QColor normal = onAccentBackground ? AppTheme::onAccent() : white;
+    // 主色上是白字（含默认主色）时，置灰字形在两种明暗下都保持原来的 #f0f3fa，默认外观不变；
+    // 只有主色很浅、字形改成深色时才取调色板的禁用字色（#f0f3fa 落在近白的禁用底上看不见）。
+    const QColor disabled = onAccentBackground && normal != white
+        ? AppTheme::accentPalette().onAccentDisabled
+        : legacyDisabled;
     const QString key = QString::number(size) + QLatin1Char('/') + path + QLatin1Char('/')
         + normal.name() + QLatin1Char('/') + disabled.name();
     const auto found = cache.constFind(key);
