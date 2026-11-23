@@ -7,6 +7,7 @@
 #include "domain/receiveframing.h"
 #include "ui/appearance/accentpalette.h"
 #include "ui/appearance/appearancesettings.h"
+#include "ui/appearance/backgroundimage.h"
 #include "ui/common/apptheme.h"
 #include "ui/common/endpointalertstate.h"
 #include "ui/common/endpointformat.h"
@@ -46,6 +47,7 @@
 #include <QStatusBar>
 #include <QHash>
 #include <QImage>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QInputMethodEvent>
 #include <QLineEdit>
@@ -3963,6 +3965,10 @@ private slots:
             AppTheme::setMode(AppTheme::Mode::Light);
         // 主色与背景同样是进程级状态：某个用例换了主色后不还原，后面的像素断言会跟着变色。
         AppTheme::setAppearance(Appearance::Settings{}, false);
+        // 导入的背景图落在配置目录的 backgrounds/ 下，磁盘文件不随偏好键一起消失。
+        // 只在 QStandardPaths 测试模式下清：这时路径在 ~/.qttest 里，绝不会是真实用户的目录。
+        if (QStandardPaths::isTestModeEnabled())
+            QDir(BackgroundImage::directory()).removeRecursively();
     }
 
     void portDraftsRemainIndependent()
@@ -11549,6 +11555,277 @@ private slots:
         MainWindow again;
         showForSettings(again);
         QVERIFY(again.findChild<TrafficPanel *>()->settingsActions().autoWrap->isChecked());
+    }
+
+    // ---- 背景图片：读取、导入、填充、模糊 ----
+    void backgroundImageLoadsAndRejects()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString pngPath = dir.filePath(QStringLiteral("ok.png"));
+        QImage source(40, 20, QImage::Format_RGB32);
+        source.fill(Qt::red);
+        QVERIFY(source.save(pngPath));
+        QString error;
+        const QImage loaded = BackgroundImage::load(pngPath, &error);
+        QVERIFY(!loaded.isNull());
+        QCOMPARE(loaded.size(), QSize(40, 20));
+        QVERIFY(error.isEmpty());
+
+        const QString textPath = dir.filePath(QStringLiteral("not-an-image.png"));
+        QFile text(textPath);
+        QVERIFY(text.open(QIODevice::WriteOnly));
+        text.write("this is not an image");
+        text.close();
+        error.clear();
+        QVERIFY(BackgroundImage::load(textPath, &error).isNull());
+        QCOMPARE(error, QStringLiteral("无法读取这张图片。"));
+        error.clear();
+        QVERIFY(BackgroundImage::load(dir.filePath(QStringLiteral("missing.png")), &error).isNull());
+        QCOMPARE(error, QStringLiteral("无法读取这张图片。"));
+        QVERIFY(BackgroundImage::load(textPath, nullptr).isNull()); // error 允许为空指针
+
+        // EXIF 方向：用 Qt 的 JPEG 写入器写出带 Rotate90 标记的 60x30 横图，读回应是 30x60。
+        const QString jpgPath = dir.filePath(QStringLiteral("rotated.jpg"));
+        QImage landscape(60, 30, QImage::Format_RGB32);
+        landscape.fill(Qt::blue);
+        QVERIFY(landscape.save(jpgPath, "JPG"));
+        QFile jpg(jpgPath);
+        QVERIFY(jpg.open(QIODevice::ReadWrite));
+        QByteArray bytes = jpg.readAll();
+        // Qt 的 JPEG 写入器会直接转像素而不写 EXIF，所以手工在 SOI 后插一段只含 Orientation=6 的 APP1。
+        static const char exif[] = "\xFF\xE1\x00\x22" "Exif\0\0" "MM\0\x2A\0\0\0\x08"
+                                   "\0\x01" "\x01\x12\0\x03\0\0\0\x01\0\x06\0\0" "\0\0\0\0";
+        QVERIFY(bytes.startsWith("\xFF\xD8"));
+        bytes.insert(2, QByteArray(exif, 36));
+        jpg.seek(0);
+        jpg.write(bytes);
+        jpg.close();
+        QImageReader raw(jpgPath);
+        raw.setAutoTransform(false);
+        QCOMPARE(raw.read().size(), QSize(60, 30)); // 像素本身仍是横的
+        const QImage upright = BackgroundImage::load(jpgPath, &error);
+        QVERIFY(!upright.isNull());
+        QCOMPARE(upright.size(), QSize(30, 60)); // load() 按 EXIF 方向转正
+
+        QVERIFY(BackgroundImage::directory().endsWith(QStringLiteral("/backgrounds")));
+    }
+
+    void importScalesLongEdgeTo3840()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString target = dir.filePath(QStringLiteral("nested/backgrounds"));
+        QVERIFY(!QDir(target).exists());
+
+        // 无 alpha 的超大图：存成 JPG，长边缩到 3840。
+        QImage wide(8000, 2000, QImage::Format_RGB32);
+        wide.fill(QColor(30, 120, 200));
+        const QString widePath = dir.filePath(QStringLiteral("wide.png"));
+        QVERIFY(wide.save(widePath));
+        QString error;
+        const QString copied = BackgroundImage::import(widePath, target, &error);
+        QVERIFY2(!copied.isEmpty(), qPrintable(error));
+        QVERIFY(QDir(target).exists());
+        QVERIFY(QFileInfo(copied).isAbsolute());
+        QCOMPARE(QFileInfo(copied).absolutePath(), QFileInfo(target).absoluteFilePath());
+        QVERIFY2(QRegularExpression(QStringLiteral("^background-\\d{17}\\.jpg$"))
+                     .match(QFileInfo(copied).fileName()).hasMatch(),
+            qPrintable(QFileInfo(copied).fileName()));
+        QCOMPARE(QImage(copied).size(), QSize(3840, 960));
+        QCOMPARE(BackgroundImage::MaxLongEdge, 3840);
+
+        // 带 alpha 的小图：存成 PNG，尺寸不变，透明度保留。
+        QImage small(400, 300, QImage::Format_ARGB32);
+        small.fill(QColor(255, 0, 0, 128));
+        const QString smallPath = dir.filePath(QStringLiteral("small.png"));
+        QVERIFY(small.save(smallPath));
+        const QString copiedPng = BackgroundImage::import(smallPath, target, &error);
+        QVERIFY2(!copiedPng.isEmpty(), qPrintable(error));
+        QVERIFY2(copiedPng.endsWith(QStringLiteral(".png")), qPrintable(copiedPng));
+        const QImage readBack(copiedPng);
+        QCOMPARE(readBack.size(), QSize(400, 300));
+        QVERIFY(readBack.hasAlphaChannel());
+        QCOMPARE(qAlpha(readBack.pixel(10, 10)), 128);
+
+        // 同一毫秒内再导入：名字不能互相覆盖。
+        QSet<QString> names;
+        for (int i = 0; i < 5; ++i) {
+            const QString again = BackgroundImage::import(smallPath, target, &error);
+            QVERIFY(!again.isEmpty());
+            QVERIFY(!names.contains(again));
+            names.insert(again);
+        }
+
+        // 读不了的源文件：返回空串并给出原因，目标目录不被写脏。
+        const QString badPath = dir.filePath(QStringLiteral("bad.png"));
+        QFile bad(badPath);
+        QVERIFY(bad.open(QIODevice::WriteOnly));
+        bad.write("nope");
+        bad.close();
+        const int before = QDir(target).entryList(QDir::Files).size();
+        error.clear();
+        QVERIFY(BackgroundImage::import(badPath, target, &error).isEmpty());
+        QCOMPARE(error, QStringLiteral("无法读取这张图片。"));
+        QCOMPARE(QDir(target).entryList(QDir::Files).size(), before);
+    }
+
+    void removeUnusedKeepsReferencedFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto touch = [&dir](const QString &name) {
+            QFile file(dir.filePath(name));
+            if (!file.open(QIODevice::WriteOnly))
+                return QString();
+            file.write("x");
+            return QFileInfo(file).absoluteFilePath();
+        };
+        const QString keep = touch(QStringLiteral("background-20260101000000001.png"));
+        const QString dropA = touch(QStringLiteral("background-20260101000000002.jpg"));
+        const QString dropB = touch(QStringLiteral("background-20260101000000003-1.png"));
+        const QString other = touch(QStringLiteral("other.txt"));
+        const QString foreign = touch(QStringLiteral("background-mine.png")); // 不是本程序命名的文件
+        QVERIFY(!keep.isEmpty() && !dropA.isEmpty() && !dropB.isEmpty() && !other.isEmpty()
+            && !foreign.isEmpty());
+
+        BackgroundImage::removeUnused(dir.path(), keep);
+        QVERIFY(QFileInfo::exists(keep));
+        QVERIFY(QFileInfo::exists(other));
+        QVERIFY(QFileInfo::exists(foreign));
+        QVERIFY(!QFileInfo::exists(dropA));
+        QVERIFY(!QFileInfo::exists(dropB));
+
+        // 没有引用的图（keepPath 为空）：本程序写的 background-* 全部可删；目录不存在时不出错。
+        BackgroundImage::removeUnused(dir.path(), QString());
+        QVERIFY(!QFileInfo::exists(keep));
+        QVERIFY(QFileInfo::exists(other));
+        BackgroundImage::removeUnused(dir.filePath(QStringLiteral("absent")), QString());
+    }
+
+    void renderFillModes()
+    {
+        using Appearance::Fill;
+        QImage source(200, 100, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < source.height(); ++y)
+            for (int x = 0; x < source.width(); ++x)
+                source.setPixelColor(x, y, x < 100 ? QColor(255, 0, 0) : QColor(0, 0, 255));
+        const QSize target(100, 100);
+        const QColor red(255, 0, 0);
+        const QColor blue(0, 0, 255);
+        const auto isColor = [](const QColor &actual, const QColor &expected) {
+            return qAbs(actual.red() - expected.red()) <= 3 && qAbs(actual.green() - expected.green()) <= 3
+                && qAbs(actual.blue() - expected.blue()) <= 3 && actual.alpha() == 255;
+        };
+
+        // Cover：等比放大填满再居中裁切，源图中心线落在结果中心，四角不透明。
+        QImage cover = BackgroundImage::render(source, target, Fill::Cover);
+        QCOMPARE(cover.size(), target);
+        QCOMPARE(cover.format(), QImage::Format_ARGB32_Premultiplied);
+        QVERIFY(isColor(cover.pixelColor(25, 50), red));
+        QVERIFY(isColor(cover.pixelColor(75, 50), blue));
+        for (const QPoint corner : {QPoint(0, 0), QPoint(99, 0), QPoint(0, 99), QPoint(99, 99)})
+            QCOMPARE(cover.pixelColor(corner).alpha(), 255);
+
+        // Contain：完整放下，上下留透明带，中间不透明。
+        QImage contain = BackgroundImage::render(source, target, Fill::Contain);
+        QCOMPARE(contain.size(), target);
+        QCOMPARE(contain.format(), QImage::Format_ARGB32_Premultiplied);
+        QCOMPARE(contain.pixelColor(50, 2).alpha(), 0);
+        QCOMPARE(contain.pixelColor(50, 97).alpha(), 0);
+        QVERIFY(isColor(contain.pixelColor(25, 50), red));
+        QVERIFY(isColor(contain.pixelColor(75, 50), blue));
+        QVERIFY(isColor(contain.pixelColor(2, 30), red)); // 图占满整个宽度
+
+        // Stretch：拉伸，左 25% 红右 25% 蓝。
+        QImage stretch = BackgroundImage::render(source, target, Fill::Stretch);
+        QCOMPARE(stretch.size(), target);
+        QVERIFY(isColor(stretch.pixelColor(10, 50), red));
+        QVERIFY(isColor(stretch.pixelColor(90, 50), blue));
+        QVERIFY(isColor(stretch.pixelColor(0, 0), red));
+        QVERIFY(isColor(stretch.pixelColor(99, 99), blue));
+
+        // Tile：30x30 纯色从左上角平铺，全覆盖（含 100 不是 30 的整数倍的边缘）。
+        QImage tileSource(30, 30, QImage::Format_ARGB32_Premultiplied);
+        tileSource.fill(QColor(0, 200, 0));
+        QImage tile = BackgroundImage::render(tileSource, target, Fill::Tile);
+        QCOMPARE(tile.size(), target);
+        for (int y = 0; y < target.height(); ++y)
+            for (int x = 0; x < target.width(); ++x)
+                QVERIFY2(tile.pixelColor(x, y).alpha() == 255,
+                    qPrintable(QStringLiteral("%1,%2").arg(x).arg(y)));
+        // 源图比目标大时从左上角裁切：目标右下角取自源图 (49,49)，仍在红色半边。
+        QImage bigTile = BackgroundImage::render(source, QSize(50, 50), Fill::Tile);
+        QCOMPARE(bigTile.size(), QSize(50, 50));
+        QVERIFY(isColor(bigTile.pixelColor(49, 49), red));
+
+        // Center：原尺寸居中，四角透明、中心有色。
+        QImage centerSource(50, 50, QImage::Format_ARGB32_Premultiplied);
+        centerSource.fill(QColor(0, 200, 0));
+        QImage center = BackgroundImage::render(centerSource, target, Fill::Center);
+        QCOMPARE(center.size(), target);
+        for (const QPoint corner : {QPoint(0, 0), QPoint(99, 0), QPoint(0, 99), QPoint(99, 99)})
+            QCOMPARE(center.pixelColor(corner).alpha(), 0);
+        QCOMPARE(center.pixelColor(50, 50).alpha(), 255);
+        // 源图比目标大：居中后超出部分被裁掉，仍然铺满。
+        QImage bigCenter = BackgroundImage::render(source, QSize(60, 60), Fill::Center);
+        QCOMPARE(bigCenter.pixelColor(0, 0).alpha(), 255);
+        QCOMPARE(bigCenter.pixelColor(59, 59).alpha(), 255);
+
+        // 退化输入不崩溃：空源图得到全透明的目标尺寸图，空目标得到空图。
+        const QImage fromNull = BackgroundImage::render(QImage(), target, Fill::Cover);
+        QCOMPARE(fromNull.size(), target);
+        QCOMPARE(fromNull.pixelColor(50, 50).alpha(), 0);
+        QVERIFY(BackgroundImage::render(source, QSize(0, 0), Fill::Cover).isNull());
+    }
+
+    void blurSmoothsEdges()
+    {
+        QImage checker(128, 128, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < checker.height(); ++y)
+            for (int x = 0; x < checker.width(); ++x)
+                checker.setPixelColor(x, y, ((x + y) % 2 == 0) ? QColor(Qt::black) : QColor(Qt::white));
+        const auto meanStep = [](const QImage &image) {
+            double sum = 0;
+            int count = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x + 1 < image.width(); ++x) {
+                    sum += qAbs(image.pixelColor(x, y).red() - image.pixelColor(x + 1, y).red());
+                    ++count;
+                }
+            return sum / count;
+        };
+        const double before = meanStep(checker);
+        QVERIFY(before > 200);
+
+        const QImage blurred = BackgroundImage::blur(checker, 12);
+        QCOMPARE(blurred.size(), checker.size());
+        QCOMPARE(blurred.format(), QImage::Format_ARGB32_Premultiplied);
+        QVERIFY2(meanStep(blurred) < before / 4, qPrintable(QString::number(meanStep(blurred))));
+
+        QVERIFY(BackgroundImage::blur(checker, 0) == checker);
+        QVERIFY(BackgroundImage::blur(checker, -5) == checker);
+
+        // 纯色模糊后仍是同一个颜色（盒式模糊按有效窗口取平均，边缘不发暗）。
+        QImage solid(37, 21, QImage::Format_ARGB32_Premultiplied);
+        solid.fill(QColor(200, 100, 50));
+        const QImage solidBlur = BackgroundImage::blur(solid, 40);
+        QCOMPARE(solidBlur.size(), solid.size());
+        for (const QPoint p : {QPoint(0, 0), QPoint(18, 10), QPoint(36, 20)}) {
+            const QColor c = solidBlur.pixelColor(p);
+            QVERIFY(qAbs(c.red() - 200) <= 2 && qAbs(c.green() - 100) <= 2 && qAbs(c.blue() - 50) <= 2);
+        }
+
+        // 极小的图不崩溃，尺寸不变。
+        for (const int side : {1, 2, 3}) {
+            QImage tiny(side, side, QImage::Format_ARGB32_Premultiplied);
+            tiny.fill(Qt::white);
+            const QImage out = BackgroundImage::blur(tiny, 40);
+            QCOMPARE(out.size(), tiny.size());
+            QCOMPARE(out.format(), QImage::Format_ARGB32_Premultiplied);
+        }
+        QVERIFY(BackgroundImage::blur(QImage(), 12).isNull());
     }
 };
 
