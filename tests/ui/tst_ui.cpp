@@ -10714,6 +10714,43 @@ private slots:
             QVERIFY(Appearance::contrastRatio(Qt::white, preset.color) >= 3.0);
     }
 
+    // 很浅（或很暗）的主色直接当文字、边框、图标色会看不清：派生色要和面板底保证对比度。
+    void paleAccentPaletteStaysLegible()
+    {
+        const QColor panelLight(Qt::white);
+        const QColor panelDark(QStringLiteral("#242936"));
+        const QColor legacyDisabledText(QStringLiteral("#f0f3fa"));
+
+        const QColor pale(QStringLiteral("#fde68a"));
+        const Appearance::AccentPalette light = Appearance::accentPalette(pale, false);
+        QVERIFY(Appearance::contrastRatio(light.tabText, panelLight) >= 3.0);
+        QVERIFY(Appearance::contrastRatio(light.focusBorder, panelLight) >= 3.0);
+        QVERIFY(Appearance::contrastRatio(light.tabUnderline, panelLight) >= 3.0);
+        QVERIFY(Appearance::contrastRatio(light.ink, panelLight) >= 3.0);
+        // 深色字的主色按钮：禁用字不能沿用 #f0f3fa（落在近白的禁用底上几乎不可见）。
+        QCOMPARE(light.onAccent.name(), QStringLiteral("#111827"));
+        QVERIFY(light.onAccentDisabled.name() != legacyDisabledText.name());
+        QVERIFY(Appearance::contrastRatio(light.onAccentDisabled, light.disabled)
+            > Appearance::contrastRatio(legacyDisabledText, light.disabled));
+
+        const Appearance::AccentPalette paleDark = Appearance::accentPalette(pale, true);
+        QCOMPARE(paleDark.onAccent.name(), QStringLiteral("#111827"));
+        QVERIFY(Appearance::contrastRatio(paleDark.onAccentDisabled, paleDark.disabled)
+            > Appearance::contrastRatio(QColor(QStringLiteral("#5a6885")), paleDark.disabled));
+
+        // 很暗的主色在深色面板上：着色文字与边框要提亮到 3.0 以上。
+        const QColor night(QStringLiteral("#1e1b4b"));
+        const Appearance::AccentPalette dark = Appearance::accentPalette(night, true);
+        QVERIFY(Appearance::contrastRatio(dark.tabText, panelDark) >= 3.0);
+        QVERIFY(Appearance::contrastRatio(dark.ink, panelDark) >= 3.0);
+        QVERIFY(Appearance::contrastRatio(dark.focusBorder, panelDark) >= 3.0);
+        QVERIFY(Appearance::contrastRatio(dark.tabUnderline, panelDark) >= 3.0);
+
+        // 白字能用的主色：禁用字仍是原来的字面值，默认主色不受影响。
+        const Appearance::AccentPalette pink = Appearance::accentPalette(QColor(QStringLiteral("#db2777")), false);
+        QCOMPARE(pink.onAccentDisabled.name(), QStringLiteral("#f0f3fa"));
+    }
+
     void settingsSchemePreviewAndCancel()
     {
         MainWindow window;

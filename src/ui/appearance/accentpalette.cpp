@@ -91,6 +91,15 @@ AccentPalette legacyDark()
     return p;
 }
 
+// 着色的文字、边框、图标直接落在面板底上：对比度不足 3.0 时，每次向 toward（浅色表取黑、
+// 深色表取白）靠 10%，最多 10 步。默认主色走字面值，不经过这里。
+QColor legibleOn(QColor color, const QColor &panel, const QColor &toward)
+{
+    for (int step = 0; step < 10 && contrastRatio(color, panel) < 3.0; ++step)
+        color = mix(color, toward, 0.10);
+    return color;
+}
+
 } // namespace
 
 double contrastRatio(const QColor &a, const QColor &b)
@@ -131,8 +140,8 @@ AccentPalette accentPalette(const QColor &accent, bool dark)
         p.onAccentDisabled = hex("#5a6885");
         p.itemSelected = opaque;
         p.itemSelectedText = p.onAccent;
-        p.focusBorder = mix(opaque, white, 0.35);
-        p.tabText = mix(opaque, white, 0.50);
+        p.focusBorder = legibleOn(mix(opaque, white, 0.35), darkSurface, white);
+        p.tabText = legibleOn(mix(opaque, white, 0.50), darkSurface, white);
         p.tabUnderline = p.focusBorder;
         p.checkDisabled = p.disabled;
         p.checkDisabledBorder = mix(opaque, darkSurface, 0.45);
@@ -144,13 +153,16 @@ AccentPalette accentPalette(const QColor &accent, bool dark)
         p.onAccentDisabled = hex("#f0f3fa");
         p.itemSelected = mix(opaque, white, 0.82);
         p.itemSelectedText = mix(opaque, black, 0.55);
-        p.focusBorder = opaque;
-        p.tabText = opaque;
-        p.tabUnderline = opaque;
+        p.focusBorder = legibleOn(opaque, white, black);
+        p.tabText = p.focusBorder;
+        p.tabUnderline = p.focusBorder;
         p.checkDisabled = p.disabled;
         p.checkDisabledBorder = p.disabledBorder;
-        p.ink = opaque;
+        p.ink = p.focusBorder;
     }
+    // 深色字的主色按钮：禁用字取深色字与禁用底之间偏深的一点，保证比固定的浅灰字更清楚。
+    if (!whiteInk)
+        p.onAccentDisabled = mix(p.onAccent, p.disabled, 0.45);
     return p;
 }
 
