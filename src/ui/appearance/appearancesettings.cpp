@@ -131,16 +131,18 @@ Settings load(PreferencesStore *prefs)
     return settings;
 }
 
-void save(PreferencesStore *prefs, const Settings &settings)
+void save(PreferencesStore *prefs, const Settings &settings, bool includeBackground)
 {
     if (!prefs)
         return;
     const QColor accent = settings.accent.isValid() ? settings.accent : defaultAccent();
     prefs->setValue(QString::fromLatin1(AccentKey), accent.name(QColor::HexRgb));
-    if (settings.background.isEmpty())
-        prefs->remove(QString::fromLatin1(BackgroundKey));
-    else
-        prefs->setValue(QString::fromLatin1(BackgroundKey), settings.background);
+    if (includeBackground) {
+        if (settings.background.isEmpty())
+            prefs->remove(QString::fromLatin1(BackgroundKey));
+        else
+            prefs->setValue(QString::fromLatin1(BackgroundKey), settings.background);
+    }
     prefs->setValue(QString::fromLatin1(PlacementKey), placementKey(settings.placement));
     prefs->setValue(QString::fromLatin1(FillKey), fillKey(settings.fill));
     prefs->setValue(QString::fromLatin1(EffectKey), effectKey(settings.effect));

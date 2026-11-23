@@ -213,9 +213,9 @@ QImage render(const QImage &source, const QSize &target, Appearance::Fill fill)
         painter.drawImage(0, 0, image.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
         break;
     case Appearance::Fill::Tile:
-        for (int y = 0; y < target.height(); y += image.height())
-            for (int x = 0; x < target.width(); x += image.width())
-                painter.drawImage(x, y, image);
+        // 一次纹理填充（画刷原点在左上角）：逐块 drawImage 时很小的图在 4K 上要画几百万次。
+        painter.setBrushOrigin(0, 0);
+        painter.fillRect(QRect(QPoint(0, 0), target), QBrush(image));
         break;
     case Appearance::Fill::Center:
         drawCentered(image);

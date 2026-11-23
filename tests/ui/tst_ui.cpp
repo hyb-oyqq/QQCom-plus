@@ -42,6 +42,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFrame>
@@ -11421,6 +11422,135 @@ private slots:
         dialog->reject();
     }
 
+    // 保存的图还在、却读不出来（被占用、被换坏）：没碰外观页就点「确定」不算清除背景图，
+    // 偏好里的路径与 backgrounds/ 里的文件原样保留。页面按没有图显示，「清  除」仍可点，点了才清。
+    void unreadableBackgroundSurvivesUnrelatedOk()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        QString error;
+        const QString stored = BackgroundImage::import(png, BackgroundImage::directory(), &error);
+        QVERIFY2(!stored.isEmpty(), qPrintable(error));
+        const QString ini = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            + QStringLiteral("/preferences.ini");
+        {
+            PreferencesStore store(nullptr, ini);
+            Appearance::Settings saved;
+            saved.background = stored;
+            Appearance::save(&store, saved);
+            store.sync();
+        }
+        MainWindow window;
+        showForSettings(window);
+        QVERIFY(window.backdrop()->hasImage());
+        // 窗口起来之后，文件被换成读不出来的内容。
+        {
+            QFile file(stored);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write("not an image");
+        }
+        const QStringList filesBefore = storedBackgroundFiles();
+        const QString backgroundKey = QString::fromLatin1(Appearance::BackgroundKey);
+
+        auto *dialog = window.openSettings(SettingsDialog::General);
+        dialog->accept();
+        QVERIFY(!dialog->isVisible());
+        QCOMPARE(window.preferencesStore()->value(backgroundKey).toString(), stored);
+        QCOMPARE(storedBackgroundFiles(), filesBefore);
+        QVERIFY(QFileInfo::exists(stored));
+
+        dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceImageName"))->text(),
+            QStringLiteral("未选择图片"));
+        QVERIFY(!page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"))->isEnabled());
+        QVERIFY(!page->findChild<QComboBox *>(QStringLiteral("appearancePlacement"))->isEnabled());
+        auto *clear = page->findChild<QPushButton *>(QStringLiteral("appearanceClearImage"));
+        QVERIFY(clear->isEnabled());
+        clear->click();
+        QVERIFY(!clear->isEnabled());
+        dialog->accept();
+        QVERIFY(!window.preferencesStore()->contains(backgroundKey));
+        QVERIFY(storedBackgroundFiles().isEmpty());
+    }
+
+    // 两个窗口共用一份配置：窗口 1 换图并「确定」（旧图随之删除），窗口 2 内存里还是旧图。
+    // 窗口 2 只改主色并「确定」：不能把偏好写回旧路径，也不能把窗口 1 的新图当成没人引用删掉。
+    void secondWindowKeepsNewerBackground()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString firstPng = saveBackdropImage(dir, QStringLiteral("first.png"), solidBackdrop(QColor("#336699")));
+        const QString secondPng = saveBackdropImage(dir, QStringLiteral("second.png"), solidBackdrop(QColor("#996633")));
+        QVERIFY(!firstPng.isEmpty() && !secondPng.isEmpty());
+        QString error;
+        const QString stored = BackgroundImage::import(firstPng, BackgroundImage::directory(), &error);
+        QVERIFY2(!stored.isEmpty(), qPrintable(error));
+        const QString ini = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            + QStringLiteral("/preferences.ini");
+        {
+            PreferencesStore store(nullptr, ini);
+            Appearance::Settings saved;
+            saved.background = stored;
+            Appearance::save(&store, saved);
+            store.sync();
+        }
+        const QString backgroundKey = QString::fromLatin1(Appearance::BackgroundKey);
+        MainWindow one;
+        showForSettings(one);
+        MainWindow two;
+        showForSettings(two);
+        QVERIFY(one.backdrop()->hasImage() && two.backdrop()->hasImage());
+
+        auto *dialogOne = one.openSettings(SettingsDialog::Appearance);
+        auto *pageOne = appearancePageOf(dialogOne);
+        pageOne->setImagePicker([secondPng] { return secondPng; });
+        pageOne->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        dialogOne->accept();
+        QVERIFY(!dialogOne->isVisible());
+        const QString newer = one.preferencesStore()->value(backgroundKey).toString();
+        QVERIFY(newer != stored);
+        QVERIFY(QFileInfo::exists(newer));
+        QVERIFY(!QFileInfo::exists(stored));
+        QVERIFY(two.backdrop()->hasImage()); // 窗口 2 内存里还留着旧图
+
+        auto *dialogTwo = two.openSettings(SettingsDialog::Appearance);
+        auto *pageTwo = appearancePageOf(dialogTwo);
+        pageTwo->findChild<QPushButton *>(QStringLiteral("appearancePreset1"))->click();
+        dialogTwo->accept();
+        QVERIFY(!dialogTwo->isVisible());
+        QVERIFY(QFileInfo::exists(newer));
+        QCOMPARE(storedBackgroundFiles(), QStringList{QFileInfo(newer).fileName()});
+        PreferencesStore reread(nullptr, ini);
+        QCOMPARE(reread.value(backgroundKey).toString(), newer);
+        QCOMPARE(reread.value(QString::fromLatin1(Appearance::AccentKey)).toString(), QStringLiteral("#db2777"));
+    }
+
+    // 滑块拖开、预览落下后又拖回原值，紧接着点「确定」：排队中的那次预览要先落下，
+    // 窗口回到与保存值一致的样子，不停在一个没保存的预览上；值与原来相同，什么都不写。
+    void appearanceOkAppliesPendingSliderPreview()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        auto *opacity = page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"));
+        QVERIFY(opacity);
+        QCOMPARE(window.appearance().panelOpacity, Appearance::PanelOpacityDefault);
+        opacity->setValue(40);
+        QTRY_COMPARE(window.appearance().panelOpacity, 40);
+        opacity->setValue(Appearance::PanelOpacityDefault);
+        QCOMPARE(window.appearance().panelOpacity, 40); // 还在排队
+        dialog->accept();
+        QVERIFY(!dialog->isVisible());
+        QCOMPARE(window.appearance().panelOpacity, Appearance::PanelOpacityDefault);
+        for (const QString &key : appearanceKeys())
+            QVERIFY2(!window.preferencesStore()->contains(key), qPrintable(key));
+        QTest::qWait(250);
+        QCOMPARE(window.appearance().panelOpacity, Appearance::PanelOpacityDefault);
+    }
+
     void appearanceRestoreDefaults()
     {
         QTemporaryDir dir;
@@ -12229,6 +12359,29 @@ private slots:
         QVERIFY(BackgroundImage::render(source, QSize(0, 0), Fill::Cover).isNull());
     }
 
+    // 很小的图平铺到 4K：2×2 的源图在 3840×2160 上是两百万块，逐块画会卡住界面。只看结果对不对，
+    // 耗时打印出来供对照，不设门槛。
+    void renderTilesTinySourceAt4k()
+    {
+        QImage checker(2, 2, QImage::Format_ARGB32_Premultiplied);
+        checker.setPixelColor(0, 0, QColor(255, 0, 0));
+        checker.setPixelColor(1, 0, QColor(0, 255, 0));
+        checker.setPixelColor(0, 1, QColor(0, 0, 255));
+        checker.setPixelColor(1, 1, QColor(255, 255, 0));
+        const QSize target(3840, 2160);
+        QElapsedTimer clock;
+        clock.start();
+        const QImage tiled = BackgroundImage::render(checker, target, Appearance::Fill::Tile);
+        qInfo("TILE4K render 2x2 -> 3840x2160 took %lld ms", static_cast<long long>(clock.elapsed()));
+        QCOMPARE(tiled.size(), target);
+        QCOMPARE(tiled.format(), QImage::Format_ARGB32_Premultiplied);
+        for (const QPoint p : {QPoint(0, 0), QPoint(1, 0), QPoint(0, 1), QPoint(1, 1), QPoint(1921, 1080),
+                 QPoint(1920, 1081), QPoint(3838, 0), QPoint(0, 2159), QPoint(3839, 2159)})
+            QVERIFY2(tiled.pixelColor(p) == checker.pixelColor(p.x() % 2, p.y() % 2),
+                qPrintable(QStringLiteral("(%1,%2) 实为 %3").arg(p.x()).arg(p.y())
+                               .arg(tiled.pixelColor(p).name(QColor::HexArgb))));
+    }
+
     void blurSmoothsEdges()
     {
         QImage checker(128, 128, QImage::Format_ARGB32_Premultiplied);
@@ -12775,6 +12928,61 @@ private slots:
         QCOMPARE(backdrop->renderCount(), first + 3);
     }
 
+    // 改尺寸之后画面一直在重画（每 30 ms 一帧，比重铺的等待短）：等的始终是同一个尺寸，
+    // 计时不能被一次次往后推。约 120 ms 后按新尺寸重铺且只铺一次，之后命中缓存。
+    void backdropSettlesWhileRepaintingSteadily()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(QColor(255, 0, 255)));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        Backdrop *backdrop = window.backdrop();
+        Appearance::Settings settings;
+        settings.background = path;
+        window.applyAppearance(settings);
+        window.grab();
+        const int first = backdrop->renderCount();
+        QVERIFY(first >= 1);
+
+        window.resize(1180, 700);
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 400) {
+            window.grab();
+            QTest::qWait(30);
+        }
+        QCOMPARE(backdrop->renderCount(), first + 1);
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first + 1);
+    }
+
+    // 只换「铺在哪里」：上一个宿主（整个窗口）的缓存不能拉伸着顶到数据区上，当场按数据区的尺寸铺。
+    void backdropPlacementChangeDropsCache()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(QColor(255, 0, 255)));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        Backdrop *backdrop = window.backdrop();
+        Appearance::Settings settings;
+        settings.background = path;
+        window.applyAppearance(settings);
+        window.grab();
+        const int first = backdrop->renderCount();
+        QVERIFY(first >= 1);
+
+        settings.placement = Appearance::Placement::DataArea;
+        window.applyAppearance(settings);
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first + 1);
+        window.grab();
+        QCOMPARE(backdrop->renderCount(), first + 1);
+    }
+
     // 默认设置（没有背景图）：不读图、不建缓存、不装过滤器，窗口看起来与原来一致；
     // 套过图再撤掉，过滤器随之拆掉；存着的图读不出来时，构造窗口会把启动时的判断纠正为无图。
     void noBackgroundAddsNoPainting()
@@ -12982,6 +13190,44 @@ private slots:
         QCOMPARE(scroll->value(), start - 50);
         problem = check(QStringLiteral("滚动 50 行后"));
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
+    }
+
+    // 仅数据区、数据不停地来：每批新数据都重画视图栈（比重铺的等待短得多）。改了尺寸之后等的
+    // 一直是同一个尺寸，重画不能把计时一次次往后推：约 120 ms 后照样按新尺寸重铺且只铺一次。
+    void dataBackdropSettlesWhileStreaming()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(QColor(255, 0, 255)));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *traffic = window.findChild<TrafficPanel *>();
+        QVERIFY(traffic);
+        Backdrop *backdrop = window.backdrop();
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::DataArea;
+        window.applyAppearance(settings);
+        QVERIFY(traffic->dataBackdropActive());
+        traffic->appendMessages(shortLines(&window, 20));
+        QTRY_COMPARE(traffic->totalAccepted(), quint64(20));
+        QTRY_VERIFY(backdrop->renderCount() >= 1);
+        QTest::qWait(200); // 首帧当场铺好；等排着的重画都做完再记数
+        const int first = backdrop->renderCount();
+
+        window.resize(1180, 700);
+        quint64 sent = 20;
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 400) {
+            QList<Traffic::Message> line = shortLines(&window, 1);
+            line.first().id = ++sent;
+            traffic->appendMessages(line);
+            QTest::qWait(30);
+        }
+        QCOMPARE(backdrop->renderCount(), first + 1);
+        QTRY_COMPARE(traffic->totalAccepted(), sent);
     }
 
     // 仅数据区、品红图、还没有数据：空状态那一块透出图；遮罩越浓越接近数据区底色。

@@ -31,7 +31,8 @@ void Backdrop::setSettings(const Appearance::Settings &settings)
         if (!m_image.isNull() && m_image.format() != QImage::Format_ARGB32_Premultiplied)
             m_image = m_image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         dropCaches();
-    } else if (settings.fill != previous.fill) {
+    } else if (settings.fill != previous.fill || settings.placement != previous.placement) {
+        // 换了铺在哪里，宿主也换了（窗口、数据区、端口栏）：上一个宿主的缓存拉伸过来是错的图。
         dropCaches();
     } else if (settings.blur != previous.blur) {
         m_blurred = QImage();
@@ -90,7 +91,8 @@ void Backdrop::settleNow()
 
 void Backdrop::scheduleSettle(const QSize &pixelSize, qreal ratio, bool blurred)
 {
-    if (m_pendingSize != pixelSize || m_pendingRatio != ratio) {
+    const bool sizeChanged = m_pendingSize != pixelSize || m_pendingRatio != ratio;
+    if (sizeChanged) {
         m_pendingSize = pixelSize;
         m_pendingRatio = ratio;
         m_pendingBlur = false;
@@ -102,7 +104,9 @@ void Backdrop::scheduleSettle(const QSize &pixelSize, qreal ratio, bool blurred)
         m_settleTimer->setInterval(SettleDelayMs);
         connect(m_settleTimer, &QTimer::timeout, this, &Backdrop::settleNow);
     }
-    m_settleTimer->start();
+    // 只有等的尺寸变了才重新计时。同一尺寸的重画（数据区每批新数据都会重画）不能把计时往后推，
+    // 否则数据一直在来就一直不重铺，画面停在拉伸的旧图上。
+    if (sizeChanged || !m_settleTimer->isActive()) m_settleTimer->start();
 }
 
 void Backdrop::cancelSettle()

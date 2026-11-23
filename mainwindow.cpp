@@ -811,18 +811,23 @@ void MainWindow::applyAppearance(const Appearance::Settings &settings)
     update();
 }
 
-bool MainWindow::commitAppearance(const Appearance::Settings &settings, QString *error)
+bool MainWindow::commitAppearance(const Appearance::Settings &settings, bool backgroundChanged, QString *error)
 {
     Appearance::Settings result = settings;
     const QString directory = BackgroundImage::directory();
     // 预览时直接读原图；确定时才复制进配置目录。已经在目录里的（打开时就有的那张）不再复制。
-    if (!result.background.isEmpty() && !BackgroundImage::isStored(result.background)) {
+    if (backgroundChanged && !result.background.isEmpty() && !BackgroundImage::isStored(result.background)) {
         const QString imported = BackgroundImage::import(result.background, directory, error);
         if (imported.isEmpty()) return false;
         result.background = imported;
     }
-    Appearance::save(m_preferences, result);
+    // 图没换：背景图的键和文件都不动。另一个窗口可能已经换了图、删了这里还记着的旧图，
+    // 拿旧路径写回去或按它清理，会把那边的新图连同偏好一起毁掉。
+    Appearance::save(m_preferences, result, backgroundChanged);
     applyAppearance(result);
+    if (!backgroundChanged) return true;
+    // 先落盘再删文件：中途崩溃也不会留下指向已删文件的偏好。
+    if (m_preferences) m_preferences->sync();
     // 此刻起只有新图被引用：旧图和中途留下的复制件一并清掉。
     BackgroundImage::removeUnused(directory, result.background);
     return true;
@@ -1393,8 +1398,9 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     context.setColorScheme = [this](const QString &key) { setColorScheme(key, true); };
     context.appearance = [this] { return appearance(); };
     context.previewAppearance = [this](const Appearance::Settings &settings) { applyAppearance(settings); };
-    context.commitAppearance = [this](const Appearance::Settings &settings, QString *error) {
-        return commitAppearance(settings, error);
+    context.commitAppearance = [this](const Appearance::Settings &settings, bool backgroundChanged,
+                                   QString *error) {
+        return commitAppearance(settings, backgroundChanged, error);
     };
     auto *dialog = new SettingsDialog(context, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);

@@ -73,8 +73,9 @@ Effect effectFromKey(const QString &key);
 
 // 缺键或非法值取默认，整数越界夹到范围内。prefs 为空时返回默认设置。
 Settings load(PreferencesStore *prefs);
-// 写全部键；background 为空时删键。只写入，不 sync，由调用方决定何时落盘。
-void save(PreferencesStore *prefs, const Settings &settings);
+// 写全部键；background 为空时删键。includeBackground 为假时不碰 appearance/background（图没换时
+// 不能拿手里的旧路径覆盖别处写下的新路径）。只写入，不 sync，由调用方决定何时落盘。
+void save(PreferencesStore *prefs, const Settings &settings, bool includeBackground = true);
 
 } // namespace Appearance
 

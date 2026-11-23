@@ -101,8 +101,9 @@ public:
     void applyAppearance(const Appearance::Settings &settings);
     Appearance::Settings appearance() const;
     // 设置窗口「确定」：背景图不在配置目录里就先复制进去（失败返回 false，*error 给出原因），
-    // 再写全部 appearance/* 偏好、套用，并清掉不再被引用的旧背景图。
-    bool commitAppearance(const Appearance::Settings &settings, QString *error);
+    // 再写 appearance/* 偏好、套用，并清掉不再被引用的旧背景图。backgroundChanged 为假（图与打开
+    // 设置窗口时相同）时不复制、不写 appearance/background、不清理文件，只写其余几项。
+    bool commitAppearance(const Appearance::Settings &settings, bool backgroundChanged, QString *error);
     // 背景图的运行时状态（铺好的图、模糊图与玻璃面板名单）。构造完成后恒不为空。
     Backdrop *backdrop() const { return m_backdrop; }
 

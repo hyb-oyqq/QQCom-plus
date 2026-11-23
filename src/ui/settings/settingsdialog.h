@@ -36,10 +36,10 @@ struct SettingsContext {
     std::function<void(const QString &)> setColorScheme; // 应用并保存
     // 主色、背景图与面板效果。appearance 取当前正在显示的外观；previewAppearance 只套用、不写偏好、
     // 不复制图片；commitAppearance 在确定时调用：必要时把图复制进配置目录，写偏好并套用，
-    // 失败返回 false 并给出 *error。
+    // 失败返回 false 并给出 *error。backgroundChanged 为假（图与打开时相同）时不动背景图的偏好和文件。
     std::function<Appearance::Settings()> appearance;
     std::function<void(const Appearance::Settings &)> previewAppearance;
-    std::function<bool(const Appearance::Settings &, QString *error)> commitAppearance;
+    std::function<bool(const Appearance::Settings &, bool backgroundChanged, QString *error)> commitAppearance;
     QString currentVersion;       // 更新页显示
     bool updatesAvailable = false; // 有更新服务时「立即检查」「测试」才可用
 };

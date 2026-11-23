@@ -87,6 +87,9 @@ private:
     QString m_importedSource;
     // 缩略图当前对应的路径，没变就不重读。
     QString m_thumbnailPath;
+    // m_current.background 指着的图读不出来（文件丢了、被占用、损坏）。只影响显示：页面按没有图
+    // 显示、背景控件置灰，路径照旧留在 m_current 里，没动过这一页就不算改动。
+    bool m_imageUnreadable = false;
     std::function<QString()> m_imagePicker;
     std::function<QColor(const QColor &)> m_colorPicker;
     QTimer *m_previewTimer = nullptr;

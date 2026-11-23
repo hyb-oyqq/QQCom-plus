@@ -399,8 +399,9 @@ void AppearanceSettingsPage::revert()
 
 bool AppearanceSettingsPage::confirmCommit()
 {
-    // 没有改动、没有图、或图已经在配置目录里：不需要复制。
+    // 没有改动、没有图、图没换（打开时就是这张），或图已经在配置目录里：不需要复制。
     if (m_current == m_originalAppearance || m_current.background.isEmpty()
+        || m_current.background == m_originalAppearance.background
         || BackgroundImage::isStored(m_current.background))
         return true;
     if (!m_imported.isEmpty() && m_importedSource == m_current.background && QFileInfo::exists(m_imported))
@@ -421,12 +422,19 @@ bool AppearanceSettingsPage::confirmCommit()
 
 void AppearanceSettingsPage::commit()
 {
+    // 排队中的滑块预览先落下：确定之后窗口不能停在一个没保存的预览上。拖回原值后立刻确定时，
+    // 这一步就是把窗口放回与保存值一致的原样。
+    const bool previewPending = m_previewTimer->isActive();
     m_previewTimer->stop();
+    if (previewPending) preview();
     if (m_current == m_originalAppearance) return;
     Appearance::Settings result = m_current;
+    // 只有图真的换了（或清了）才动 appearance/background 和配置目录里的图：另一个窗口可能已经换过图，
+    // 这里还留着打开时的旧路径。
+    const bool backgroundChanged = result.background != m_originalAppearance.background;
     if (!m_imported.isEmpty() && m_importedSource == result.background) result.background = m_imported;
     QString error;
-    if (m_context.commitAppearance && !m_context.commitAppearance(result, &error)) {
+    if (m_context.commitAppearance && !m_context.commitAppearance(result, backgroundChanged, &error)) {
         showError(error);
         return;
     }
@@ -495,20 +503,18 @@ void AppearanceSettingsPage::showAccent()
 void AppearanceSettingsPage::showImage()
 {
     const QString path = m_current.background;
-    // 缩略图按路径缓存：路径没变就不再读图。读不出来（文件丢了、损坏）按没有图处理。
+    // 缩略图按路径缓存：路径没变就不再读图。读不出来（文件丢了、被占用、损坏）只按没有图显示，
+    // 路径不从 m_current 里抹掉：否则没碰这一页点「确定」也会被当成清除，删掉保存的图和偏好。
     if (path.isEmpty()) {
         m_thumbnailPath.clear();
+        m_imageUnreadable = false;
     } else if (path != m_thumbnailPath) {
         const QImage image = BackgroundImage::load(path, nullptr);
-        if (image.isNull()) {
-            m_current.background.clear();
-            m_thumbnailPath.clear();
-        } else {
-            m_thumbnailPath = path;
-            m_thumbnail->setPixmap(thumbnailPixmap(image, devicePixelRatioF()));
-        }
+        m_thumbnailPath = path;
+        m_imageUnreadable = image.isNull();
+        if (!m_imageUnreadable) m_thumbnail->setPixmap(thumbnailPixmap(image, devicePixelRatioF()));
     }
-    if (m_current.background.isEmpty()) {
+    if (m_current.background.isEmpty() || m_imageUnreadable) {
         m_thumbnail->setPixmap(thumbnailPixmap(QImage(), devicePixelRatioF()));
         m_imageName->setText(tr("未选择图片"));
         m_imageName->setToolTip(QString());
@@ -527,9 +533,10 @@ void AppearanceSettingsPage::showSliderValues()
 
 void AppearanceSettingsPage::updateEnabled()
 {
-    // 没有图：「图片」一行以外整组置灰。有图时还要看铺在哪里：面板效果、模糊只对整个窗口有意义，
-    // 面板不透明度对整个窗口与端口栏，数据区遮罩对整个窗口与数据区。
-    const bool hasImage = !m_current.background.isEmpty();
+    // 没有图（含读不出来的图）：「图片」一行以外整组置灰。有图时还要看铺在哪里：面板效果、模糊
+    // 只对整个窗口有意义，面板不透明度对整个窗口与端口栏，数据区遮罩对整个窗口与数据区。
+    // 「清  除」只看有没有路径：读不出来的图也能明确清掉。
+    const bool hasImage = !m_current.background.isEmpty() && !m_imageUnreadable;
     const bool window = m_current.placement == Appearance::Placement::Window;
     const bool ports = m_current.placement == Appearance::Placement::PortBar;
     const bool data = m_current.placement == Appearance::Placement::DataArea;
@@ -543,7 +550,7 @@ void AppearanceSettingsPage::updateEnabled()
     enable(m_opacityRow, hasImage && (window || ports));
     enable(m_blurRow, hasImage && window && frosted);
     enable(m_maskRow, hasImage && (window || data));
-    m_clear->setEnabled(hasImage);
+    m_clear->setEnabled(!m_current.background.isEmpty());
 }
 
 void AppearanceSettingsPage::showError(const QString &text)
@@ -576,6 +583,7 @@ void AppearanceSettingsPage::chooseImage()
     discardImport();
     m_current.background = path;
     m_thumbnailPath = path;
+    m_imageUnreadable = false;
     m_thumbnail->setPixmap(thumbnailPixmap(image, devicePixelRatioF()));
     m_imageName->setText(QFileInfo(path).fileName());
     m_imageName->setToolTip(QDir::toNativeSeparators(path));

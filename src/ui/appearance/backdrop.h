@@ -30,8 +30,8 @@ public:
 
     explicit Backdrop(QObject *parent = nullptr);
 
-    // 换一套外观设置。背景图路径变了才重新读图，读不出来按无图处理；铺法变了丢掉两份缓存，
-    // 模糊强度变了只丢模糊图。有图时给登记过的面板装上过滤器，没图时拆掉。
+    // 换一套外观设置。背景图路径变了才重新读图，读不出来按无图处理；铺法或铺在哪里变了丢掉
+    // 两份缓存，模糊强度变了只丢模糊图。有图时给登记过的面板装上过滤器，没图时拆掉。
     void setSettings(const Appearance::Settings &settings);
     const Appearance::Settings &settings() const { return m_settings; }
     bool hasImage() const { return !m_image.isNull(); }
@@ -42,8 +42,9 @@ public:
     // 缓存键是 (hostSize, 像素比, 铺法) 与再加上模糊强度；同键不重算。没有图时直接返回。
     //
     // 尺寸变了（拖窗口边缘时每一帧都是新尺寸）而手里有别的尺寸的缓存：先把旧图按比例拉伸顶上，
-    // 并（重新）开一个约 120 ms 的单次计时；尺寸停住后才按最终尺寸重铺（和模糊）一次，再发
-    // changed() 让宿主重画清晰图。还没有任何缓存（第一次画）时当场铺。
+    // 并开一个约 120 ms 的单次计时，等的尺寸再变才重新计时（同一尺寸反复重画不往后推）；
+    // 到点后按最终尺寸重铺（和模糊）一次，再发 changed() 让宿主重画清晰图。还没有任何缓存
+    // （第一次画）时当场铺。
     void paint(QPainter &painter, const QRect &targetInHost, const QSize &hostSize, bool blurred);
     // 立即按最后一次请求的尺寸重铺（计时到点时调用；测试也用它跳过等待）。没有等待中的尺寸时不做事。
     void settleNow();
