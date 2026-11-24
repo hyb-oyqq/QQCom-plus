@@ -227,6 +227,8 @@ void UpdateSettingsPage::startSpeedTest()
     QStringList prefixes{QString()};
     m_speedRows.clear();
     m_speedResults.clear();
+    m_speedCustomPrefix.clear();
+    m_speedSummaryShown = false;
     const auto presets = builtinMirrors();
     for (int i = 0; i < presets.size(); ++i) {
         prefixes << presets.at(i).prefix;
@@ -236,6 +238,7 @@ void UpdateSettingsPage::startSpeedTest()
     if (!custom.isEmpty() && !prefixes.contains(custom)) {
         prefixes << custom;
         m_speedRows.insert(custom, m_mirror->count() - 1);
+        m_speedCustomPrefix = custom;
     }
     clearSpeedSuffixes();
     // 先进入测速状态再发请求：无效前缀的结果可能在请求返回前就同步到达。
@@ -266,7 +269,12 @@ void UpdateSettingsPage::finishSourceProbes()
     m_speedPending.clear();
     m_speedTest->setText(tr("一键测速"));
     refreshMirrorControls();
+    writeSpeedSummary();
+}
 
+void UpdateSettingsPage::writeSpeedSummary()
+{
+    m_speedSummaryShown = true;
     const int direct = m_speedResults.value(QString(), -1);
     QString bestPrefix;
     int best = -1;
@@ -315,8 +323,23 @@ void UpdateSettingsPage::refreshMirrorControls()
     m_checkNow->setEnabled(m_updatesAvailable);
 }
 
+// 自定义框改成了另一个地址：「自定义」行上的后缀说的是旧地址，去掉；测速中的话旧地址的结果
+// 之后即使到达也不采用。已经写好的总结若用到了它，按剩下的结果重写。
+void UpdateSettingsPage::dropStaleCustomResult()
+{
+    if (m_speedCustomPrefix.isEmpty()) return;
+    if (normalizeMirrorPrefix(m_custom->text()) == m_speedCustomPrefix) return;
+    const int row = m_speedRows.take(m_speedCustomPrefix);
+    m_mirror->setItemText(row, m_mirror->itemData(row, SpeedBaseLabelRole).toString());
+    m_speedPending.remove(m_speedCustomPrefix);
+    m_speedResults.remove(m_speedCustomPrefix);
+    m_speedCustomPrefix.clear();
+    if (!m_speedTesting && m_speedSummaryShown) writeSpeedSummary();
+}
+
 void UpdateSettingsPage::onMirrorChoiceChanged()
 {
+    dropStaleCustomResult();
     // 测速结果按各源单独标在下拉项上，与当前选择无关，换选择不清。
     refreshMirrorControls();
     emit commitAllowedChanged();

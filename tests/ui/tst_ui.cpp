@@ -12128,6 +12128,69 @@ private slots:
         QVERIFY(!onDisk.contains(QStringLiteral("update/mirror")));
     }
 
+    // 「自定义」行的结果属于测过的那个地址：改了地址，行上的后缀去掉，测速中改的话迟到的旧结果也不再采用。
+    void speedTestCustomResultFollowsItsAddress()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        auto *result = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorResult"));
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("settingsMirrorCustom"));
+        QVERIFY(speed && result && combo && edit);
+        const auto presets = builtinMirrors();
+        const int customRow = combo->count() - 1;
+        const QString customLabel = combo->itemText(customRow);
+        const QString x = QStringLiteral("https://x.example/");
+        QSignalSpy spy(&window, &MainWindow::speedTestRequested);
+        const auto deliver = [&](int directMs, int customMs, bool skipCustom = false) {
+            window.showSourceProbeResult(QString(), true, directMs, {});
+            for (const auto &preset : presets) window.showSourceProbeResult(preset.prefix, true, 900, {});
+            if (!skipCustom) window.showSourceProbeResult(x, true, customMs, {});
+        };
+
+        // 测完之后改地址：后缀去掉；总结里原来最快的是自定义，重算后不再提它。
+        combo->setCurrentIndex(customRow);
+        edit->setText(QStringLiteral("https://x.example"));
+        speed->click();
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(spy.at(0).at(0).toStringList().contains(x));
+        deliver(800, 300);
+        window.finishSourceProbes();
+        QCOMPARE(combo->itemText(customRow), QStringLiteral("%1（0.3 秒）").arg(customLabel));
+        QVERIFY(result->text().contains(QStringLiteral("最快的镜像：%1 0.3 秒").arg(customLabel)));
+        edit->setText(QStringLiteral("https://y.example/"));
+        QCOMPARE(combo->itemText(customRow), customLabel);
+        QCOMPARE(result->text(),
+            QStringLiteral("GitHub 直连 0.8 秒，最快的镜像：%1 0.9 秒").arg(presets.at(0).label));
+        // 改回同一个地址不会让结果复活，也不影响预置行。
+        edit->setText(x);
+        QCOMPARE(combo->itemText(customRow), customLabel);
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.9 秒）").arg(presets.at(0).label));
+        // 只是写法不同、规范化后仍是同一地址：保留。
+        speed->click();
+        deliver(800, 300);
+        window.finishSourceProbes();
+        edit->setText(QStringLiteral(" https://x.example "));
+        QCOMPARE(combo->itemText(customRow), QStringLiteral("%1（0.3 秒）").arg(customLabel));
+
+        // 测速中改地址：迟到的旧地址结果不采用；本轮结束后总结不含它。
+        edit->setText(x);
+        speed->click();
+        QCOMPARE(spy.count(), 3);
+        edit->setText(QStringLiteral("https://y.example/"));
+        deliver(800, 300); // x 的结果在改地址之后才到
+        QCOMPARE(combo->itemText(customRow), customLabel);
+        window.finishSourceProbes();
+        QCOMPARE(combo->itemText(customRow), customLabel);
+        QCOMPARE(result->text(),
+            QStringLiteral("GitHub 直连 0.8 秒，最快的镜像：%1 0.9 秒").arg(presets.at(0).label));
+        QVERIFY(speed->isEnabled());
+        dialog->reject();
+    }
+
     // 再来一轮后旧结果不再写入；测速中关掉对话框，之后到达的结果不崩溃。
     void speedTestRestartsAndSurvivesClose()
     {

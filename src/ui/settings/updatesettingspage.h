@@ -54,6 +54,8 @@ private:
     void onMirrorChoiceChanged();
     void startSpeedTest();
     void clearSpeedSuffixes();
+    void writeSpeedSummary();
+    void dropStaleCustomResult();
 
     PreferencesStore *m_preferences = nullptr;
     bool m_updatesAvailable = false;
@@ -77,6 +79,9 @@ private:
     QSet<QString> m_speedPending;
     QHash<QString, int> m_speedRows;
     QHash<QString, int> m_speedResults;
+    // 本轮测的自定义地址（没测或与预置重复时为空）：「自定义」行的后缀只属于这个地址。
+    QString m_speedCustomPrefix;
+    bool m_speedSummaryShown = false;
 };
 
 #endif
