@@ -159,15 +159,6 @@ UpdateService::UpdateService(QString currentVersion, QObject *parent)
     , m_currentVersion(std::move(currentVersion))
 {
     m_network->setProxyFactory(new SystemProxyFactory);
-    // 下载前测速：记下直连和镜像各自的耗时（不可用记 -1），两项都报完再定下载顺序。
-    connect(this, &UpdateService::sourceProbed, this,
-            [this](const QString &prefix, bool ok, int elapsedMs, const QString &) {
-                if (!m_probingForDownload) return;
-                (prefix.isEmpty() ? m_downloadProbeDirectMs : m_downloadProbeMirrorMs) = ok ? elapsedMs : -1;
-            });
-    connect(this, &UpdateService::sourceProbesFinished, this, [this] {
-        if (m_probingForDownload) finishDownloadProbe();
-    });
 }
 
 void UpdateService::checkForUpdates(const UpdateSources &sources, CheckMode mode)
@@ -350,16 +341,14 @@ void UpdateService::setDirectProbeUrl(const QUrl &url)
 
 void UpdateService::probeSources(const QStringList &prefixes, int timeoutMs)
 {
-    // 外部发起新一轮会取消下载前的那一轮：别让下载等一个永远不来的结果，按已有结果定顺序开始。
-    if (m_probingForDownload) finishDownloadProbe();
-    startSourceProbes(prefixes, timeoutMs);
+    startSourceProbes(m_publicProbes, prefixes, timeoutMs);
 }
 
-void UpdateService::cancelSourceProbes()
+void UpdateService::cancelSourceProbes(SourceProbeRound &round)
 {
-    ++m_sourceProbeRound;
-    m_sourceProbesLeft = 0;
-    const QList<QNetworkReply *> stale = std::exchange(m_sourceProbes, {});
+    ++round.id;
+    round.left = 0;
+    const QList<QNetworkReply *> stale = std::exchange(round.replies, {});
     for (QNetworkReply *reply : stale) {
         // 先断开再 abort：被取消的请求不再发任何信号。
         reply->disconnect(this);
@@ -368,15 +357,15 @@ void UpdateService::cancelSourceProbes()
     }
 }
 
-void UpdateService::startSourceProbes(const QStringList &prefixes, int timeoutMs)
+void UpdateService::startSourceProbes(SourceProbeRound &round, const QStringList &prefixes, int timeoutMs)
 {
-    cancelSourceProbes();
-    const int round = m_sourceProbeRound;
+    cancelSourceProbes(round);
+    const int roundId = round.id;
     if (prefixes.isEmpty()) {
-        emit sourceProbesFinished();
+        completeSourceProbes(round);
         return;
     }
-    m_sourceProbesLeft = int(prefixes.size());
+    round.left = int(prefixes.size());
     QStringList invalid;
     for (const QString &prefix : prefixes) {
         // 空串是 GitHub 直连；其余前缀要先通过规范化。
@@ -390,7 +379,7 @@ void UpdateService::startSourceProbes(const QStringList &prefixes, int timeoutMs
         }
         QNetworkReply *reply = m_network->get(
             httpsRequest(url, QStringLiteral("QQCom-plus/%1").arg(m_currentVersion), timeoutMs));
-        m_sourceProbes << reply;
+        round.replies << reply;
         // 单项超时：到点就掐断，不等 Qt 自己的传输超时。
         auto *timer = new QTimer(reply);
         timer->setSingleShot(true);
@@ -401,44 +390,70 @@ void UpdateService::startSourceProbes(const QStringList &prefixes, int timeoutMs
         timer->start(timeoutMs);
         QElapsedTimer clock;
         clock.start();
-        connect(reply, &QNetworkReply::finished, this, [this, reply, prefix, clock] {
-            finishSourceProbe(reply, prefix, clock.elapsed());
+        connect(reply, &QNetworkReply::finished, this, [this, &round, reply, prefix, clock] {
+            finishSourceProbe(round, reply, prefix, clock.elapsed());
         });
     }
     for (const QString &prefix : invalid) {
         logUpdateProblem(QStringLiteral("source probe %1 invalid address")
                              .arg(prefix.isEmpty() ? QStringLiteral("direct") : safeUrl(QUrl(prefix))));
-        --m_sourceProbesLeft;
-        emit sourceProbed(prefix, false, 0, tr("地址无效"));
-        if (round != m_sourceProbeRound) return; // 槽里又开了新一轮
+        --round.left;
+        reportSourceProbe(round, prefix, false, 0, tr("地址无效"));
+        if (roundId != round.id) return; // 槽里又开了新一轮
     }
-    if (m_sourceProbesLeft == 0) emit sourceProbesFinished();
+    if (round.left == 0) completeSourceProbes(round);
 }
 
-void UpdateService::finishSourceProbe(QNetworkReply *reply, const QString &prefix, qint64 elapsedMs)
+void UpdateService::finishSourceProbe(SourceProbeRound &round, QNetworkReply *reply, const QString &prefix,
+                                      qint64 elapsedMs)
 {
-    const int round = m_sourceProbeRound;
-    m_sourceProbes.removeOne(reply);
+    const int roundId = round.id;
+    round.replies.removeOne(reply);
     reply->deleteLater();
+    if (auto *timer = reply->findChild<QTimer *>()) timer->stop();
     QString message;
+    QString reason;
     if (reply->property("probeTimedOut").toBool() || reply->error() == QNetworkReply::TimeoutError) {
         message = tr("连接超时");
+        reason = QStringLiteral("timeout");
     } else if (reply->error() != QNetworkReply::NoError || !isAllowedUpdateUrl(reply->url())) {
         logReplyProblem(reply, false);
         message = tr("连接失败");
+        reason = QStringLiteral("error");
     } else if (evaluateUpdateManifest(unwrapManifestBody(reply->readAll()), m_currentVersion, nullptr)
                == ManifestStatus::Rejected) {
         message = tr("返回的不是更新信息");
+        reason = QStringLiteral("not a manifest");
     }
     const bool ok = message.isEmpty();
     logUpdateProblem(QStringLiteral("source probe %1 %2 ms %3")
                          .arg(prefix.isEmpty() ? QStringLiteral("direct") : safeUrl(QUrl(prefix)))
                          .arg(elapsedMs)
-                         .arg(ok ? QStringLiteral("ok") : QStringLiteral("failed")));
-    --m_sourceProbesLeft;
-    emit sourceProbed(prefix, ok, int(elapsedMs), message);
-    if (round != m_sourceProbeRound) return; // 槽里又开了新一轮
-    if (m_sourceProbesLeft == 0) emit sourceProbesFinished();
+                         .arg(ok ? QStringLiteral("ok") : QStringLiteral("failed (%1)").arg(reason)));
+    --round.left;
+    reportSourceProbe(round, prefix, ok, int(elapsedMs), message);
+    if (roundId != round.id) return; // 槽里又开了新一轮
+    if (round.left == 0) completeSourceProbes(round);
+}
+
+void UpdateService::reportSourceProbe(SourceProbeRound &round, const QString &prefix, bool ok, int elapsedMs,
+                                      const QString &message)
+{
+    if (&round == &m_downloadProbes) {
+        // 下载前测速只记自己的结果（不可用记 -1），不发公开信号。
+        (prefix.isEmpty() ? m_downloadProbeDirectMs : m_downloadProbeMirrorMs) = ok ? elapsedMs : -1;
+        return;
+    }
+    emit sourceProbed(prefix, ok, elapsedMs, message);
+}
+
+void UpdateService::completeSourceProbes(SourceProbeRound &round)
+{
+    if (&round == &m_downloadProbes) {
+        finishDownloadProbe();
+        return;
+    }
+    emit sourceProbesFinished();
 }
 
 void UpdateService::beginDownloadProbe()
@@ -448,7 +463,7 @@ void UpdateService::beginDownloadProbe()
     m_downloadProbeMirrorMs = -1;
     logUpdateProblem(QStringLiteral("download probe direct and %1").arg(safeUrl(QUrl(m_sources.mirrorPrefix))));
     emit advisory(tr("正在比较 GitHub 与镜像的速度…"), DownloadProbeTimeoutMs + StatusNoteMs);
-    startSourceProbes({QString(), m_sources.mirrorPrefix}, DownloadProbeTimeoutMs);
+    startSourceProbes(m_downloadProbes, {QString(), m_sources.mirrorPrefix}, DownloadProbeTimeoutMs);
 }
 
 void UpdateService::finishDownloadProbe()
@@ -515,7 +530,7 @@ void UpdateService::startDownload(const UpdateOffer &offer)
         // 取消发生在下载前测速阶段：停掉测速，后面不会再开始下载。
         if (m_probingForDownload) {
             m_probingForDownload = false;
-            cancelSourceProbes();
+            cancelSourceProbes(m_downloadProbes); // 只取消下载这一轮，对外的测速不受影响
             emit advisory(QString(), 1);
         }
         m_stallAborted = false;

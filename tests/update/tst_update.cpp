@@ -181,6 +181,8 @@ private slots:
     void autoDownloadProbesThenStarts();
     void nonAutoLinesSkipProbe();
     void cancelDuringProbeStartsNothing();
+    void settingsProbeSurvivesDownloadProbe();
+    void downloadProbeSurvivesSettingsProbe();
 
 private:
     QTemporaryDir m_logDir;
@@ -851,6 +853,98 @@ void UpdateManifestTest::cancelDuringProbeStartsNothing()
     service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
     QVERIFY(again.wait(15000));
     QCOMPARE(again.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
+    cancelDownloadDialog();
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::settingsProbeSurvivesDownloadProbe()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QString slowA = origin + QStringLiteral("slowa/");
+    const QString slowB = origin + QStringLiteral("slowb/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    server.route(QStringLiteral("/direct/"), 200,
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
+    // 设置页的一轮测速还在途中（800 ms 后才应答）时，下载前测速开始并结束。
+    server.route(QStringLiteral("/slowa/"), 200, manifestJson(), 800);
+    server.route(QStringLiteral("/slowb/"), 200, manifestJson(), 900);
+    // 下载前测速：直连 300 ms、镜像立刻应答，所以安装包应先走镜像。
+    server.route(QStringLiteral("/directraw/"), 200, manifestJson(), 300);
+    server.route(QStringLiteral("/mirror/"), 200, manifestJson());
+    server.route(QStringLiteral("/dl/"), 200, QByteArrayLiteral("x"));
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
+    QSignalSpy probed(&service, &UpdateService::sourceProbed);
+    QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.probeSources({slowA, slowB}, 5000);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(done.wait(15000));
+    QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(server.requestedPaths()).isEmpty(), 10000);
+    // 下载按自己这一轮的结果开始：镜像更快。
+    QVERIFY2(firstPackagePath(server.requestedPaths()).startsWith(QStringLiteral("/mirror/")),
+             qPrintable(firstPackagePath(server.requestedPaths())));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() >= 1, 10000);
+    QTest::qWait(300);
+    // 设置页那一轮只收到自己的两项结果和一次 finished，没有混入下载前测速的结果。
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(probed.count(), 2);
+    QStringList got;
+    for (const QList<QVariant> &args : probed) {
+        got << args.at(0).toString();
+        QVERIFY(args.at(1).toBool());
+    }
+    got.sort();
+    QCOMPARE(got, (QStringList{slowA, slowB}));
+    cancelDownloadDialog();
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::downloadProbeSurvivesSettingsProbe()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QString fast = origin + QStringLiteral("fast/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    server.route(QStringLiteral("/direct/"), 200,
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
+    server.route(QStringLiteral("/fast/"), 200, manifestJson());
+    server.routeHang(QStringLiteral("/directraw/"));
+    server.route(QStringLiteral("/mirror/"), 200, manifestJson());
+    server.route(QStringLiteral("/dl/"), 200, QByteArrayLiteral("x"));
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
+    QSignalSpy probed(&service, &UpdateService::sourceProbed);
+    QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(done.wait(15000));
+    QElapsedTimer clock;
+    clock.start();
+    QTest::qWait(500); // 下载前测速进行中：直连不应答，镜像已应答
+    service.probeSources({fast}, 5000);
+    QVERIFY(finished.wait(15000));
+    QCOMPARE(probed.count(), 1);
+    QCOMPARE(probed.first().at(0).toString(), fast);
+    QVERIFY(firstPackagePath(server.requestedPaths()).isEmpty()); // 下载前测速没被截断
+    QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(server.requestedPaths()).isEmpty(), 10000);
+    QVERIFY2(clock.elapsed() >= 2000, qPrintable(QString::number(clock.elapsed())));
+    // 只有镜像可用：安装包走镜像。
+    QVERIFY2(firstPackagePath(server.requestedPaths()).startsWith(QStringLiteral("/mirror/")),
+             qPrintable(firstPackagePath(server.requestedPaths())));
+    QCOMPARE(probed.count(), 1);
+    QCOMPARE(finished.count(), 1);
     cancelDownloadDialog();
     clearLoopbackUpdateOrigin();
 }

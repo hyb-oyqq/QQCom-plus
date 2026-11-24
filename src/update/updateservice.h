@@ -29,6 +29,9 @@ public:
     // 并发测速：对每个前缀（空串表示 GitHub 直连）各取一次原始清单，单项超时 timeoutMs。
     // 每项恰好发一次 sourceProbed，全部结束后发一次 sourceProbesFinished。
     // 新的一轮会取消上一轮未完成的请求，被取消的不再发信号。
+    // 无效前缀在 probeSources 内部同步上报（甚至 sourceProbesFinished 也可能在返回前发出），
+    // 调用方必须先设好自己的忙碌状态再调用。
+    // 这一路只服务调用方自己：下载前测速是服务内部的独立一轮，两边互不取消、互不串信号。
     void probeSources(const QStringList &prefixes, int timeoutMs);
     // 直连那一项测速取的地址，默认是 GitHub 原始清单。本地自测用，让直连指向回环源。
     void setDirectProbeUrl(const QUrl &url);
@@ -56,9 +59,20 @@ private:
     void failCheck();
     void handleManifest(QNetworkReply *reply);
     void finishProbe(QNetworkReply *reply);
-    void startSourceProbes(const QStringList &prefixes, int timeoutMs);
-    void cancelSourceProbes();
-    void finishSourceProbe(QNetworkReply *reply, const QString &prefix, qint64 elapsedMs);
+    // 一轮测速的状态。对外的 probeSources 和下载前测速各用一份，实现共用、互不干扰。
+    struct SourceProbeRound {
+        QList<QNetworkReply *> replies;
+        int left = 0;
+        int id = 0;
+    };
+    void startSourceProbes(SourceProbeRound &round, const QStringList &prefixes, int timeoutMs);
+    void cancelSourceProbes(SourceProbeRound &round);
+    void finishSourceProbe(SourceProbeRound &round, QNetworkReply *reply, const QString &prefix,
+                           qint64 elapsedMs);
+    // 一项结果出来 / 一轮收齐：对外那一轮发信号，下载那一轮只记结果并继续下载。
+    void reportSourceProbe(SourceProbeRound &round, const QString &prefix, bool ok, int elapsedMs,
+                           const QString &message);
+    void completeSourceProbes(SourceProbeRound &round);
     // 下载前测速（仅自动线路）：收齐结果后定好 4 次尝试的前缀顺序，再开始第 1 次下载。
     void beginDownloadProbe();
     void finishDownloadProbe();
@@ -85,9 +99,8 @@ private:
     QNetworkReply *m_probeReply = nullptr;
     QString m_probePrefix;
     QElapsedTimer m_probeClock;
-    QList<QNetworkReply *> m_sourceProbes;
-    int m_sourceProbesLeft = 0;
-    int m_sourceProbeRound = 0;
+    SourceProbeRound m_publicProbes;   // probeSources
+    SourceProbeRound m_downloadProbes; // 下载前测速
     QUrl m_directProbeUrl;
     int m_downloadProbeDirectMs = -1;
     int m_downloadProbeMirrorMs = -1;
