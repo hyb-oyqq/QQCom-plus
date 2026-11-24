@@ -3,6 +3,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 // 更新线路规则：决定清单和安装包走直连还是 GitHub 镜像前缀。
@@ -50,6 +51,11 @@ UpdateSources resolveUpdateSources(UpdateLine line, const QString &mirrorPrefix)
 // 安装包前缀跟随清单的取得方式：清单走镜像，安装包也走镜像；
 // 清单直连时第 1 次直连，之后只有存在回退清单才换镜像。
 QString packagePrefixForAttempt(const UpdateSources &sources, bool manifestViaMirror, int attempt);
+
+// 自动线路下载前测速后的安装包前缀顺序，长度为 attempts，直连用空串。ms < 0 表示该源不可用。
+// 两边都可用：快的先（相等时直连先），之后交替；只有一边可用：前 3 次用它，第 4 次试另一边；
+// 都不可用：直连、镜像交替。mirrorPrefix 为空时全部直连。
+QStringList autoDownloadPrefixes(const QString &mirrorPrefix, int directMs, int mirrorMs, int attempts);
 
 // 「发现新版本」确认框的补充说明：清单经镜像取得时先写明来源镜像，再附说明页地址。
 // 说明页地址来自清单，清单可能经镜像转发，只在是 HTTPS 地址时显示。没有可写的内容时返回空串。

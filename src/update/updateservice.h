@@ -26,6 +26,12 @@ public:
     void checkForUpdates(const UpdateSources &sources, CheckMode mode = CheckMode::Automatic);
     // 用镜像取一次清单：能取到合法清单才算可用。新的测速会取消上一次未完成的。
     void probeMirror(const QString &prefix);
+    // 并发测速：对每个前缀（空串表示 GitHub 直连）各取一次原始清单，单项超时 timeoutMs。
+    // 每项恰好发一次 sourceProbed，全部结束后发一次 sourceProbesFinished。
+    // 新的一轮会取消上一轮未完成的请求，被取消的不再发信号。
+    void probeSources(const QStringList &prefixes, int timeoutMs);
+    // 直连那一项测速取的地址，默认是 GitHub 原始清单。本地自测用，让直连指向回环源。
+    void setDirectProbeUrl(const QUrl &url);
     // 本次（或最近一次）检查的清单是否经镜像取得。
     bool lastManifestViaMirror() const { return m_manifestViaMirror; }
     // 本地自测用：发现新版本时不再询问，直接下载。正式启动不调用。
@@ -38,6 +44,9 @@ signals:
     void checkCompleted(const QString &summary);
     // ok 时 message 为空；失败为 地址无效 / 连接失败 / 返回的不是更新信息 之一。
     void mirrorProbed(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+    // ok 时 message 为空；失败为 地址无效 / 连接失败 / 连接超时 / 返回的不是更新信息 之一。
+    void sourceProbed(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+    void sourceProbesFinished();
 
 private:
     // statusText 是请求发出时显示在状态栏的文字。
@@ -47,6 +56,12 @@ private:
     void failCheck();
     void handleManifest(QNetworkReply *reply);
     void finishProbe(QNetworkReply *reply);
+    void startSourceProbes(const QStringList &prefixes, int timeoutMs);
+    void cancelSourceProbes();
+    void finishSourceProbe(QNetworkReply *reply, const QString &prefix, qint64 elapsedMs);
+    // 下载前测速（仅自动线路）：收齐结果后定好 4 次尝试的前缀顺序，再开始第 1 次下载。
+    void beginDownloadProbe();
+    void finishDownloadProbe();
     void startDownload(const UpdateOffer &offer);
     void beginDownloadAttempt();
     void scheduleDownloadRetry(const QString &reason);
@@ -70,6 +85,13 @@ private:
     QNetworkReply *m_probeReply = nullptr;
     QString m_probePrefix;
     QElapsedTimer m_probeClock;
+    QList<QNetworkReply *> m_sourceProbes;
+    int m_sourceProbesLeft = 0;
+    int m_sourceProbeRound = 0;
+    QUrl m_directProbeUrl;
+    int m_downloadProbeDirectMs = -1;
+    int m_downloadProbeMirrorMs = -1;
+    QStringList m_downloadPrefixes; // 下载前测速后的前缀顺序；为空表示按 packagePrefixForAttempt
     UpdateSources m_sources;
     QString m_lastPackagePrefix; // 上一次下载尝试用的前缀，用来判断是否换了线路
     QTimer *m_stallTimer = nullptr;
@@ -91,6 +113,7 @@ private:
     bool m_manifestViaMirror = false;
     bool m_fallbackUsed = false;
     bool m_busy = false;
+    bool m_probingForDownload = false;
     bool m_downloadWriteFailed = false;
     bool m_stallAborted = false;
     bool m_userCanceledDownload = false;

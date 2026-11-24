@@ -91,6 +91,33 @@ QString packagePrefixForAttempt(const UpdateSources &sources, bool manifestViaMi
     return QString();
 }
 
+QStringList autoDownloadPrefixes(const QString &mirrorPrefix, int directMs, int mirrorMs, int attempts)
+{
+    QStringList order;
+    if (attempts <= 0) return order;
+    if (mirrorPrefix.isEmpty()) {
+        for (int i = 0; i < attempts; ++i) order << QString();
+        return order;
+    }
+    const bool directOk = directMs >= 0;
+    const bool mirrorOk = mirrorMs >= 0;
+    const QString direct;
+    for (int i = 0; i < attempts; ++i) {
+        bool useMirror;
+        if (directOk == mirrorOk) {
+            // 都可用：快的先，相等直连先；都不可用：直连先。之后逐次交替。
+            const bool mirrorFirst = directOk && mirrorMs < directMs;
+            useMirror = mirrorFirst ? (i % 2 == 0) : (i % 2 == 1);
+        } else {
+            // 只有一边可用：每 4 次里前 3 次用它，第 4 次试另一边。
+            const bool other = i % 4 == 3;
+            useMirror = mirrorOk != other;
+        }
+        order << (useMirror ? mirrorPrefix : direct);
+    }
+    return order;
+}
+
 QString updatePromptDetails(bool manifestViaMirror, const QString &mirrorPrefix, const QString &notesUrl)
 {
     QStringList lines;

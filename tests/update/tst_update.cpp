@@ -2,13 +2,18 @@
 #include "updateroute.h"
 #include "updateservice.h"
 
+#include <QApplication>
 #include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProgressDialog>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 namespace {
@@ -61,16 +66,21 @@ public:
 
     bool isListening() const { return m_listening; }
     QString origin() const { return QStringLiteral("http://127.0.0.1:%1/").arg(m_server.serverPort()); }
-    void route(const QString &pathPrefix, int status, const QByteArray &body)
+    // delayMs 毫秒后才应答；小于 0 表示永不应答。
+    void route(const QString &pathPrefix, int status, const QByteArray &body, int delayMs = 0)
     {
-        m_routes.insert(pathPrefix, {status, body});
+        m_routes.insert(pathPrefix, {status, body, delayMs});
     }
+    // 收到请求后连接保持打开、不应答，用来模拟不通的源。
+    void routeHang(const QString &pathPrefix) { route(pathPrefix, 200, {}, -1); }
     QStringList requestedPaths() const { return m_paths; }
+    void clearRequests() { m_paths.clear(); }
 
 private:
     struct Response {
         int status;
         QByteArray body;
+        int delayMs;
     };
 
     void serve(QTcpSocket *socket)
@@ -83,7 +93,7 @@ private:
             const QList<QByteArray> parts = data.left(data.indexOf("\r\n")).split(' ');
             const QString path = parts.size() >= 2 ? QString::fromLatin1(parts.at(1)) : QString();
             m_paths << path;
-            Response response{404, {}};
+            Response response{404, {}, 0};
             int bestLength = -1;
             for (auto it = m_routes.constBegin(); it != m_routes.constEnd(); ++it) {
                 if (path.startsWith(it.key()) && it.key().size() > bestLength) {
@@ -94,8 +104,17 @@ private:
             const QByteArray reply = "HTTP/1.1 " + QByteArray::number(response.status) + " X\r\n"
                                      "Content-Length: " + QByteArray::number(response.body.size())
                                      + "\r\nConnection: close\r\n\r\n" + response.body;
-            socket->write(reply);
-            socket->disconnectFromHost();
+            if (response.delayMs < 0) return;
+            const auto send = [socket, reply] {
+                socket->write(reply);
+                socket->disconnectFromHost();
+            };
+            if (response.delayMs == 0) {
+                send();
+                return;
+            }
+            // 以 socket 为上下文：客户端提前断开时 socket 被删除，定时器随之取消。
+            QTimer::singleShot(response.delayMs, socket, send);
         });
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
     }
@@ -156,6 +175,12 @@ private slots:
     void autoLineGivesUpAfterMirrorFails();
     void mirrorProbeReportsAvailability();
     void mirrorProbeRejectsNonManifestBody();
+    void autoDownloadOrderRules();
+    void probeSourcesReportsEach();
+    void autoDownloadProbesThenStarts_data();
+    void autoDownloadProbesThenStarts();
+    void nonAutoLinesSkipProbe();
+    void cancelDuringProbeStartsNothing();
 
 private:
     QTemporaryDir m_logDir;
@@ -586,5 +611,257 @@ void UpdateManifestTest::mirrorProbeRejectsNonManifestBody()
     clearLoopbackUpdateOrigin();
 }
 
-QTEST_GUILESS_MAIN(UpdateManifestTest)
+void UpdateManifestTest::autoDownloadOrderRules()
+{
+    const QString p = QStringLiteral("https://ghfast.top/");
+    const QString d;
+    // 两边都可用：快的先，之后交替；相等时直连先。
+    QCOMPARE(autoDownloadPrefixes(p, 800, 300, 4), (QStringList{p, d, p, d}));
+    QCOMPARE(autoDownloadPrefixes(p, 300, 800, 4), (QStringList{d, p, d, p}));
+    QCOMPARE(autoDownloadPrefixes(p, 300, 300, 4), (QStringList{d, p, d, p}));
+    // 只有一边可用：前 3 次用它，第 4 次试另一边。
+    QCOMPARE(autoDownloadPrefixes(p, -1, 300, 4), (QStringList{p, p, p, d}));
+    QCOMPARE(autoDownloadPrefixes(p, 300, -1, 4), (QStringList{d, d, d, p}));
+    // 都不可用：直连、镜像交替。
+    QCOMPARE(autoDownloadPrefixes(p, -1, -1, 4), (QStringList{d, p, d, p}));
+    // 没有镜像前缀：全部直连，长度仍是 attempts。
+    QCOMPARE(autoDownloadPrefixes(QString(), 300, 100, 4), (QStringList{d, d, d, d}));
+    QCOMPARE(autoDownloadPrefixes(QString(), -1, -1, 3), (QStringList{d, d, d}));
+    QCOMPARE(autoDownloadPrefixes(p, 300, 800, 0), QStringList());
+}
+
+void UpdateManifestTest::probeSourcesReportsEach()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString fast = server.origin() + QStringLiteral("fast/");
+    const QString slow = server.origin() + QStringLiteral("slow/");
+    const QString bad = server.origin() + QStringLiteral("bad/");
+    const QString hang = server.origin() + QStringLiteral("hang/");
+    server.route(QStringLiteral("/fast/"), 200, manifestJson());
+    server.route(QStringLiteral("/slow/"), 200, manifestJson(), 200);
+    server.route(QStringLiteral("/bad/"), 200, QByteArrayLiteral("<html>blocked</html>"));
+    server.routeHang(QStringLiteral("/hang/"));
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy probed(&service, &UpdateService::sourceProbed);
+    QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
+    service.probeSources({slow, bad, fast}, 5000);
+    QVERIFY(finished.wait(15000));
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(probed.count(), 3);
+    QHash<QString, QList<QVariant>> byPrefix;
+    for (const QList<QVariant> &args : probed) byPrefix.insert(args.at(0).toString(), args);
+    QCOMPARE(byPrefix.size(), 3);
+    QVERIFY(byPrefix.value(fast).at(1).toBool());
+    QCOMPARE(byPrefix.value(fast).at(3).toString(), QString());
+    QVERIFY(byPrefix.value(slow).at(1).toBool());
+    QVERIFY(!byPrefix.value(bad).at(1).toBool());
+    QCOMPARE(byPrefix.value(bad).at(3).toString(), QStringLiteral("返回的不是更新信息"));
+    // 慢的源自己延迟了 200 ms 才应答；快的不受它拖累。
+    QVERIFY(byPrefix.value(slow).at(2).toInt() >= 150);
+    QVERIFY(byPrefix.value(fast).at(2).toInt() < byPrefix.value(slow).at(2).toInt());
+
+    // 新一轮取消上一轮：旧请求不再发信号，只有新一轮的结果。
+    probed.clear();
+    finished.clear();
+    service.probeSources({hang}, 400);
+    service.probeSources({fast}, 5000);
+    QVERIFY(finished.wait(15000));
+    QTest::qWait(800); // 超过旧一轮的超时，旧请求若没被取消此时已经报了「连接超时」
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(probed.count(), 1);
+    QCOMPARE(probed.first().at(0).toString(), fast);
+
+    // 超时：不应答的源在设定时间附近报「连接超时」。
+    probed.clear();
+    finished.clear();
+    QElapsedTimer clock;
+    clock.start();
+    service.probeSources({hang}, 400);
+    QVERIFY(finished.wait(15000));
+    QCOMPARE(probed.count(), 1);
+    QVERIFY(!probed.first().at(1).toBool());
+    QCOMPARE(probed.first().at(3).toString(), QStringLiteral("连接超时"));
+    QVERIFY(clock.elapsed() >= 300 && clock.elapsed() < 4000);
+
+    // 无效前缀：不发请求，直接报「地址无效」。
+    probed.clear();
+    finished.clear();
+    service.probeSources({QStringLiteral("http://example.com/")}, 5000);
+    QVERIFY(finished.count() == 1 || finished.wait(15000));
+    QCOMPARE(probed.count(), 1);
+    QCOMPARE(probed.first().at(3).toString(), QStringLiteral("地址无效"));
+    clearLoopbackUpdateOrigin();
+}
+
+namespace {
+
+QJsonObject newerManifestOverrides(const QString &packageUrl)
+{
+    return {{QStringLiteral("version"), QStringLiteral("0.3.0")},
+            {QStringLiteral("download"), downloadObject({{QStringLiteral("url"), packageUrl}})}};
+}
+
+QString firstPackagePath(const QStringList &paths)
+{
+    for (const QString &path : paths) {
+        if (path.contains(QStringLiteral("pkg.zip"))) return path;
+    }
+    return {};
+}
+
+// 点进度框的「取消」按钮（QProgressDialog::cancel() 本身不发 canceled），让服务干净收尾。
+void cancelDownloadDialog()
+{
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        auto *dialog = qobject_cast<QProgressDialog *>(widget);
+        if (!dialog || !dialog->isVisible()) continue;
+        if (auto *button = dialog->findChild<QPushButton *>()) button->click();
+    }
+}
+
+} // namespace
+
+void UpdateManifestTest::autoDownloadProbesThenStarts_data()
+{
+    QTest::addColumn<int>("directDelayMs"); // <0 不应答
+    QTest::addColumn<int>("mirrorDelayMs");
+    QTest::addColumn<bool>("expectDirect");
+    QTest::addColumn<bool>("expectWait"); // 有一边不应答，要等满 3 秒的测速超时
+    QTest::newRow("neither answers") << -1 << -1 << true << true;
+    QTest::newRow("only mirror answers") << -1 << 0 << false << true;
+    QTest::newRow("only direct answers") << 0 << -1 << true << true;
+    QTest::newRow("mirror faster") << 400 << 0 << false << false;
+    QTest::newRow("direct faster") << 0 << 400 << true << false;
+}
+
+void UpdateManifestTest::autoDownloadProbesThenStarts()
+{
+    QFETCH(int, directDelayMs);
+    QFETCH(int, mirrorDelayMs);
+    QFETCH(bool, expectDirect);
+    QFETCH(bool, expectWait);
+
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    server.route(QStringLiteral("/direct/"), 200,
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
+    // 测速请求的应答：延迟 <0 不应答。安装包请求只关心发到了哪边，应答内容无所谓。
+    server.route(QStringLiteral("/directraw/"), 200, manifestJson(), directDelayMs);
+    server.route(QStringLiteral("/mirror/"), 200, manifestJson(), mirrorDelayMs);
+    server.route(QStringLiteral("/dl/"), 200, QByteArrayLiteral("x"));
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    QSignalSpy notes(&service, &UpdateService::advisory);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
+    QElapsedTimer clock;
+    clock.start();
+    QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(server.requestedPaths()).isEmpty(), 10000);
+    const qint64 waited = clock.elapsed();
+    const QString first = firstPackagePath(server.requestedPaths());
+    QVERIFY2(first.startsWith(expectDirect ? QStringLiteral("/dl/") : QStringLiteral("/mirror/")),
+             qPrintable(first));
+    if (expectWait) QVERIFY2(waited >= 2000 && waited < 6000, qPrintable(QString::number(waited)));
+    else QVERIFY2(waited < 2500, qPrintable(QString::number(waited)));
+    QVERIFY(adviceContains(notes, QStringLiteral("正在比较 GitHub 与镜像的速度…")));
+    cancelDownloadDialog();
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::nonAutoLinesSkipProbe()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    const QByteArray manifest = manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip")));
+    server.route(QStringLiteral("/direct/"), 200, manifest);
+    server.route(QStringLiteral("/mirror/"), 200, manifest);
+    server.routeHang(QStringLiteral("/directraw/"));
+    server.route(QStringLiteral("/dl/"), 200, QByteArrayLiteral("x"));
+
+    const auto run = [&](const UpdateSources &sources, const QString &expectedPrefix) {
+        server.clearRequests();
+        UpdateService service(QStringLiteral("0.2.0"));
+        service.setAcceptUpdatesWithoutPrompt(true);
+        service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
+        QSignalSpy done(&service, &UpdateService::checkCompleted);
+        QSignalSpy notes(&service, &UpdateService::advisory);
+        service.checkForUpdates(sources);
+        QVERIFY(done.wait(15000));
+        QElapsedTimer clock;
+        clock.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(server.requestedPaths()).isEmpty(), 10000);
+        // 不测速：很快开始下载，没有测速请求，也没有测速提示。
+        QVERIFY2(clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
+        QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/directraw/")), 0);
+        QVERIFY(!adviceContains(notes, QStringLiteral("正在比较 GitHub 与镜像的速度…")));
+        const QString first = firstPackagePath(server.requestedPaths());
+        QVERIFY2(first.startsWith(expectedPrefix), qPrintable(first));
+        cancelDownloadDialog();
+    };
+    // 总是用镜像：安装包走镜像。
+    run({mirrorManifest, true, {}, p}, QStringLiteral("/mirror/"));
+    if (QTest::currentTestFailed()) return;
+    // 只连 GitHub：没有镜像前缀，清单和安装包都直连，不碰镜像。
+    run(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))), QStringLiteral("/dl/"));
+    QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/mirror/")), 0);
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::cancelDuringProbeStartsNothing()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    server.route(QStringLiteral("/direct/"), 200,
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
+    server.routeHang(QStringLiteral("/directraw/"));
+    server.routeHang(QStringLiteral("/mirror/"));
+    server.route(QStringLiteral("/dl/"), 200, QByteArrayLiteral("x"));
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(done.wait(15000));
+    QTest::qWait(500); // 测速进行中
+    cancelDownloadDialog();
+    QTest::qWait(3800); // 越过原本的 3 秒测速超时
+    QVERIFY(firstPackagePath(server.requestedPaths()).isEmpty());
+    // 取消后服务可以再次检查更新（不再处于忙碌状态）。
+    QSignalSpy again(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    QVERIFY(again.wait(15000));
+    QCOMPARE(again.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
+    cancelDownloadDialog();
+    clearLoopbackUpdateOrigin();
+}
+
+// 下载测试会创建进度框，需要 QApplication。没有指定平台时用 offscreen，不在桌面上弹窗。
+int main(int argc, char *argv[])
+{
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    UpdateManifestTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "tst_update.moc"
