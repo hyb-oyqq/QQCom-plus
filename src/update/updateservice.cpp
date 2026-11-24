@@ -546,6 +546,7 @@ void UpdateService::startDownload(const UpdateOffer &offer)
     // 测速期间进度框以忙碌状态显示，用户可以取消。总是用镜像、只连 GitHub 不测速。
     if (!m_sources.mirrorPrefix.isEmpty() && !m_sources.fallbackManifest.isEmpty()) {
         m_progress->setRange(0, 0);
+        m_progress->setLabelText(tr("正在比较 GitHub 与镜像的速度…"));
         m_progress->show();
         m_progress->raise();
         beginDownloadProbe();
@@ -558,6 +559,8 @@ void UpdateService::beginDownloadAttempt()
 {
     if (m_userCanceledDownload || !m_progress) return;
     ++m_downloadAttempt;
+    // 下载前测速时进度框写着比较速度；第一次尝试开始就换回下载文案（重试另有文案）。
+    if (m_downloadAttempt == 1) m_progress->setLabelText(tr("正在下载更新"));
     m_downloadWriteFailed = false;
     m_stallAborted = false;
     m_bytesReceived = 0;

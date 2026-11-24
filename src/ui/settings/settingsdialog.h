@@ -41,7 +41,7 @@ struct SettingsContext {
     std::function<void(const Appearance::Settings &)> previewAppearance;
     std::function<bool(const Appearance::Settings &, bool backgroundChanged, QString *error)> commitAppearance;
     QString currentVersion;       // 更新页显示
-    bool updatesAvailable = false; // 有更新服务时「立即检查」「测试」才可用
+    bool updatesAvailable = false; // 有更新服务时「立即检查」「一键测速」才可用
 };
 
 // 设置窗口：左侧页签、右侧页面、底部「恢复默认 / 确定 / 取消」。

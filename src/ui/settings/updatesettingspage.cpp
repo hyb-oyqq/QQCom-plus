@@ -54,7 +54,7 @@ UpdateSettingsPage::UpdateSettingsPage(PreferencesStore *preferences, const QStr
         layout->addWidget(button);
         return button;
     };
-    m_routeAuto = radio(tr("自动：先连 GitHub，连不上换镜像"), QStringLiteral("settingsRouteAuto"));
+    m_routeAuto = radio(tr("自动：自动优选线路"), QStringLiteral("settingsRouteAuto"));
     m_routeMirror = radio(tr("总是用镜像"), QStringLiteral("settingsRouteMirror"));
     m_routeDirect = radio(tr("只连 GitHub"), QStringLiteral("settingsRouteDirect"));
 
@@ -90,7 +90,7 @@ UpdateSettingsPage::UpdateSettingsPage(PreferencesStore *preferences, const QStr
 
     auto *note = new QLabel(
         tr("镜像会代为转发 GitHub 上的更新信息和安装包。下载后仍核对大小和 SHA-256；"
-           "但更新信息也来自镜像时，镜像能同时换掉安装包和校验值。「自动」只在拿不到 GitHub 的更新信息时才用镜像。"),
+           "但更新信息也来自镜像时，镜像能同时换掉安装包和校验值。「自动」自动测速优选最快速度的下载线路。"),
         this);
     note->setObjectName(QStringLiteral("settingsMirrorNote"));
     note->setWordWrap(true);
