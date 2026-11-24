@@ -11994,36 +11994,199 @@ private slots:
         dialog->reject();
     }
 
-    void settingsCheckAndProbeForwarding()
+    void settingsCheckAndSpeedTestForwarding()
     {
         MainWindow window;
         showForSettings(window);
         auto *dialog = window.openSettings(SettingsDialog::Update);
         auto *check = dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"));
-        auto *test = dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror"));
-        auto *result = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorResult"));
-        QVERIFY(check && test && result);
-        QVERIFY(!check->isEnabled() && !test->isEnabled());
+        auto *speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        QVERIFY(check && speed);
+        QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror")));
+        QCOMPARE(speed->text(), QStringLiteral("一键测速"));
+        QVERIFY(!check->isEnabled() && !speed->isEnabled());
         window.setUpdatesAvailable(true); // 设置窗口已开着时同样生效
-        QVERIFY(check->isEnabled() && test->isEnabled());
+        QVERIFY(check->isEnabled() && speed->isEnabled());
 
         QSignalSpy checkSpy(&window, &MainWindow::updateCheckRequestedWith);
         check->click();
         QCOMPARE(checkSpy.count(), 1);
-
-        const QString prefix = builtinMirrors().first().prefix;
-        QSignalSpy probeSpy(&window, &MainWindow::mirrorProbeRequested);
-        test->click();
-        QCOMPARE(probeSpy.count(), 1);
-        QCOMPARE(probeSpy.at(0).at(0).toString(), prefix);
-        QCOMPARE(result->text(), QStringLiteral("正在测试…"));
-        window.showMirrorProbeResult(QStringLiteral("https://other.example/"), true, 100, {});
-        QCOMPARE(result->text(), QStringLiteral("正在测试…")); // 别的前缀的结果不采用
-        window.showMirrorProbeResult(prefix, true, 420, {});
-        QCOMPARE(result->text(), QStringLiteral("可用，0.4 秒"));
-        window.showMirrorProbeResult(prefix, false, 0, QStringLiteral("超时"));
-        QCOMPARE(result->text(), QStringLiteral("不可用：超时"));
         dialog->reject();
+    }
+
+    // 点按钮：请求的前缀 = 直连 + 全部预置 + 有效的自定义（去重）；无效自定义不在其中。
+    void speedTestCoversDirectPresetsAndValidCustom()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        auto *result = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorResult"));
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("settingsMirrorCustom"));
+        QVERIFY(speed && result && combo && edit);
+
+        QStringList presets;
+        for (const auto &preset : builtinMirrors()) presets << preset.prefix;
+        QSignalSpy spy(&window, &MainWindow::speedTestRequested);
+
+        // 自定义无效（http）：只测直连和预置。
+        combo->setCurrentIndex(combo->count() - 1);
+        edit->setText(QStringLiteral("http://x.example/"));
+        speed->click();
+        QCOMPARE(spy.count(), 1);
+        QStringList expected{QString()};
+        expected << presets;
+        QCOMPARE(spy.at(0).at(0).toStringList(), expected);
+        QCOMPARE(spy.at(0).at(1).toInt(), 5000);
+        // 测速中：按钮不可点、文字「正在测速…」，结果标签同样提示。
+        QVERIFY(!speed->isEnabled());
+        QCOMPARE(speed->text(), QStringLiteral("正在测速…"));
+        QCOMPARE(result->text(), QStringLiteral("正在测速…"));
+        window.finishSourceProbes();
+        QVERIFY(speed->isEnabled());
+        QCOMPARE(speed->text(), QStringLiteral("一键测速"));
+
+        // 有效自定义：规范化后追加在最后。
+        edit->setText(QStringLiteral(" https://x.example "));
+        speed->click();
+        QCOMPARE(spy.count(), 2);
+        QStringList withCustom = expected;
+        withCustom << QStringLiteral("https://x.example/");
+        QCOMPARE(spy.at(1).at(0).toStringList(), withCustom);
+        window.finishSourceProbes();
+
+        // 自定义恰好等于某个预置：不重复。
+        edit->setText(presets.first());
+        speed->click();
+        QCOMPARE(spy.count(), 3);
+        QCOMPARE(spy.at(2).at(0).toStringList(), expected);
+        window.finishSourceProbes();
+        dialog->reject();
+    }
+
+    // 注入结果：下拉项后缀、总结行逐字；选择、线路与偏好不动。
+    void speedTestShowsLatencyWithoutChangingChoice()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        auto *result = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorResult"));
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        auto *routeMirror = dialog->findChild<QRadioButton *>(QStringLiteral("settingsRouteMirror"));
+        QVERIFY(speed && result && combo && routeMirror);
+        const auto presets = builtinMirrors();
+        QVERIFY(presets.size() >= 3);
+        routeMirror->setChecked(true);
+        combo->setCurrentIndex(1);
+        const QString chosen = combo->currentData().toString();
+        const QString lastLabel = combo->itemText(combo->count() - 1);
+
+        const auto summaryOf = [&](int directMs, const QList<int> &mirrorMs) {
+            speed->click();
+            window.showSourceProbeResult(QString(), directMs >= 0, qMax(directMs, 0), QStringLiteral("连接失败"));
+            for (int i = 0; i < presets.size(); ++i)
+                window.showSourceProbeResult(presets.at(i).prefix, mirrorMs.at(i) >= 0,
+                    qMax(mirrorMs.at(i), 0), QStringLiteral("连接超时"));
+            window.finishSourceProbes();
+            return result->text();
+        };
+
+        QCOMPARE(summaryOf(800, {420, 300, -1}),
+            QStringLiteral("GitHub 直连 0.8 秒，最快的镜像：%1 0.3 秒").arg(presets.at(1).label));
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.4 秒）").arg(presets.at(0).label));
+        QCOMPARE(combo->itemText(1), QStringLiteral("%1（0.3 秒）").arg(presets.at(1).label));
+        QCOMPARE(combo->itemText(2), QStringLiteral("%1（不可用）").arg(presets.at(2).label));
+        QCOMPARE(combo->itemText(combo->count() - 1), lastLabel); // 无效/空自定义没有结果
+        QVERIFY(speed->isEnabled());
+        QCOMPARE(speed->text(), QStringLiteral("一键测速"));
+
+        // 直连不可用。
+        QCOMPARE(summaryOf(-1, {1200, 900, 2000}),
+            QStringLiteral("GitHub 直连不可用，最快的镜像：%1 0.9 秒").arg(presets.at(1).label));
+        // 新一轮先去掉上一轮的后缀：此轮 0 号镜像不可用，不再带「（0.4 秒）」。
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（1.2 秒）").arg(presets.at(0).label));
+        // 镜像都不可用。
+        QCOMPARE(summaryOf(800, {-1, -1, -1}), QStringLiteral("GitHub 直连 0.8 秒，镜像都不可用"));
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（不可用）").arg(presets.at(0).label));
+        // 两边都不可用。
+        QCOMPARE(summaryOf(-1, {-1, -1, -1}), QStringLiteral("GitHub 直连不可用，镜像都不可用"));
+
+        // 选择、线路、偏好都没动；项数据（前缀）完好。
+        QCOMPARE(combo->currentIndex(), 1);
+        QCOMPARE(combo->currentData().toString(), chosen);
+        for (int i = 0; i < presets.size(); ++i) QCOMPARE(combo->itemData(i).toString(), presets.at(i).prefix);
+        QVERIFY(routeMirror->isChecked());
+        QVERIFY(!window.preferencesStore()->contains(QStringLiteral("update/route")));
+        QVERIFY(!window.preferencesStore()->contains(QStringLiteral("update/mirror")));
+        dialog->reject();
+        PreferencesStore onDisk(nullptr, settingsIniPath());
+        QVERIFY(!onDisk.contains(QStringLiteral("update/route")));
+        QVERIFY(!onDisk.contains(QStringLiteral("update/mirror")));
+    }
+
+    // 再来一轮后旧结果不再写入；测速中关掉对话框，之后到达的结果不崩溃。
+    void speedTestRestartsAndSurvivesClose()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        auto *result = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorResult"));
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        QVERIFY(speed && result && combo);
+        const QString first = builtinMirrors().first().prefix;
+        const QString firstLabel = builtinMirrors().first().label;
+        QSignalSpy spy(&window, &MainWindow::speedTestRequested);
+
+        speed->click();
+        QCOMPARE(spy.count(), 1);
+        window.showSourceProbeResult(first, true, 300, {});
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.3 秒）").arg(firstLabel));
+        // 测速中按钮不可点：再点没有第二次请求。
+        speed->click();
+        QCOMPARE(spy.count(), 1);
+        // 本轮结束后才到的迟到结果被丢弃（本轮已收的前缀重复到达同样被丢弃）。
+        window.finishSourceProbes();
+        const QString summary = result->text();
+        window.showSourceProbeResult(first, false, 0, QStringLiteral("连接失败"));
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.3 秒）").arg(firstLabel));
+        QCOMPARE(result->text(), summary);
+
+        // 新一轮：旧后缀被清掉；重复回报同一前缀只算第一次。
+        speed->click();
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(combo->itemText(0), firstLabel);
+        QCOMPARE(result->text(), QStringLiteral("正在测速…"));
+        window.showSourceProbeResult(first, true, 700, {});
+        window.showSourceProbeResult(first, false, 0, QStringLiteral("连接失败"));
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.7 秒）").arg(firstLabel));
+        // 不在本轮名单里的前缀不采用。
+        window.showSourceProbeResult(QStringLiteral("https://other.example/"), true, 100, {});
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.7 秒）").arg(firstLabel));
+
+        // 测速中关闭对话框，之后到达的结果与结束信号都不崩溃、不报错。
+        QPointer<SettingsDialog> guard(dialog);
+        dialog->reject();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!guard);
+        window.showSourceProbeResult(first, true, 300, {});
+        window.finishSourceProbes();
+
+        // 再开一个新对话框：新页面没有旧结果，旧结果也不会写进来。
+        auto *again = window.openSettings(SettingsDialog::Update);
+        auto *againCombo = again->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        auto *againSpeed = again->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        QVERIFY(againCombo && againSpeed);
+        window.showSourceProbeResult(first, true, 300, {});
+        QCOMPARE(againCombo->itemText(0), firstLabel);
+        QVERIFY(againSpeed->isEnabled());
+        QCOMPARE(againSpeed->text(), QStringLiteral("一键测速"));
+        again->reject();
     }
 
     // 「立即检查」按页面上暂存的线路与镜像走：还没点「确定」也算数，但不写偏好。
@@ -12077,7 +12240,7 @@ private slots:
         window.setUpdatesAvailable(true);
         auto *dialog = window.openSettings(SettingsDialog::Update);
         QVERIFY(dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"))->isEnabled());
-        QVERIFY(dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror"))->isEnabled());
+        QVERIFY(dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"))->isEnabled());
         dialog->reject();
     }
 
@@ -12181,7 +12344,7 @@ private slots:
         showForSettings(window);
         auto *dialog = window.openSettings(SettingsDialog::Update);
         QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"))->isEnabled());
-        QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsTestMirror"))->isEnabled());
+        QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"))->isEnabled());
         dialog->reject();
     }
 

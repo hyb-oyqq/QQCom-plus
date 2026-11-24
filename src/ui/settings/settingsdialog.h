@@ -64,12 +64,14 @@ public:
     // 更新页相关：转发给更新页，页还没加入时无事发生。
     void setUpdatesAvailable(bool available);
     void refreshLastCheck();
-    void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+    void showSourceProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+    void finishSourceProbes();
 
 signals:
     // 更新页「立即检查」：带着页面上暂存、尚未「确定」的线路与前缀。
     void checkNowRequested(const QString &routeKey, const QString &mirrorPrefix);
-    void mirrorProbeRequested(const QString &prefix);
+    // 更新页「一键测速」：要测的前缀（空串是直连）与单项超时。
+    void speedTestRequested(const QStringList &prefixes, int timeoutMs);
 
 private:
     void addPage(Page page, SettingsPage *widget);

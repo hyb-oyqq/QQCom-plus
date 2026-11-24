@@ -12,6 +12,13 @@
 #include <QRadioButton>
 #include <QSignalBlocker>
 
+namespace {
+constexpr int SpeedBaseLabelRole = Qt::UserRole + 1;
+constexpr int SpeedTimeoutMs = 5000;
+
+QString seconds(int elapsedMs) { return QString::number(elapsedMs / 1000.0, 'f', 1); }
+}
+
 UpdateSettingsPage::UpdateSettingsPage(PreferencesStore *preferences, const QString &currentVersion,
     bool updatesAvailable, QWidget *parent)
     : SettingsPage(parent), m_preferences(preferences), m_updatesAvailable(updatesAvailable)
@@ -58,15 +65,18 @@ UpdateSettingsPage::UpdateSettingsPage(PreferencesStore *preferences, const QStr
     m_mirror->setObjectName(QStringLiteral("settingsMirror"));
     for (const auto &preset : builtinMirrors()) m_mirror->addItem(preset.label, preset.prefix);
     m_mirror->addItem(tr("自定义"), QString());
+    // 测速会给项文字加后缀，原文记在这里，下一轮和汇总时据此取回。
+    for (int i = 0; i < m_mirror->count(); ++i)
+        m_mirror->setItemData(i, m_mirror->itemText(i), SpeedBaseLabelRole);
     mirrorRow->addWidget(m_mirror);
     m_custom = new QLineEdit(this);
     m_custom->setObjectName(QStringLiteral("settingsMirrorCustom"));
     m_custom->setPlaceholderText(QStringLiteral("https://"));
     mirrorRow->addWidget(m_custom, 1);
-    m_test = new QPushButton(tr("测试"), this);
-    m_test->setObjectName(QStringLiteral("settingsTestMirror"));
-    m_test->setAutoDefault(false);
-    mirrorRow->addWidget(m_test);
+    m_speedTest = new QPushButton(tr("一键测速"), this);
+    m_speedTest->setObjectName(QStringLiteral("settingsSpeedTest"));
+    m_speedTest->setAutoDefault(false);
+    mirrorRow->addWidget(m_speedTest);
     layout->addLayout(mirrorRow);
 
     m_error = new QLabel(tr("请填写 https:// 开头的镜像地址"), this);
@@ -88,15 +98,12 @@ UpdateSettingsPage::UpdateSettingsPage(PreferencesStore *preferences, const QStr
     layout->addStretch(1);
 
     connect(m_checkNow, &QPushButton::clicked, this, [this] {
-        // 按页面上看着的线路和镜像查这一次，与「测试」一样不等「确定」，也不写偏好。
+        // 按页面上看着的线路和镜像查这一次，与「一键测速」一样不等「确定」，也不写偏好。
         // 一次检查最长十几秒：先显示正在检查，结果到了 refreshLastCheck() 再换掉。
         m_lastCheck->setText(tr("正在检查…"));
         emit checkNowRequested(selectedRouteKey(), currentPrefix());
     });
-    connect(m_test, &QPushButton::clicked, this, [this] {
-        m_result->setText(tr("正在测试…"));
-        emit mirrorProbeRequested(currentPrefix());
-    });
+    connect(m_speedTest, &QPushButton::clicked, this, &UpdateSettingsPage::startSpeedTest);
     connect(m_mirror, &QComboBox::currentIndexChanged, this, &UpdateSettingsPage::onMirrorChoiceChanged);
     connect(m_custom, &QLineEdit::textChanged, this, &UpdateSettingsPage::onMirrorChoiceChanged);
     for (auto *button : {m_routeAuto, m_routeMirror, m_routeDirect})
@@ -207,12 +214,77 @@ void UpdateSettingsPage::refreshLastCheck()
     m_lastCheck->setText(tr("上次检查：%1，%2").arg(at.toString(QStringLiteral("yyyy-MM-dd HH:mm")), result));
 }
 
-void UpdateSettingsPage::showMirrorProbeResult(
-    const QString &prefix, bool ok, int elapsedMs, const QString &message)
+void UpdateSettingsPage::clearSpeedSuffixes()
 {
-    if (prefix != currentPrefix()) return;
-    m_result->setText(ok ? tr("可用，%1 秒").arg(elapsedMs / 1000.0, 0, 'f', 1)
-                         : tr("不可用：%1").arg(message));
+    for (int i = 0; i < m_mirror->count(); ++i)
+        m_mirror->setItemText(i, m_mirror->itemData(i, SpeedBaseLabelRole).toString());
+}
+
+void UpdateSettingsPage::startSpeedTest()
+{
+    if (m_speedTesting) return;
+    // 测直连（空串）、全部预置，以及合格且不与预置重复的自定义；无效自定义不发请求。
+    QStringList prefixes{QString()};
+    m_speedRows.clear();
+    m_speedResults.clear();
+    const auto presets = builtinMirrors();
+    for (int i = 0; i < presets.size(); ++i) {
+        prefixes << presets.at(i).prefix;
+        m_speedRows.insert(presets.at(i).prefix, i);
+    }
+    const QString custom = normalizeMirrorPrefix(m_custom->text());
+    if (!custom.isEmpty() && !prefixes.contains(custom)) {
+        prefixes << custom;
+        m_speedRows.insert(custom, m_mirror->count() - 1);
+    }
+    clearSpeedSuffixes();
+    // 先进入测速状态再发请求：无效前缀的结果可能在请求返回前就同步到达。
+    m_speedTesting = true;
+    m_speedPending = QSet<QString>(prefixes.cbegin(), prefixes.cend());
+    m_speedTest->setEnabled(false);
+    m_speedTest->setText(tr("正在测速…"));
+    m_result->setText(tr("正在测速…"));
+    emit speedTestRequested(prefixes, SpeedTimeoutMs);
+}
+
+void UpdateSettingsPage::showSourceProbeResult(
+    const QString &prefix, bool ok, int elapsedMs, const QString &)
+{
+    if (!m_speedTesting || !m_speedPending.remove(prefix)) return;
+    m_speedResults.insert(prefix, ok ? elapsedMs : -1);
+    const int row = m_speedRows.value(prefix, -1);
+    if (row < 0) return;
+    const QString base = m_mirror->itemData(row, SpeedBaseLabelRole).toString();
+    m_mirror->setItemText(row, ok ? tr("%1（%2 秒）").arg(base, seconds(elapsedMs))
+                                  : tr("%1（不可用）").arg(base));
+}
+
+void UpdateSettingsPage::finishSourceProbes()
+{
+    if (!m_speedTesting) return;
+    m_speedTesting = false;
+    m_speedPending.clear();
+    m_speedTest->setText(tr("一键测速"));
+    refreshMirrorControls();
+
+    const int direct = m_speedResults.value(QString(), -1);
+    QString bestPrefix;
+    int best = -1;
+    for (auto it = m_speedResults.cbegin(); it != m_speedResults.cend(); ++it) {
+        if (it.key().isEmpty() || it.value() < 0) continue;
+        if (best < 0 || it.value() < best || (it.value() == best && it.key() < bestPrefix)) {
+            best = it.value();
+            bestPrefix = it.key();
+        }
+    }
+    const QString directPart = direct >= 0 ? tr("GitHub 直连 %1 秒").arg(seconds(direct))
+                                           : tr("GitHub 直连不可用");
+    QString mirrorPart = tr("镜像都不可用");
+    if (best >= 0) {
+        const QString name = m_mirror->itemData(m_speedRows.value(bestPrefix), SpeedBaseLabelRole).toString();
+        mirrorPart = tr("最快的镜像：%1 %2 秒").arg(name, seconds(best));
+    }
+    m_result->setText(tr("%1，%2").arg(directPart, mirrorPart));
 }
 
 bool UpdateSettingsPage::customSelected() const
@@ -239,14 +311,13 @@ void UpdateSettingsPage::refreshMirrorControls()
     m_mirror->setEnabled(inUse);
     m_custom->setEnabled(inUse && custom);
     m_error->setVisible(invalid);
-    m_test->setEnabled(m_updatesAvailable && inUse && !currentPrefix().isEmpty());
+    m_speedTest->setEnabled(m_updatesAvailable && !m_speedTesting);
     m_checkNow->setEnabled(m_updatesAvailable);
 }
 
 void UpdateSettingsPage::onMirrorChoiceChanged()
 {
-    // 换了镜像，之前的测试结果就不再说明它，清掉免得误导。
-    m_result->clear();
+    // 测速结果按各源单独标在下拉项上，与当前选择无关，换选择不清。
     refreshMirrorControls();
     emit commitAllowedChanged();
 }

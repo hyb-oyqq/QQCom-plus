@@ -75,12 +75,13 @@ public:
     PreferencesStore *preferencesStore() const { return m_preferences; }
     // 设置窗口：已开着就切页并带到前面，保留未确定的预览改动；否则新建（窗口模态，非阻塞）。
     SettingsDialog *openSettings(SettingsDialog::Page page = SettingsDialog::General);
-    // 更新服务是否接上了（组合根在 Windows 正常运行时设置）。决定设置里「立即检查」「测试」可否点。
+    // 更新服务是否接上了（组合根在 Windows 正常运行时设置）。决定设置里「立即检查」「一键测速」可否点。
     void setUpdatesAvailable(bool available);
     // 一次检查完成：记下时间与结果，设置窗口开着就刷新「上次检查」。
     void recordUpdateCheck(const QString &summary);
-    // 镜像测试结果转给开着的设置窗口；窗口没开就丢弃。
-    void showMirrorProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+    // 一键测速的单项结果与整轮结束转给开着的设置窗口；窗口没开就丢弃。
+    void showSourceProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
+    void finishSourceProbes();
     // 当前界面模式：专家是全功能界面，否则是精简界面。
     bool isExpertMode() const { return m_expertMode; }
     // 用户发起的切换入口（状态栏开关）。去精简前先走 confirmLeaveExpertMode，可以被拒绝，返回是否已切换。
@@ -113,7 +114,8 @@ signals:
     void updateCheckRequested();
     // 设置窗口「立即检查」：按更新页上暂存、尚未「确定」的线路和规范化前缀检查这一次，不写偏好。
     void updateCheckRequestedWith(const QString &routeKey, const QString &mirrorPrefix);
-    void mirrorProbeRequested(const QString &prefix);
+    // 设置窗口「一键测速」：要测的前缀（空串是直连）与单项超时。
+    void speedTestRequested(const QStringList &prefixes, int timeoutMs);
 
 protected:
     // 轮询只在窗口真实显示时运行；离屏实例（快照、自动化测试）不扫描硬件。

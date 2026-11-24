@@ -1406,7 +1406,7 @@ SettingsDialog *MainWindow::openSettings(SettingsDialog::Page page)
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     m_settingsDialog = dialog;
     connect(dialog, &SettingsDialog::checkNowRequested, this, &MainWindow::updateCheckRequestedWith);
-    connect(dialog, &SettingsDialog::mirrorProbeRequested, this, &MainWindow::mirrorProbeRequested);
+    connect(dialog, &SettingsDialog::speedTestRequested, this, &MainWindow::speedTestRequested);
     dialog->setCurrentPage(page);
     dialog->open();
     return dialog;
@@ -1428,10 +1428,15 @@ void MainWindow::recordUpdateCheck(const QString &summary)
     if (m_settingsDialog) m_settingsDialog->refreshLastCheck();
 }
 
-void MainWindow::showMirrorProbeResult(
+void MainWindow::showSourceProbeResult(
     const QString &prefix, bool ok, int elapsedMs, const QString &message)
 {
-    if (m_settingsDialog) m_settingsDialog->showMirrorProbeResult(prefix, ok, elapsedMs, message);
+    if (m_settingsDialog) m_settingsDialog->showSourceProbeResult(prefix, ok, elapsedMs, message);
+}
+
+void MainWindow::finishSourceProbes()
+{
+    if (m_settingsDialog) m_settingsDialog->finishSourceProbes();
 }
 
 void MainWindow::setStayOnTop(bool on)

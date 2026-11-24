@@ -66,8 +66,8 @@ SettingsDialog::SettingsDialog(const SettingsContext &context, QWidget *parent)
         m_context.preferences, m_context.currentVersion, m_context.updatesAvailable);
     addPage(Update, m_updatePage);
     connect(m_updatePage, &UpdateSettingsPage::checkNowRequested, this, &SettingsDialog::checkNowRequested);
-    connect(m_updatePage, &UpdateSettingsPage::mirrorProbeRequested, this,
-        &SettingsDialog::mirrorProbeRequested);
+    connect(m_updatePage, &UpdateSettingsPage::speedTestRequested, this,
+        &SettingsDialog::speedTestRequested);
     m_nav->setCurrentRow(0);
     refreshOkButton();
 }
@@ -153,10 +153,15 @@ void SettingsDialog::refreshLastCheck()
     if (m_updatePage) m_updatePage->refreshLastCheck();
 }
 
-void SettingsDialog::showMirrorProbeResult(
+void SettingsDialog::showSourceProbeResult(
     const QString &prefix, bool ok, int elapsedMs, const QString &message)
 {
-    if (m_updatePage) m_updatePage->showMirrorProbeResult(prefix, ok, elapsedMs, message);
+    if (m_updatePage) m_updatePage->showSourceProbeResult(prefix, ok, elapsedMs, message);
+}
+
+void SettingsDialog::finishSourceProbes()
+{
+    if (m_updatePage) m_updatePage->finishSourceProbes();
 }
 
 void SettingsDialog::refreshOkButton()
