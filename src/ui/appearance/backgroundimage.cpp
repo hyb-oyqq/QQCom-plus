@@ -240,4 +240,37 @@ QImage blur(const QImage &source, int radius)
         .convertToFormat(QImage::Format_ARGB32_Premultiplied);
 }
 
+QImage adjustGlass(const QImage &image, int brightness, int saturation)
+{
+    if (image.isNull() || (brightness == 0 && saturation == 100))
+        return image;
+
+    QImage result = image.convertToFormat(QImage::Format_ARGB32);
+    const float lift = brightness > 0 ? brightness / 100.0f : 0.0f;
+    const float darken = brightness < 0 ? 1.0f + brightness / 100.0f : 1.0f;
+    const float gain = saturation / 100.0f;
+    const auto clampByte = [](float value) { return value < 0.0f ? 0 : value > 255.0f ? 255 : int(value + 0.5f); };
+    const int width = result.width();
+    for (int y = 0; y < result.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(result.scanLine(y));
+        for (int x = 0; x < width; ++x) {
+            const QRgb pixel = line[x];
+            float red = qRed(pixel);
+            float green = qGreen(pixel);
+            float blue = qBlue(pixel);
+            // 亮度：向白（b>0）或向黑（b<0）混合。
+            red = red * darken + (255.0f - red) * lift;
+            green = green * darken + (255.0f - green) * lift;
+            blue = blue * darken + (255.0f - blue) * lift;
+            // 饱和度：围绕 Rec.709 亮度缩放。
+            const float luma = 0.2126f * red + 0.7152f * green + 0.0722f * blue;
+            red = luma + (red - luma) * gain;
+            green = luma + (green - luma) * gain;
+            blue = luma + (blue - luma) * gain;
+            line[x] = qRgba(clampByte(red), clampByte(green), clampByte(blue), qAlpha(pixel));
+        }
+    }
+    return result.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+}
+
 } // namespace BackgroundImage

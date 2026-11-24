@@ -20,6 +20,9 @@ inline constexpr char EffectKey[] = "appearance/effect";
 inline constexpr char PanelOpacityKey[] = "appearance/panelOpacity";
 inline constexpr char BlurKey[] = "appearance/blur";
 inline constexpr char DataMaskKey[] = "appearance/dataMask";
+inline constexpr char FrostedOpacityKey[] = "appearance/frostedOpacity";
+inline constexpr char GlassBrightnessKey[] = "appearance/glassBrightness";
+inline constexpr char GlassSaturationKey[] = "appearance/glassSaturation";
 
 // 数值范围与默认值（面板不透明度 / 模糊强度 / 数据区遮罩）。
 inline constexpr int PanelOpacityMin = 20;
@@ -31,6 +34,16 @@ inline constexpr int BlurDefault = 12;
 inline constexpr int DataMaskMin = 0;
 inline constexpr int DataMaskMax = 95;
 inline constexpr int DataMaskDefault = 65;
+// 毛玻璃自己的面板不透明度（半透明仍用 panelOpacity），以及玻璃（模糊图）的亮度与饱和度。
+inline constexpr int FrostedOpacityMin = 20;
+inline constexpr int FrostedOpacityMax = 100;
+inline constexpr int FrostedOpacityDefault = 40;
+inline constexpr int GlassBrightnessMin = -50;
+inline constexpr int GlassBrightnessMax = 50;
+inline constexpr int GlassBrightnessDefault = 0;
+inline constexpr int GlassSaturationMin = 0;
+inline constexpr int GlassSaturationMax = 200;
+inline constexpr int GlassSaturationDefault = 100;
 
 // 背景图铺在哪里 / 怎么填充 / 面板用什么效果盖在图上。
 enum class Placement { Window, DataArea, PortBar };
@@ -57,6 +70,9 @@ struct Settings {
     int panelOpacity = PanelOpacityDefault;
     int blur = BlurDefault;
     int dataMask = DataMaskDefault;
+    int frostedOpacity = FrostedOpacityDefault;
+    int glassBrightness = GlassBrightnessDefault;
+    int glassSaturation = GlassSaturationDefault;
 
     // 主色只比较 rgb()，忽略 alpha；其余字段逐项比较。
     bool operator==(const Settings &other) const;

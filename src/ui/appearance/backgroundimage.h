@@ -38,6 +38,12 @@ QImage render(const QImage &source, const QSize &target, Appearance::Fill fill);
 // radius <= 0 原样返回；其余情况返回与 source 同尺寸的 Format_ARGB32_Premultiplied。
 QImage blur(const QImage &source, int radius);
 
+// 玻璃调整：亮度 brightness（-50..50）按 mix(像素, 白, b/100)（b<0 时 mix(像素, 黑, -b/100)），
+// 再按 Rec.709 亮度 Y 做饱和度 saturation（0..200）：Y + (C - Y) * s/100，结果夹到 0..255。
+// 在非预乘的 RGB 上计算，alpha 不变。brightness 为 0 且 saturation 为 100 时原样返回 image（不拷贝）；
+// 其余情况返回与 image 同尺寸的 Format_ARGB32_Premultiplied。
+QImage adjustGlass(const QImage &image, int brightness, int saturation);
+
 } // namespace BackgroundImage
 
 #endif // BACKGROUNDIMAGE_H

@@ -34,7 +34,8 @@ void Backdrop::setSettings(const Appearance::Settings &settings)
     } else if (settings.fill != previous.fill || settings.placement != previous.placement) {
         // 换了铺在哪里，宿主也换了（窗口、数据区、端口栏）：上一个宿主的缓存拉伸过来是错的图。
         dropCaches();
-    } else if (settings.blur != previous.blur) {
+    } else if (settings.blur != previous.blur || settings.glassBrightness != previous.glassBrightness
+               || settings.glassSaturation != previous.glassSaturation) {
         m_blurred = QImage();
         m_pendingBlur = false;
     }
@@ -53,6 +54,8 @@ void Backdrop::paint(QPainter &painter, const QRect &targetInHost, const QSize &
     const bool hit = !cache.isNull()
         && (blurred ? m_blurredSize == pixelSize && m_blurredRatio == ratio
                           && m_blurredRadius == qRound(m_settings.blur * ratio)
+                          && m_blurredBrightness == m_settings.glassBrightness
+                          && m_blurredSaturation == m_settings.glassSaturation
                     : m_renderSize == pixelSize && m_renderRatio == ratio);
     if (!hit && !cache.isNull()) {
         // 尺寸在变：旧图按比例拉伸到新尺寸顶上（只是一次缩放拷贝），停住后再按最终尺寸重铺。
@@ -168,6 +171,8 @@ void Backdrop::dropCaches()
     m_blurredSize = QSize();
     m_blurredRatio = 0;
     m_blurredRadius = -1;
+    m_blurredBrightness = 0;
+    m_blurredSaturation = 100;
 }
 
 const QImage &Backdrop::rendered(const QSize &pixelSize, qreal ratio)
@@ -187,12 +192,19 @@ const QImage &Backdrop::blurredImage(const QSize &pixelSize, qreal ratio)
     // 滑块上的模糊强度按逻辑像素算，高 DPI 下按像素比放大，看上去一样糊。
     const int radius = qRound(m_settings.blur * ratio);
     if (m_blurred.isNull() || m_blurredSize != pixelSize || m_blurredRatio != ratio
-        || m_blurredRadius != radius) {
-        m_blurred = BackgroundImage::blur(rendered(pixelSize, ratio), radius);
+        || m_blurredRadius != radius || m_blurredBrightness != m_settings.glassBrightness
+        || m_blurredSaturation != m_settings.glassSaturation) {
+        // 亮度与饱和度在这里一次做完，随模糊图一起缓存；默认值时 adjustGlass 原样返回，不多一遍处理。
+        m_blurred = BackgroundImage::adjustGlass(
+            BackgroundImage::blur(rendered(pixelSize, ratio), radius),
+            m_settings.glassBrightness, m_settings.glassSaturation);
         m_blurred.setDevicePixelRatio(ratio);
         m_blurredSize = pixelSize;
         m_blurredRatio = ratio;
         m_blurredRadius = radius;
+        m_blurredBrightness = m_settings.glassBrightness;
+        m_blurredSaturation = m_settings.glassSaturation;
+        ++m_blurCount;
     }
     return m_blurred;
 }

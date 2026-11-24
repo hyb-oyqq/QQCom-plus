@@ -3961,6 +3961,7 @@ private slots:
                  "appearance/accent", "appearance/background", "appearance/placement",
                  "appearance/fill", "appearance/effect", "appearance/panelOpacity",
                  "appearance/blur", "appearance/dataMask",
+                 "appearance/frostedOpacity", "appearance/glassBrightness", "appearance/glassSaturation",
                  "commandPanel/expanded", "commandPanel/contentWrap", "commandPanel/currentSet",
                  // 设置窗口的日志页与更新页会落盘这些键，不清掉会改变后续用例的默认状态。
                  "traffic/record", "traffic/recordPath",
@@ -12643,7 +12644,7 @@ private slots:
         frosted.fill = Appearance::Fill::Tile;
         frosted.effect = Appearance::Effect::Frosted;
         frosted.blur = 30;
-        frosted.panelOpacity = 20; // 色调压到最淡，透出来的模糊色好辨认
+        frosted.frostedOpacity = 20; // 色调压到最淡，透出来的模糊色好辨认
         window.applyAppearance(frosted);
         QVERIFY(window.backdrop()->hasImage());
         QVERIFY(window.backdrop()->tracking());
@@ -12668,7 +12669,7 @@ private slots:
                 return QStringLiteral("%1 里找不到空白点").arg(QString::fromLatin1(panel->metaObject()->className()));
             for (const QPoint &p : points) {
                 const QColor expected = logicalPixel(ref, p);
-                const QColor seen = underGlass(AppTheme::panelColor(), frosted.panelOpacity, logicalPixel(shot, p));
+                const QColor seen = underGlass(AppTheme::panelColor(), frosted.frostedOpacity, logicalPixel(shot, p));
                 if (!colorNear(seen, expected, 12))
                     return QStringLiteral("%1 (%2,%3)：应为 %4，实为 %5")
                         .arg(QString::fromLatin1(panel->metaObject()->className()))
@@ -12690,7 +12691,7 @@ private slots:
 
         QImage shot = settledShot();
         QImage ref = reference();
-        const QColor atSeam = underGlass(AppTheme::panelColor(), frosted.panelOpacity, logicalPixel(shot, seam));
+        const QColor atSeam = underGlass(AppTheme::panelColor(), frosted.frostedOpacity, logicalPixel(shot, seam));
         QVERIFY2(atSeam.red() > 60 && atSeam.blue() > 60, qPrintable(atSeam.name()));
         QString problem = glassMatches(shot, ref, bar, true);
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
@@ -12743,6 +12744,264 @@ private slots:
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
         problem = glassMatches(shot, ref, bar, false);
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
+    }
+
+    // 毛玻璃自己的不透明度、玻璃亮度与饱和度：缺键取默认，越界夹到范围，非数字回到默认，保存再读回相等。
+    void frostedSettingsRoundTrip()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PreferencesStore store(nullptr, dir.filePath(QStringLiteral("preferences.ini")));
+        const Appearance::Settings fresh = Appearance::load(&store);
+        QCOMPARE(fresh.frostedOpacity, 40);
+        QCOMPARE(fresh.glassBrightness, 0);
+        QCOMPARE(fresh.glassSaturation, 100);
+        QVERIFY(fresh == Appearance::Settings{});
+
+        Appearance::Settings custom;
+        custom.frostedOpacity = 75;
+        custom.glassBrightness = -20;
+        custom.glassSaturation = 130;
+        QVERIFY(custom != fresh);
+        Appearance::Settings other = custom;
+        other.glassSaturation = 131;
+        QVERIFY(other != custom);
+        other = custom;
+        other.glassBrightness = -19;
+        QVERIFY(other != custom);
+        other = custom;
+        other.frostedOpacity = 74;
+        QVERIFY(other != custom);
+        Appearance::save(&store, custom);
+        QCOMPARE(store.value(QStringLiteral("appearance/frostedOpacity")).toInt(), 75);
+        QCOMPARE(store.value(QStringLiteral("appearance/glassBrightness")).toInt(), -20);
+        QCOMPARE(store.value(QStringLiteral("appearance/glassSaturation")).toInt(), 130);
+        QVERIFY(Appearance::load(&store) == custom);
+
+        // 越界夹到范围。
+        store.setValue(QStringLiteral("appearance/frostedOpacity"), 5);
+        store.setValue(QStringLiteral("appearance/glassBrightness"), 99);
+        store.setValue(QStringLiteral("appearance/glassSaturation"), -5);
+        Appearance::Settings clamped = Appearance::load(&store);
+        QCOMPARE(clamped.frostedOpacity, 20);
+        QCOMPARE(clamped.glassBrightness, 50);
+        QCOMPARE(clamped.glassSaturation, 0);
+        store.setValue(QStringLiteral("appearance/frostedOpacity"), 500);
+        store.setValue(QStringLiteral("appearance/glassBrightness"), -99);
+        store.setValue(QStringLiteral("appearance/glassSaturation"), 999);
+        clamped = Appearance::load(&store);
+        QCOMPARE(clamped.frostedOpacity, 100);
+        QCOMPARE(clamped.glassBrightness, -50);
+        QCOMPARE(clamped.glassSaturation, 200);
+
+        // 非数字回到默认值。
+        for (const char *key : {"appearance/frostedOpacity", "appearance/glassBrightness", "appearance/glassSaturation"})
+            store.setValue(QString::fromLatin1(key), QStringLiteral("abc"));
+        const Appearance::Settings garbage = Appearance::load(&store);
+        QCOMPARE(garbage.frostedOpacity, 40);
+        QCOMPARE(garbage.glassBrightness, 0);
+        QCOMPARE(garbage.glassSaturation, 100);
+    }
+
+    // 整个窗口 + 毛玻璃时面板 alpha 取自 frostedOpacity；半透明与仅端口栏仍取 panelOpacity。
+    void frostedOpacityDrivesPanelAlpha()
+    {
+        const QString frostedAlpha = QStringLiteral("background: rgba(255, 255, 255, 77)");   // 30%
+        const QString panelAlpha = QStringLiteral("background: rgba(255, 255, 255, 140)");    // 55%
+        Appearance::Settings frosted;
+        frosted.placement = Appearance::Placement::Window;
+        frosted.effect = Appearance::Effect::Frosted;
+        frosted.frostedOpacity = 30;
+        frosted.panelOpacity = 55;
+        const QString onFrosted = AppTheme::styleSheet(false, frosted, true);
+        for (const char *selector : {"QWidget#Surface", "QFrame#EndpointBar", "CommandPanel", "QStatusBar"}) {
+            const QString rule = styleRule(onFrosted, QString::fromLatin1(selector));
+            QVERIFY2(rule.contains(frostedAlpha), selector);
+            QVERIFY2(!rule.contains(panelAlpha), selector);
+        }
+        QVERIFY(!onFrosted.contains(QStringLiteral("rgba(255, 255, 255, 140)")));
+
+        Appearance::Settings translucent = frosted;
+        translucent.effect = Appearance::Effect::Translucent;
+        const QString onTranslucent = AppTheme::styleSheet(false, translucent, true);
+        QVERIFY(styleRule(onTranslucent, QStringLiteral("QWidget#Surface")).contains(panelAlpha));
+        QVERIFY(!onTranslucent.contains(QStringLiteral("rgba(255, 255, 255, 77)")));
+
+        // 仅端口栏：只有端口条带 alpha，用 panelOpacity，哪怕效果选的是毛玻璃。
+        Appearance::Settings ports = frosted;
+        ports.placement = Appearance::Placement::PortBar;
+        const QString onPorts = AppTheme::styleSheet(false, ports, true);
+        QVERIFY(styleRule(onPorts, QStringLiteral("QFrame#EndpointBar")).contains(panelAlpha));
+        QVERIFY(!onPorts.contains(QStringLiteral("rgba(255, 255, 255, 77)")));
+
+        // 没有背景图（backgroundShown 为假）：就是默认样式表。
+        QCOMPARE(AppTheme::styleSheet(false, frosted, false), AppTheme::defaultStyleSheet(false));
+    }
+
+    // 亮度 0、饱和度 100 时 adjustGlass 原样返回（同一块像素数据，没有拷贝）；
+    // 毛玻璃用默认的亮度与饱和度时，面板空白处的颜色与「模糊图 + 面板色调」的原算法一致。
+    void glassAdjustmentDefaultsAreIdentity()
+    {
+        QImage gradient(48, 32, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < gradient.height(); ++y)
+            for (int x = 0; x < gradient.width(); ++x)
+                gradient.setPixel(x, y, qPremultiply(qRgba(x * 5, y * 7, (x + y) * 3, 255)));
+        const QImage same = BackgroundImage::adjustGlass(gradient, 0, 100);
+        QCOMPARE(same.constBits(), gradient.constBits());
+        QVERIFY(same == gradient);
+        QVERIFY(BackgroundImage::adjustGlass(QImage(), 20, 50).isNull());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage twoTone(64, 64, QImage::Format_RGB32);
+        for (int y = 0; y < twoTone.height(); ++y)
+            for (int x = 0; x < twoTone.width(); ++x)
+                twoTone.setPixelColor(x, y, x < 32 ? QColor(220, 60, 90) : QColor(40, 90, 200));
+        const QString path = saveBackdropImage(dir, QStringLiteral("two-tone.png"), twoTone);
+        QVERIFY(!path.isEmpty());
+        const QImage source = BackgroundImage::load(path, nullptr);
+        QVERIFY(!source.isNull());
+
+        MainWindow window;
+        showForSettings(window);
+        auto *send = window.findChild<SendPanel *>();
+        QVERIFY(send);
+        Appearance::Settings frosted;
+        frosted.background = path;
+        frosted.placement = Appearance::Placement::Window;
+        frosted.fill = Appearance::Fill::Stretch;
+        frosted.effect = Appearance::Effect::Frosted;
+        QCOMPARE(frosted.glassBrightness, 0);
+        QCOMPARE(frosted.glassSaturation, 100);
+        window.applyAppearance(frosted);
+        QVERIFY(window.backdrop()->hasImage());
+        window.grab();
+        window.backdrop()->settleNow();
+        const QImage shot = window.grab().toImage();
+
+        const qreal ratio = window.devicePixelRatio();
+        const QImage reference = BackgroundImage::blur(
+            BackgroundImage::render(source, (QSizeF(window.size()) * ratio).toSize(), frosted.fill),
+            qRound(frosted.blur * ratio));
+        const QList<QPoint> points = bareGlassPoints(&window, send);
+        QVERIFY(!points.isEmpty());
+        for (const QPoint &p : {points.first(), points.at(points.size() / 2), points.last()}) {
+            const QColor expected = logicalPixel(reference, p);
+            const QColor seen = underGlass(AppTheme::panelColor(), frosted.frostedOpacity, logicalPixel(shot, p));
+            QVERIFY2(colorNear(seen, expected, 4),
+                qPrintable(QStringLiteral("(%1,%2) 应为 %3，实为 %4").arg(p.x()).arg(p.y())
+                               .arg(expected.name(), seen.name())));
+        }
+    }
+
+    // adjustGlass 的数学：亮度向白或向黑混合，饱和度围绕 Rec.709 亮度缩放，夹到 0-255，alpha 不变。
+    void adjustGlassChangesBrightnessAndSaturation()
+    {
+        const auto solid = [](const QColor &color) {
+            QImage image(4, 4, QImage::Format_ARGB32_Premultiplied);
+            image.fill(color);
+            return image;
+        };
+        const QColor gray(0x80, 0x80, 0x80);
+        const QColor lifted = BackgroundImage::adjustGlass(solid(gray), 50, 100).pixelColor(1, 1);
+        QVERIFY2(colorNear(lifted, QColor(0xc0, 0xc0, 0xc0), 2), qPrintable(lifted.name()));
+        const QColor lowered = BackgroundImage::adjustGlass(solid(gray), -50, 100).pixelColor(1, 1);
+        QVERIFY2(colorNear(lowered, QColor(0x40, 0x40, 0x40), 2), qPrintable(lowered.name()));
+        // 灰色不受饱和度影响。
+        const QColor grayAfter = BackgroundImage::adjustGlass(solid(gray), 0, 200).pixelColor(1, 1);
+        QVERIFY2(colorNear(grayAfter, gray, 1), qPrintable(grayAfter.name()));
+
+        const QColor red(0xc0, 0x30, 0x30);
+        const QColor flat = BackgroundImage::adjustGlass(solid(red), 0, 0).pixelColor(1, 1);
+        QCOMPARE(flat.red(), flat.green());
+        QCOMPARE(flat.green(), flat.blue());
+        QVERIFY2(qAbs(flat.red() - 79) <= 2, qPrintable(flat.name()));
+        const QColor vivid = BackgroundImage::adjustGlass(solid(red), 0, 200).pixelColor(1, 1);
+        QVERIFY2(vivid.red() > red.red(), qPrintable(vivid.name()));
+        QVERIFY2(vivid.green() < red.green() && vivid.blue() < red.blue(), qPrintable(vivid.name()));
+        QCOMPARE(vivid.red(), 255);
+        QVERIFY2(qAbs(vivid.green() - 17) <= 2, qPrintable(vivid.name()));
+
+        // alpha 保持（非预乘的 alpha 不被调整改动），输出仍是预乘格式、同尺寸。
+        QImage translucent(3, 3, QImage::Format_ARGB32);
+        translucent.fill(QColor(0xc0, 0x30, 0x30, 128));
+        const QImage half = BackgroundImage::adjustGlass(
+            translucent.convertToFormat(QImage::Format_ARGB32_Premultiplied), 20, 150);
+        QCOMPARE(half.format(), QImage::Format_ARGB32_Premultiplied);
+        QCOMPARE(half.size(), translucent.size());
+        QCOMPARE(qAlpha(half.pixel(1, 1)), 128);
+    }
+
+    // 毛玻璃用上亮度与饱和度：面板空白处更亮；调整只在生成模糊图时做一次，
+    // 一次设置只重建一次模糊缓存（铺好的图不动），同值再设与只改不透明度都不碰缓存。无图时没有任何缓存动作。
+    void frostedGlassUsesAdjustments()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QColor magenta(0xff, 0x00, 0xff);
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(magenta));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *send = window.findChild<SendPanel *>();
+        QVERIFY(send);
+        Backdrop *backdrop = window.backdrop();
+        QCOMPARE(backdrop->blurCount(), 0);
+
+        Appearance::Settings frosted;
+        frosted.background = path;
+        frosted.placement = Appearance::Placement::Window;
+        frosted.effect = Appearance::Effect::Frosted;
+        window.applyAppearance(frosted);
+        window.grab();
+        window.grab();
+        const int renders = backdrop->renderCount();
+        const int blurs = backdrop->blurCount();
+        QVERIFY(renders >= 1);
+        QVERIFY(blurs >= 1);
+        const QList<QPoint> points = bareGlassPoints(&window, send);
+        QVERIFY(!points.isEmpty());
+        const QPoint blank = points.at(points.size() / 2);
+        const QColor before = logicalPixel(window.grab().toImage(), blank);
+
+        // 亮度 +50：品红混白，绿通道抬高，面板空白处更亮；只重建一次模糊图，铺好的图不重铺。
+        frosted.glassBrightness = 50;
+        window.applyAppearance(frosted);
+        const QColor brighter = logicalPixel(window.grab().toImage(), blank);
+        window.grab();
+        QVERIFY2(brighter.green() > before.green() + 20,
+            qPrintable(QStringLiteral("%1 -> %2").arg(before.name(), brighter.name())));
+        QCOMPARE(backdrop->blurCount(), blurs + 1);
+        QCOMPARE(backdrop->renderCount(), renders);
+
+        // 同值再设：不增加。
+        window.applyAppearance(frosted);
+        window.grab();
+        QCOMPARE(backdrop->blurCount(), blurs + 1);
+
+        // 饱和度改一次：再重建一次；降到 0 品红变灰。
+        frosted.glassSaturation = 0;
+        window.applyAppearance(frosted);
+        const QColor gray = logicalPixel(window.grab().toImage(), blank);
+        window.grab();
+        QCOMPARE(backdrop->blurCount(), blurs + 2);
+        QCOMPARE(backdrop->renderCount(), renders);
+        QVERIFY2(qAbs(gray.red() - gray.green()) < 24 && qAbs(gray.green() - gray.blue()) < 24,
+            qPrintable(gray.name()));
+
+        // 只改毛玻璃不透明度：只是样式表的 alpha，不碰任何缓存。
+        frosted.frostedOpacity = 90;
+        window.applyAppearance(frosted);
+        window.grab();
+        window.grab();
+        QCOMPARE(backdrop->blurCount(), blurs + 2);
+        QCOMPARE(backdrop->renderCount(), renders);
+
+        // 撤掉图：无图路径不做任何缓存动作。
+        window.applyAppearance(Appearance::Settings{});
+        QVERIFY(!window.backdrop()->hasImage());
+        window.grab();
+        QCOMPARE(backdrop->blurCount(), blurs + 2);
     }
 
     // 仅端口栏：图只出现在端口栏卡片里；监视卡片、状态栏和左列的缝保持默认颜色。精简与专家同一块端口栏。

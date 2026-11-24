@@ -219,8 +219,12 @@ QString AppTheme::styleSheet(bool dark, const Appearance::Settings &settings, bo
     const QColor window = dark ? WindowDark : WindowLight;
     const int opacity = qBound(Appearance::PanelOpacityMin, settings.panelOpacity,
         Appearance::PanelOpacityMax);
-    const int alpha = qRound(255 * opacity / 100.0);
     const bool wholeWindow = backgroundShown && settings.placement == Appearance::Placement::Window;
+    // 整个窗口 + 毛玻璃用自己的不透明度；其余（半透明、仅端口栏）仍用 panelOpacity。
+    const int shownOpacity = wholeWindow && settings.effect == Appearance::Effect::Frosted
+        ? qBound(Appearance::FrostedOpacityMin, settings.frostedOpacity, Appearance::FrostedOpacityMax)
+        : opacity;
+    const int alpha = qRound(255 * shownOpacity / 100.0);
     const bool portBarOnly = backgroundShown && settings.placement == Appearance::Placement::PortBar;
     const bool dataBackdrop = backgroundShown
         && (settings.placement == Appearance::Placement::Window

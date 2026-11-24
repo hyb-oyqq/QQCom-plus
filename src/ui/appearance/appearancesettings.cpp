@@ -48,7 +48,9 @@ bool Settings::operator==(const Settings &other) const
 {
     return accent.rgb() == other.accent.rgb() && background == other.background
         && placement == other.placement && fill == other.fill && effect == other.effect
-        && panelOpacity == other.panelOpacity && blur == other.blur && dataMask == other.dataMask;
+        && panelOpacity == other.panelOpacity && blur == other.blur && dataMask == other.dataMask
+        && frostedOpacity == other.frostedOpacity && glassBrightness == other.glassBrightness
+        && glassSaturation == other.glassSaturation;
 }
 
 QString placementKey(Placement placement)
@@ -128,6 +130,12 @@ Settings load(PreferencesStore *prefs)
     settings.blur = boundedInt(prefs->value(QString::fromLatin1(BlurKey)), BlurMin, BlurMax, BlurDefault);
     settings.dataMask = boundedInt(prefs->value(QString::fromLatin1(DataMaskKey)),
         DataMaskMin, DataMaskMax, DataMaskDefault);
+    settings.frostedOpacity = boundedInt(prefs->value(QString::fromLatin1(FrostedOpacityKey)),
+        FrostedOpacityMin, FrostedOpacityMax, FrostedOpacityDefault);
+    settings.glassBrightness = boundedInt(prefs->value(QString::fromLatin1(GlassBrightnessKey)),
+        GlassBrightnessMin, GlassBrightnessMax, GlassBrightnessDefault);
+    settings.glassSaturation = boundedInt(prefs->value(QString::fromLatin1(GlassSaturationKey)),
+        GlassSaturationMin, GlassSaturationMax, GlassSaturationDefault);
     return settings;
 }
 
@@ -149,6 +157,9 @@ void save(PreferencesStore *prefs, const Settings &settings, bool includeBackgro
     prefs->setValue(QString::fromLatin1(PanelOpacityKey), settings.panelOpacity);
     prefs->setValue(QString::fromLatin1(BlurKey), settings.blur);
     prefs->setValue(QString::fromLatin1(DataMaskKey), settings.dataMask);
+    prefs->setValue(QString::fromLatin1(FrostedOpacityKey), settings.frostedOpacity);
+    prefs->setValue(QString::fromLatin1(GlassBrightnessKey), settings.glassBrightness);
+    prefs->setValue(QString::fromLatin1(GlassSaturationKey), settings.glassSaturation);
 }
 
 } // namespace Appearance

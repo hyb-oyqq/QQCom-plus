@@ -31,7 +31,7 @@ public:
     explicit Backdrop(QObject *parent = nullptr);
 
     // 换一套外观设置。背景图路径变了才重新读图，读不出来按无图处理；铺法或铺在哪里变了丢掉
-    // 两份缓存，模糊强度变了只丢模糊图。有图时给登记过的面板装上过滤器，没图时拆掉。
+    // 两份缓存，模糊强度、玻璃亮度或饱和度变了只丢模糊图；面板不透明度只是样式表的 alpha，不碰缓存。有图时给登记过的面板装上过滤器，没图时拆掉。
     void setSettings(const Appearance::Settings &settings);
     const Appearance::Settings &settings() const { return m_settings; }
     bool hasImage() const { return !m_image.isNull(); }
@@ -57,6 +57,8 @@ public:
     bool tracking() const { return m_tracking; }
     // 实际铺图（BackgroundImage::render）的次数（只读诊断，测试用来确认缓存生效）。
     int renderCount() const { return m_renderCount; }
+    // 实际生成模糊图（含亮度与饱和度调整）的次数（只读诊断，测试用）。
+    int blurCount() const { return m_blurCount; }
 
 signals:
     // 外观设置变了（图、铺法、效果、强度等），或缩放停住后按新尺寸重铺好了：宿主应重画。
@@ -86,6 +88,8 @@ private:
     QSize m_blurredSize;
     qreal m_blurredRatio = 0;
     int m_blurredRadius = -1;
+    int m_blurredBrightness = 0;
+    int m_blurredSaturation = 100;
     // 缩放中等着重铺的尺寸（无效表示没有在等）；blurred 表示模糊图也要跟着重算。
     // 计时器第一次需要时才建：没有图时不会有它。
     QTimer *m_settleTimer = nullptr;
@@ -95,6 +99,7 @@ private:
     QList<GlassPanel> m_panels;
     bool m_tracking = false;
     int m_renderCount = 0;
+    int m_blurCount = 0;
 };
 
 #endif // BACKDROP_H
