@@ -39,7 +39,7 @@ public:
 
     // 把按 hostSize 与当前铺法铺好的整幅图（blurred 时取模糊版）里 targetInHost 那一块，
     // 画到 painter 当前坐标系的 targetInHost 位置。按 painter 设备的像素比铺图，高 DPI 下不再放大。
-    // 缓存键是 (hostSize, 像素比, 铺法) 与再加上模糊强度；同键不重算。没有图时直接返回。
+    // 缓存键是 (hostSize, 像素比, 铺法)，模糊版再加上模糊强度、玻璃亮度与饱和度；同键不重算。没有图时直接返回。
     //
     // 尺寸变了（拖窗口边缘时每一帧都是新尺寸）而手里有别的尺寸的缓存：先把旧图按比例拉伸顶上，
     // 并开一个约 120 ms 的单次计时，等的尺寸再变才重新计时（同一尺寸反复重画不往后推）；
@@ -83,7 +83,7 @@ private:
     QImage m_render;
     QSize m_renderSize;
     qreal m_renderRatio = 0;
-    // 模糊图：由同一份铺好的图模糊而来，另记模糊强度。
+    // 模糊图：由同一份铺好的图模糊而来，另记模糊强度、玻璃亮度与饱和度。
     QImage m_blurred;
     QSize m_blurredSize;
     qreal m_blurredRatio = 0;
