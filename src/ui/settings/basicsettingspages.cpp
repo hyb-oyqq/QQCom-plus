@@ -318,6 +318,11 @@ AppearanceSettingsPage::AppearanceSettingsPage(const SettingsContext &context, Q
         Appearance::PanelOpacityMin, Appearance::PanelOpacityMax, m_opacityRow, m_opacityValue);
     m_blur = addSlider(tr("模糊强度"), QStringLiteral("appearanceBlur"), Appearance::BlurMin,
         Appearance::BlurMax, m_blurRow, m_blurValue);
+    // 玻璃亮度、饱和度与模糊强度同进同退：只在「整个窗口 + 毛玻璃」时可用。
+    m_brightness = addSlider(tr("玻璃亮度"), QStringLiteral("appearanceGlassBrightness"),
+        Appearance::GlassBrightnessMin, Appearance::GlassBrightnessMax, m_blurRow, m_brightnessValue);
+    m_saturation = addSlider(tr("玻璃饱和度"), QStringLiteral("appearanceGlassSaturation"),
+        Appearance::GlassSaturationMin, Appearance::GlassSaturationMax, m_blurRow, m_saturationValue);
     m_mask = addSlider(tr("数据区遮罩"), QStringLiteral("appearanceDataMask"), Appearance::DataMaskMin,
         Appearance::DataMaskMax, m_maskRow, m_maskValue);
 
@@ -331,6 +336,8 @@ AppearanceSettingsPage::AppearanceSettingsPage(const SettingsContext &context, Q
     // 改动即时预览。滑块拖动时的预览经定时器合并，松手时立刻套用。
     connect(m_placement, &QComboBox::currentIndexChanged, this, [this](int) {
         m_current.placement = Appearance::Placement(m_placement->currentData().toInt());
+        showOpacity();
+        showSliderValues();
         updateEnabled();
         preview();
     });
@@ -340,12 +347,14 @@ AppearanceSettingsPage::AppearanceSettingsPage(const SettingsContext &context, Q
     });
     connect(m_frosted, &QRadioButton::toggled, this, [this](bool on) {
         m_current.effect = on ? Appearance::Effect::Frosted : Appearance::Effect::Translucent;
+        showOpacity();
+        showSliderValues();
         updateEnabled();
         preview();
     });
-    const auto bindSlider = [this](QSlider *slider, int Appearance::Settings::*field) {
+    const auto bindSlider = [this](QSlider *slider, std::function<int &()> field) {
         connect(slider, &QSlider::valueChanged, this, [this, field](int value) {
-            m_current.*field = value;
+            field() = value;
             showSliderValues();
             m_previewTimer->start();
         });
@@ -354,9 +363,14 @@ AppearanceSettingsPage::AppearanceSettingsPage(const SettingsContext &context, Q
             preview();
         });
     };
-    bindSlider(m_opacity, &Appearance::Settings::panelOpacity);
-    bindSlider(m_blur, &Appearance::Settings::blur);
-    bindSlider(m_mask, &Appearance::Settings::dataMask);
+    const auto settingsField = [this](int Appearance::Settings::*member) {
+        return std::function<int &()>([this, member]() -> int & { return m_current.*member; });
+    };
+    bindSlider(m_opacity, [this]() -> int & { return opacityField(); });
+    bindSlider(m_blur, settingsField(&Appearance::Settings::blur));
+    bindSlider(m_brightness, settingsField(&Appearance::Settings::glassBrightness));
+    bindSlider(m_saturation, settingsField(&Appearance::Settings::glassSaturation));
+    bindSlider(m_mask, settingsField(&Appearance::Settings::dataMask));
     // 色块的描边颜色跟着明暗换。
     connect(AppTheme::instance(), &AppTheme::schemeChanged, this, [this] { showAccent(); });
 
@@ -476,13 +490,15 @@ void AppearanceSettingsPage::showSettings()
     showImage();
     {
         const QSignalBlocker a(m_placement), b(m_fill), c(m_translucent), d(m_frosted), e(m_opacity),
-            f(m_blur), g(m_mask);
+            f(m_blur), g(m_mask), h(m_brightness), i(m_saturation);
         m_placement->setCurrentIndex(m_placement->findData(int(m_current.placement)));
         m_fill->setCurrentIndex(m_fill->findData(int(m_current.fill)));
         m_translucent->setChecked(m_current.effect == Appearance::Effect::Translucent);
         m_frosted->setChecked(m_current.effect == Appearance::Effect::Frosted);
-        m_opacity->setValue(m_current.panelOpacity);
+        m_opacity->setValue(opacityField());
         m_blur->setValue(m_current.blur);
+        m_brightness->setValue(m_current.glassBrightness);
+        m_saturation->setValue(m_current.glassSaturation);
         m_mask->setValue(m_current.dataMask);
     }
     showSliderValues();
@@ -526,9 +542,26 @@ void AppearanceSettingsPage::showImage()
 
 void AppearanceSettingsPage::showSliderValues()
 {
-    m_opacityValue->setText(tr("%1%").arg(m_current.panelOpacity));
+    m_opacityValue->setText(tr("%1%").arg(opacityField()));
     m_blurValue->setText(tr("%1 px").arg(m_current.blur));
+    // 亮度正数带 +，零与负数照常写（-20）。
+    m_brightnessValue->setText(m_current.glassBrightness > 0 ? tr("+%1").arg(m_current.glassBrightness)
+                                                             : tr("%1").arg(m_current.glassBrightness));
+    m_saturationValue->setText(tr("%1%").arg(m_current.glassSaturation));
     m_maskValue->setText(tr("%1%").arg(m_current.dataMask));
+}
+
+int &AppearanceSettingsPage::opacityField()
+{
+    const bool frostedWindow = m_current.placement == Appearance::Placement::Window
+        && m_current.effect == Appearance::Effect::Frosted;
+    return frostedWindow ? m_current.frostedOpacity : m_current.panelOpacity;
+}
+
+void AppearanceSettingsPage::showOpacity()
+{
+    const QSignalBlocker blocker(m_opacity);
+    m_opacity->setValue(opacityField());
 }
 
 void AppearanceSettingsPage::updateEnabled()

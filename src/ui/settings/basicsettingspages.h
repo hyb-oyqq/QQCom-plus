@@ -67,6 +67,10 @@ private:
     void showAccent();
     void showImage();
     void showSliderValues();
+    // 「面板不透明度」滑块当前读写的字段：整个窗口 + 毛玻璃是 frostedOpacity，其余是 panelOpacity。
+    int &opacityField();
+    // 让不透明度滑块显示 opacityField() 的值（不触发预览）。
+    void showOpacity();
     void updateEnabled();
     void showError(const QString &text);
     // 预览 m_current；滑块的预览先排队合并。
@@ -109,9 +113,13 @@ private:
     QRadioButton *m_frosted = nullptr;
     QSlider *m_opacity = nullptr;
     QSlider *m_blur = nullptr;
+    QSlider *m_brightness = nullptr;
+    QSlider *m_saturation = nullptr;
     QSlider *m_mask = nullptr;
     QLabel *m_opacityValue = nullptr;
     QLabel *m_blurValue = nullptr;
+    QLabel *m_brightnessValue = nullptr;
+    QLabel *m_saturationValue = nullptr;
     QLabel *m_maskValue = nullptr;
     // 随「有图」「铺在哪里」「效果」置灰的整行：标签与控件一起。
     QList<QWidget *> m_placementRow, m_fillRow, m_effectRow, m_opacityRow, m_blurRow, m_maskRow;

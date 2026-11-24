@@ -11047,7 +11047,9 @@ private slots:
         return {QString::fromLatin1(Appearance::AccentKey), QString::fromLatin1(Appearance::BackgroundKey),
             QString::fromLatin1(Appearance::PlacementKey), QString::fromLatin1(Appearance::FillKey),
             QString::fromLatin1(Appearance::EffectKey), QString::fromLatin1(Appearance::PanelOpacityKey),
-            QString::fromLatin1(Appearance::BlurKey), QString::fromLatin1(Appearance::DataMaskKey)};
+            QString::fromLatin1(Appearance::BlurKey), QString::fromLatin1(Appearance::DataMaskKey),
+            QString::fromLatin1(Appearance::FrostedOpacityKey), QString::fromLatin1(Appearance::GlassBrightnessKey),
+            QString::fromLatin1(Appearance::GlassSaturationKey)};
     }
 
     void appearancePageLayoutAndCopy()
@@ -11191,6 +11193,195 @@ private slots:
         placement->setCurrentIndex(0);
         QVERIFY(effectFrosted->isEnabled() && blur->isEnabled() && opacity->isEnabled() && mask->isEnabled());
         dialog->reject();
+    }
+
+    // 「玻璃亮度」「玻璃饱和度」两行：文案与读数式样、可用规则、预览/确定/取消/恢复默认。
+    void appearancePageFrostedControls()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        QVERIFY(!png.isEmpty());
+        const QString brightnessKey = QString::fromLatin1(Appearance::GlassBrightnessKey);
+        const QString saturationKey = QString::fromLatin1(Appearance::GlassSaturationKey);
+        const QString opacityKey = QString::fromLatin1(Appearance::FrostedOpacityKey);
+        MainWindow window;
+        showForSettings(window);
+
+        // 第一次：只看页面。没有图时两行置灰；文案、范围、默认值与读数逐字。
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        QVERIFY(page);
+        QVERIFY(dialog->sizeHint().height() <= 640);
+        QStringList labels;
+        for (const auto *label : page->findChildren<QLabel *>()) labels << label->text();
+        QVERIFY(labels.contains(QStringLiteral("玻璃亮度")));
+        QVERIFY(labels.contains(QStringLiteral("玻璃饱和度")));
+        auto *brightness = page->findChild<QSlider *>(QStringLiteral("appearanceGlassBrightness"));
+        auto *saturation = page->findChild<QSlider *>(QStringLiteral("appearanceGlassSaturation"));
+        auto *blur = page->findChild<QSlider *>(QStringLiteral("appearanceBlur"));
+        auto *brightnessValue = page->findChild<QLabel *>(QStringLiteral("appearanceGlassBrightnessValue"));
+        auto *saturationValue = page->findChild<QLabel *>(QStringLiteral("appearanceGlassSaturationValue"));
+        QVERIFY(brightness && saturation && brightnessValue && saturationValue);
+        QCOMPARE(brightness->orientation(), Qt::Horizontal);
+        QCOMPARE(brightness->minimum(), -50);
+        QCOMPARE(brightness->maximum(), 50);
+        QCOMPARE(brightness->value(), 0);
+        QCOMPARE(brightnessValue->text(), QStringLiteral("0"));
+        QCOMPARE(saturation->orientation(), Qt::Horizontal);
+        QCOMPARE(saturation->minimum(), 0);
+        QCOMPARE(saturation->maximum(), 200);
+        QCOMPARE(saturation->value(), 100);
+        QCOMPARE(saturationValue->text(), QStringLiteral("100%"));
+        QVERIFY(!brightness->isEnabled() && !saturation->isEnabled());
+        // 两行紧跟在「模糊强度」之后（每行三个控件：标签、滑块、读数）。
+        const auto *grid = qobject_cast<QGridLayout *>(brightness->parentWidget()->layout());
+        QVERIFY(grid);
+        QCOMPARE(grid->indexOf(brightness), grid->indexOf(blur) + 3);
+        QCOMPARE(grid->indexOf(saturation), grid->indexOf(brightness) + 3);
+
+        // 选图后：整个窗口 + 半透明仍置灰；毛玻璃才可用；仅数据区、仅端口栏、回半透明都置灰。
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        QVERIFY(window.backdrop()->hasImage());
+        auto *placement = page->findChild<QComboBox *>(QStringLiteral("appearancePlacement"));
+        auto *effectTranslucent = page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectTranslucent"));
+        auto *effectFrosted = page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"));
+        QVERIFY(!brightness->isEnabled() && !saturation->isEnabled());
+        effectFrosted->click();
+        QVERIFY(brightness->isEnabled() && saturation->isEnabled());
+        placement->setCurrentIndex(1);
+        QVERIFY(!brightness->isEnabled() && !saturation->isEnabled());
+        placement->setCurrentIndex(2);
+        QVERIFY(!brightness->isEnabled() && !saturation->isEnabled());
+        placement->setCurrentIndex(0);
+        QVERIFY(brightness->isEnabled() && saturation->isEnabled());
+        effectTranslucent->click();
+        QVERIFY(!brightness->isEnabled() && !saturation->isEnabled());
+        dialog->reject();
+
+        // 第二次：预览、读数式样、取消还原。
+        dialog = window.openSettings(SettingsDialog::Appearance);
+        page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"))->click();
+        brightness = page->findChild<QSlider *>(QStringLiteral("appearanceGlassBrightness"));
+        saturation = page->findChild<QSlider *>(QStringLiteral("appearanceGlassSaturation"));
+        brightnessValue = page->findChild<QLabel *>(QStringLiteral("appearanceGlassBrightnessValue"));
+        saturationValue = page->findChild<QLabel *>(QStringLiteral("appearanceGlassSaturationValue"));
+        brightness->setValue(10);
+        QCOMPARE(brightnessValue->text(), QStringLiteral("+10"));
+        brightness->setValue(-20);
+        QCOMPARE(brightnessValue->text(), QStringLiteral("-20"));
+        brightness->setValue(20);
+        QCOMPARE(brightnessValue->text(), QStringLiteral("+20"));
+        saturation->setValue(150);
+        QCOMPARE(saturationValue->text(), QStringLiteral("150%"));
+        QTRY_COMPARE(window.appearance().glassBrightness, 20);
+        QTRY_COMPARE(window.appearance().glassSaturation, 150);
+        QCOMPARE(window.backdrop()->settings().glassBrightness, 20);
+        QCOMPARE(window.backdrop()->settings().glassSaturation, 150);
+        QVERIFY(!window.preferencesStore()->contains(brightnessKey));
+        dialog->reject();
+        QTest::qWait(250);
+        QCOMPARE(window.appearance().glassBrightness, 0);
+        QCOMPARE(window.appearance().glassSaturation, 100);
+        QVERIFY(window.appearance() == Appearance::Settings{});
+        for (const QString &key : {brightnessKey, saturationKey, opacityKey})
+            QVERIFY2(!window.preferencesStore()->contains(key), qPrintable(key));
+
+        // 第三次：恢复默认把两个新值一并复位。
+        dialog = window.openSettings(SettingsDialog::Appearance);
+        page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"))->click();
+        brightness = page->findChild<QSlider *>(QStringLiteral("appearanceGlassBrightness"));
+        saturation = page->findChild<QSlider *>(QStringLiteral("appearanceGlassSaturation"));
+        brightness->setValue(30);
+        saturation->setValue(50);
+        QTRY_COMPARE(window.appearance().glassSaturation, 50);
+        dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"))->click();
+        QCOMPARE(brightness->value(), 0);
+        QCOMPARE(saturation->value(), 100);
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceGlassBrightnessValue"))->text(),
+            QStringLiteral("0"));
+        QCOMPARE(page->findChild<QLabel *>(QStringLiteral("appearanceGlassSaturationValue"))->text(),
+            QStringLiteral("100%"));
+        QVERIFY(window.appearance() == Appearance::Settings{});
+        dialog->reject();
+
+        // 第四次：确定时三个新键随其他外观键写入。
+        dialog = window.openSettings(SettingsDialog::Appearance);
+        page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"))->click();
+        page->findChild<QSlider *>(QStringLiteral("appearanceGlassBrightness"))->setValue(20);
+        page->findChild<QSlider *>(QStringLiteral("appearanceGlassSaturation"))->setValue(150);
+        dialog->accept();
+        QCOMPARE(window.preferencesStore()->value(brightnessKey).toInt(), 20);
+        QCOMPARE(window.preferencesStore()->value(saturationKey).toInt(), 150);
+        QCOMPARE(window.preferencesStore()->value(opacityKey).toInt(), Appearance::FrostedOpacityDefault);
+        QCOMPARE(window.appearance().glassBrightness, 20);
+        QCOMPARE(window.appearance().glassSaturation, 150);
+    }
+
+    // 同一根「面板不透明度」滑块：整个窗口 + 毛玻璃时读写 frostedOpacity，其余读写 panelOpacity，
+    // 切换效果只换显示的值，不写预览。
+    void appearanceOpacityFollowsEffect()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString png = saveBackdropImage(dir, QStringLiteral("pick.png"), solidBackdrop(QColor("#336699")));
+        QVERIFY(!png.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *dialog = window.openSettings(SettingsDialog::Appearance);
+        auto *page = appearancePageOf(dialog);
+        page->setImagePicker([png] { return png; });
+        page->findChild<QPushButton *>(QStringLiteral("appearanceChooseImage"))->click();
+        auto *opacity = page->findChild<QSlider *>(QStringLiteral("appearancePanelOpacity"));
+        auto *readout = page->findChild<QLabel *>(QStringLiteral("appearancePanelOpacityValue"));
+        auto *placement = page->findChild<QComboBox *>(QStringLiteral("appearancePlacement"));
+        auto *effectTranslucent = page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectTranslucent"));
+        auto *effectFrosted = page->findChild<QRadioButton *>(QStringLiteral("appearanceEffectFrosted"));
+        QCOMPARE(opacity->value(), 55);
+        QCOMPARE(readout->text(), QStringLiteral("55%"));
+
+        effectFrosted->click();
+        QCOMPARE(opacity->value(), 40);
+        QCOMPARE(readout->text(), QStringLiteral("40%"));
+        opacity->setValue(30);
+        QCOMPARE(readout->text(), QStringLiteral("30%"));
+        QTRY_COMPARE(window.appearance().frostedOpacity, 30);
+        QCOMPARE(window.appearance().panelOpacity, 55);
+
+        effectTranslucent->click();
+        QCOMPARE(opacity->value(), 55);
+        QCOMPARE(readout->text(), QStringLiteral("55%"));
+        // 换显示不写任何一个字段，也不排队预览。
+        QTest::qWait(250);
+        QCOMPARE(window.appearance().panelOpacity, 55);
+        QCOMPARE(window.appearance().frostedOpacity, 30);
+
+        effectFrosted->click();
+        QCOMPARE(opacity->value(), 30);
+        QCOMPARE(readout->text(), QStringLiteral("30%"));
+        // 仅端口栏：不论效果，滑块都是 panelOpacity；回到整个窗口又是毛玻璃的值。
+        placement->setCurrentIndex(2);
+        QCOMPARE(opacity->value(), 55);
+        placement->setCurrentIndex(0);
+        QCOMPARE(opacity->value(), 30);
+
+        dialog->accept();
+        const auto saved = Appearance::load(window.preferencesStore());
+        QCOMPARE(saved.panelOpacity, 55);
+        QCOMPARE(saved.frostedOpacity, 30);
+        QCOMPARE(window.appearance().panelOpacity, 55);
+        QCOMPARE(window.appearance().frostedOpacity, 30);
+        QCOMPARE(window.appearance().effect, Appearance::Effect::Frosted);
     }
 
     void appearancePreviewAndCommit()
