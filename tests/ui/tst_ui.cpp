@@ -12606,6 +12606,146 @@ private slots:
         QCOMPARE(onDisk.value(proxyKeys.at(3)).toInt(), 0);
     }
 
+    // 代理地址要是裸主机：带 ://、带 /、或 host:port（只有一个冒号）都算没填全，提示与按钮的表现同「没填地址」；
+    // 主机名、IPv4 与 IPv6 字面量（多个冒号）放行。
+    void proxyHostMustBeBareHostInSettings()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *page = dialog->page(SettingsDialog::Update);
+        auto *custom = dialog->findChild<QRadioButton *>(QStringLiteral("settingsProxyCustom"));
+        auto *host = dialog->findChild<QLineEdit *>(QStringLiteral("settingsProxyHost"));
+        auto *port = dialog->findChild<QLineEdit *>(QStringLiteral("settingsProxyPort"));
+        auto *error = dialog->findChild<QLabel *>(QStringLiteral("settingsProxyError"));
+        auto *check = dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"));
+        auto *speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        auto *ok = dialog->findChild<QDialogButtonBox *>(QStringLiteral("settingsButtons"))
+                       ->button(QDialogButtonBox::Ok);
+        QVERIFY(page && custom && host && port && error && check && speed && ok);
+        custom->setChecked(true);
+        port->setText(QStringLiteral("7890"));
+        for (const QString &bad : {QStringLiteral("http://127.0.0.1"), QStringLiteral("127.0.0.1:7890"),
+                                   QStringLiteral("proxy.lan/x")}) {
+            host->setText(bad);
+            QVERIFY2(error->isVisibleTo(page), qPrintable(bad));
+            QCOMPARE(error->text(), QStringLiteral("请填写代理地址和端口"));
+            QVERIFY2(!page->canCommit() && !ok->isEnabled() && !check->isEnabled() && !speed->isEnabled(),
+                     qPrintable(bad));
+        }
+        for (const QString &good : {QStringLiteral("127.0.0.1"), QStringLiteral("proxy.lan"), QStringLiteral("::1")}) {
+            host->setText(good);
+            QVERIFY2(!error->isVisibleTo(page), qPrintable(good));
+            QVERIFY2(page->canCommit() && ok->isEnabled() && check->isEnabled() && speed->isEnabled(),
+                     qPrintable(good));
+        }
+        dialog->reject();
+    }
+
+    // 对话框里的默认按钮（「确定」）置灰时必须看起来是灰的：QDialog 默认按钮的主色规则不能压过禁用态。
+    // 真的把它画出来取像素：属性对了而 QSS 被更具体的规则压掉，屏幕上照样是蓝的。
+    void disabledDefaultDialogButtonLooksDisabled()
+    {
+        const QString previousStyle = qApp->styleSheet();
+        for (const bool dark : {false, true}) {
+            qApp->setStyleSheet(AppTheme::defaultStyleSheet(dark));
+            QDialog dialog;
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+            layout->addWidget(buttons);
+            QPushButton *ok = buttons->button(QDialogButtonBox::Ok);
+            ok->setDefault(true);
+            const auto backgroundOf = [ok] {
+                const QImage shot = ok->grab().toImage();
+                return logicalPixel(shot, QPoint(6, ok->height() / 2));
+            };
+            const QColor enabled = backgroundOf();
+            ok->setEnabled(false);
+            const QColor disabled = backgroundOf();
+            qApp->setStyleSheet(previousStyle);
+            QVERIFY2(enabled != disabled, dark ? "dark" : "light");
+            // 与主按钮的禁用色同一套：亮 #b7c5e6，暗 #3d4a6b；启用时是主色 #1d4ed8。
+            QCOMPARE(enabled.name(), QStringLiteral("#1d4ed8"));
+            QCOMPARE(disabled.name(), dark ? QStringLiteral("#3d4a6b") : QStringLiteral("#b7c5e6"));
+        }
+    }
+
+    // 暂存的代理一变，上一轮测速的结果就不再算数：测完的清后缀和总结，测速中的丢掉迟到的结果，本轮结束后不写总结。
+    void speedResultsDropWhenProxyChanges()
+    {
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        auto *speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+        auto *result = dialog->findChild<QLabel *>(QStringLiteral("settingsMirrorResult"));
+        auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("settingsMirror"));
+        auto *none = dialog->findChild<QRadioButton *>(QStringLiteral("settingsProxyNone"));
+        auto *system = dialog->findChild<QRadioButton *>(QStringLiteral("settingsProxySystem"));
+        auto *custom = dialog->findChild<QRadioButton *>(QStringLiteral("settingsProxyCustom"));
+        auto *host = dialog->findChild<QLineEdit *>(QStringLiteral("settingsProxyHost"));
+        auto *port = dialog->findChild<QLineEdit *>(QStringLiteral("settingsProxyPort"));
+        QVERIFY(speed && result && combo && none && system && custom && host && port);
+        const auto presets = builtinMirrors();
+        const QString first = presets.first().prefix;
+        const QString firstLabel = presets.first().label;
+        QSignalSpy spy(&window, &MainWindow::speedTestRequested);
+
+        // 测完之后换代理：后缀和总结都去掉，按钮仍可点；再测一轮正常。
+        speed->click();
+        window.showSourceProbeResult(QString(), true, 800, {});
+        window.showSourceProbeResult(first, true, 300, {});
+        window.finishSourceProbes();
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.3 秒）").arg(firstLabel));
+        QVERIFY(result->text().contains(QStringLiteral("GitHub 直连 0.8 秒")));
+        none->setChecked(true);
+        QCOMPARE(combo->itemText(0), firstLabel);
+        QVERIFY(result->text().isEmpty());
+        QVERIFY(speed->isEnabled());
+        // 换回原来的代理不让旧结果复活。
+        system->setChecked(true);
+        QCOMPARE(combo->itemText(0), firstLabel);
+        QVERIFY(result->text().isEmpty());
+        // 代理没变时（只换了下拉框的选择）测速结果原样保留。
+        speed->click();
+        QCOMPARE(spy.count(), 2);
+        window.showSourceProbeResult(first, true, 500, {});
+        window.finishSourceProbes();
+        const QString summary = result->text();
+        QVERIFY(!summary.isEmpty());
+        combo->setCurrentIndex(1);
+        QCOMPARE(result->text(), summary);
+
+        // 测速中换代理：迟到的旧代理结果不采用，本轮结束时不写总结，按钮恢复，结果行不留旧数字。
+        speed->click();
+        QCOMPARE(spy.count(), 3);
+        window.showSourceProbeResult(first, true, 300, {});
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.3 秒）").arg(firstLabel));
+        custom->setChecked(true);
+        QCOMPARE(combo->itemText(0), firstLabel);
+        QVERIFY(!result->text().contains(QStringLiteral("0.3")));
+        window.showSourceProbeResult(QString(), true, 800, {});
+        window.showSourceProbeResult(presets.at(1).prefix, true, 400, {});
+        QCOMPARE(combo->itemText(0), firstLabel);
+        QCOMPARE(combo->itemText(1), presets.at(1).label);
+        window.finishSourceProbes();
+        QVERIFY(result->text().isEmpty());
+        QCOMPARE(speed->text(), QStringLiteral("一键测速"));
+        // 自定义代理没填全，测速仍置灰；填全后可点，并且是全新的一轮。
+        QVERIFY(!speed->isEnabled());
+        host->setText(QStringLiteral("127.0.0.1"));
+        port->setText(QStringLiteral("7890"));
+        QVERIFY(speed->isEnabled());
+        speed->click();
+        QCOMPARE(spy.count(), 4);
+        window.showSourceProbeResult(first, true, 600, {});
+        QCOMPARE(combo->itemText(0), QStringLiteral("%1（0.6 秒）").arg(firstLabel));
+        window.finishSourceProbes();
+        QVERIFY(result->text().contains(QStringLiteral("最快的镜像：%1 0.6 秒").arg(firstLabel)));
+        dialog->reject();
+    }
+
     static QColor logicalPixel(const QImage &image, const QPoint &point)
     {
         const qreal ratio = image.devicePixelRatio();

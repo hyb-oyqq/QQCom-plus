@@ -10,8 +10,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QProgressDialog>
-#include <QRegularExpression>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTcpServer>
@@ -211,6 +211,8 @@ private slots:
     void updateLogRecordsAcceptanceAndHash();
     void updateLogTimestampsCarryOffset();
     void proxySettingsRoundTrip();
+    void proxyHostMustBeBareHost();
+    void loopbackSelfTestIgnoresProxy();
     void customProxyIsMandatory();
     void noProxyIgnoresSystemProxy();
     void proxyModesConfigureNetworkManager();
@@ -530,7 +532,8 @@ void UpdateManifestTest::autoLineRetriesManifestThroughMirror()
     UpdateService service(QStringLiteral("0.2.0"));
     QSignalSpy done(&service, &UpdateService::checkCompleted);
     QSignalSpy notes(&service, &UpdateService::advisory);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QCOMPARE(done.first().first().toString(), QStringLiteral("已是最新版本"));
     QVERIFY(service.lastManifestViaMirror());
@@ -560,7 +563,8 @@ void UpdateManifestTest::directSuccessDoesNotTouchMirror()
 
     UpdateService service(QStringLiteral("0.2.0"));
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QCOMPARE(done.first().first().toString(), QStringLiteral("已是最新版本"));
     QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/mirror/")), 0);
@@ -581,7 +585,8 @@ void UpdateManifestTest::autoLineGivesUpAfterMirrorFails()
 
     UpdateService service(QStringLiteral("0.2.0"));
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QCOMPARE(done.count(), 1);
     QCOMPARE(done.first().first().toString(), QStringLiteral("检查更新失败"));
@@ -680,7 +685,7 @@ void UpdateManifestTest::probeSourcesReportsEach()
     UpdateService service(QStringLiteral("0.2.0"));
     QSignalSpy probed(&service, &UpdateService::sourceProbed);
     QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
-    service.probeSources({slow, bad, fast}, 5000);
+    service.probeSources({slow, bad, fast}, 5000, UpdateProxy());
     QVERIFY(finished.wait(15000));
     QCOMPARE(finished.count(), 1);
     QCOMPARE(probed.count(), 3);
@@ -699,8 +704,8 @@ void UpdateManifestTest::probeSourcesReportsEach()
     // 新一轮取消上一轮：旧请求不再发信号，只有新一轮的结果。
     probed.clear();
     finished.clear();
-    service.probeSources({hang}, 400);
-    service.probeSources({fast}, 5000);
+    service.probeSources({hang}, 400, UpdateProxy());
+    service.probeSources({fast}, 5000, UpdateProxy());
     QVERIFY(finished.wait(15000));
     QTest::qWait(800); // 超过旧一轮的超时，旧请求若没被取消此时已经报了「连接超时」
     QCOMPARE(finished.count(), 1);
@@ -712,7 +717,7 @@ void UpdateManifestTest::probeSourcesReportsEach()
     finished.clear();
     QElapsedTimer clock;
     clock.start();
-    service.probeSources({hang}, 400);
+    service.probeSources({hang}, 400, UpdateProxy());
     QVERIFY(finished.wait(15000));
     QCOMPARE(probed.count(), 1);
     QVERIFY(!probed.first().at(1).toBool());
@@ -722,7 +727,7 @@ void UpdateManifestTest::probeSourcesReportsEach()
     // 无效前缀：不发请求，直接报「地址无效」。
     probed.clear();
     finished.clear();
-    service.probeSources({QStringLiteral("http://example.com/")}, 5000);
+    service.probeSources({QStringLiteral("http://example.com/")}, 5000, UpdateProxy());
     QVERIFY(finished.count() == 1 || finished.wait(15000));
     QCOMPARE(probed.count(), 1);
     QCOMPARE(probed.first().at(3).toString(), QStringLiteral("地址无效"));
@@ -795,7 +800,8 @@ void UpdateManifestTest::autoDownloadProbesThenStarts()
     service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
     QSignalSpy done(&service, &UpdateService::checkCompleted);
     QSignalSpy notes(&service, &UpdateService::advisory);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QCOMPARE(done.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
     QElapsedTimer clock;
@@ -833,7 +839,8 @@ void UpdateManifestTest::nonAutoLinesSkipProbe()
         service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
         QSignalSpy done(&service, &UpdateService::checkCompleted);
         QSignalSpy notes(&service, &UpdateService::advisory);
-        service.checkForUpdates(sources);
+        service.checkForUpdates(sources,
+                                UpdateService::CheckMode::Automatic, UpdateProxy());
         QVERIFY(done.wait(15000));
         QElapsedTimer clock;
         clock.start();
@@ -873,7 +880,8 @@ void UpdateManifestTest::cancelDuringProbeStartsNothing()
     service.setAcceptUpdatesWithoutPrompt(true);
     service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QTest::qWait(500); // 测速进行中
     cancelDownloadDialog();
@@ -881,7 +889,8 @@ void UpdateManifestTest::cancelDuringProbeStartsNothing()
     QVERIFY(firstPackagePath(server.requestedPaths()).isEmpty());
     // 取消后服务可以再次检查更新（不再处于忙碌状态）。
     QSignalSpy again(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(again.wait(15000));
     QCOMPARE(again.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
     cancelDownloadDialog();
@@ -914,8 +923,9 @@ void UpdateManifestTest::settingsProbeSurvivesDownloadProbe()
     QSignalSpy probed(&service, &UpdateService::sourceProbed);
     QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.probeSources({slowA, slowB}, 5000);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.probeSources({slowA, slowB}, 5000, UpdateProxy());
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(server.requestedPaths()).isEmpty(), 10000);
     // 下载按自己这一轮的结果开始：镜像更快。
@@ -959,12 +969,13 @@ void UpdateManifestTest::downloadProbeSurvivesSettingsProbe()
     QSignalSpy probed(&service, &UpdateService::sourceProbed);
     QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p});
+    service.checkForUpdates({QUrl(origin + QStringLiteral("direct/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QElapsedTimer clock;
     clock.start();
     QTest::qWait(500); // 下载前测速进行中：直连不应答，镜像已应答
-    service.probeSources({fast}, 5000);
+    service.probeSources({fast}, 5000, UpdateProxy());
     QVERIFY(finished.wait(15000));
     QCOMPARE(probed.count(), 1);
     QCOMPARE(probed.first().at(0).toString(), fast);
@@ -1018,7 +1029,8 @@ void UpdateManifestTest::stalledDownloadLogsStall()
     UpdateService service(QStringLiteral("0.2.0"));
     service.setAcceptUpdatesWithoutPrompt(true);
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))));
+    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))),
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QTRY_VERIFY_WITH_TIMEOUT(updateLogSince(logStart).contains(QStringLiteral("retry 2/4 after")), 25000);
     cancelDownloadDialog();
@@ -1045,7 +1057,8 @@ void UpdateManifestTest::updateLogRecordsAcceptanceAndHash()
     UpdateService service(QStringLiteral("0.2.0"));
     service.setAcceptUpdatesWithoutPrompt(true);
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))));
+    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))),
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     QTRY_VERIFY_WITH_TIMEOUT(updateLogSince(logStart).contains(QStringLiteral("package size or SHA-256 mismatch")),
                              10000);
@@ -1073,7 +1086,8 @@ void UpdateManifestTest::updateLogTimestampsCarryOffset()
     const qint64 logStart = updateLogSize();
     UpdateService service(QStringLiteral("0.2.0"));
     QSignalSpy done(&service, &UpdateService::checkCompleted);
-    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))));
+    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))),
+                            UpdateService::CheckMode::Automatic, UpdateProxy());
     QVERIFY(done.wait(15000));
     const QStringList lines = updateLogSince(logStart).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     QVERIFY(lines.size() >= 2);
@@ -1190,6 +1204,65 @@ void UpdateManifestTest::proxySettingsRoundTrip()
     QVERIFY(other != custom);
 }
 
+// 代理地址只能是裸主机：带 ://、/、方括号，或只有一个冒号（host:port）都算没填全；
+// 多于一个冒号按 IPv6 字面量放行。手改的偏好也走这条判断。
+void UpdateManifestTest::proxyHostMustBeBareHost()
+{
+    UpdateProxy proxy;
+    proxy.mode = UpdateProxy::Mode::Custom;
+    proxy.port = 7890;
+    for (const QString &bad : {QStringLiteral("http://127.0.0.1"), QStringLiteral("127.0.0.1:7890"),
+                               QStringLiteral("proxy.lan/path"), QStringLiteral("proxy.lan/"),
+                               QStringLiteral("socks5://proxy.lan:1080"), QStringLiteral("host:"),
+                               QStringLiteral("[::1]")}) {
+        proxy.host = bad;
+        QVERIFY2(!proxy.isComplete(), qPrintable(bad));
+    }
+    for (const QString &good : {QStringLiteral("127.0.0.1"), QStringLiteral("proxy.lan"), QStringLiteral("::1"),
+                                QStringLiteral("fe80::1"), QStringLiteral(" proxy.lan ")}) {
+        proxy.host = good;
+        QVERIFY2(proxy.isComplete(), qPrintable(good));
+    }
+    // 其余模式不看地址。
+    proxy.host = QStringLiteral("http://127.0.0.1");
+    proxy.mode = UpdateProxy::Mode::None;
+    QVERIFY(proxy.isComplete());
+    // 偏好里手改成这样：读回来的地址原样保留，但不算填全。
+    const auto value = [](const QString &key) {
+        if (key == QLatin1String("update/proxyMode")) return QVariant(QStringLiteral("custom"));
+        if (key == QLatin1String("update/proxyHost")) return QVariant(QStringLiteral("127.0.0.1:7890"));
+        if (key == QLatin1String("update/proxyPort")) return QVariant(7890);
+        return QVariant();
+    };
+    QVERIFY(!readUpdateProxy(value).isComplete());
+}
+
+// 回环自测来源（--local-update-source）是本机自测，不是真正的更新请求：不管偏好里配了什么代理，
+// 一律不经代理；非自测来源（含 QQCOM_OTA_MANIFEST_URL）照设置走。
+void UpdateManifestTest::loopbackSelfTestIgnoresProxy()
+{
+    UpdateProxy custom;
+    custom.mode = UpdateProxy::Mode::Custom;
+    custom.type = UpdateProxy::Type::Socks5;
+    custom.host = QStringLiteral("proxy.lan");
+    custom.port = 7890;
+    UpdateProxy system;
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+
+    for (const UpdateProxy &configured : {custom, system, none}) {
+        const UpdateProxy forced = proxyForUpdateSource(configured, true);
+        QCOMPARE(forced.mode, UpdateProxy::Mode::None);
+        QVERIFY(forced.isComplete());
+        QVERIFY(proxyForUpdateSource(configured, false) == configured);
+    }
+    // 没填全的自定义代理在自测来源下也不会挡住检查。
+    UpdateProxy incomplete = custom;
+    incomplete.host.clear();
+    QVERIFY(proxyForUpdateSource(incomplete, true).isComplete());
+    QVERIFY(!proxyForUpdateSource(incomplete, false).isComplete());
+}
+
 namespace {
 
 // 先占一个系统分配的回环端口再关掉：之后连它会被拒绝。
@@ -1285,8 +1358,8 @@ void UpdateManifestTest::customProxyIsMandatory()
     QVERIFY(done.wait(15000));
     QCOMPARE(done.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
     QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(proxy.requestedPaths()).isEmpty(), 10000);
+    const qint64 cancelLogStart = updateLogSize();
     cancelDownloadDialog();
-    QTest::qWait(200); // 让取消的下载收完尾，再开始下一次检查
     QVERIFY2(firstPackagePath(proxy.requestedPaths()).startsWith(origin),
              qPrintable(firstPackagePath(proxy.requestedPaths())));
     QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), origin + QStringLiteral("directraw/")), 1);
@@ -1307,6 +1380,9 @@ void UpdateManifestTest::customProxyIsMandatory()
     QCOMPARE(done.first().first().toString(), QStringLiteral("检查更新失败"));
     log = updateLogSince(logStart);
     QVERIFY2(log.contains(QStringLiteral("retry via mirror")), qPrintable(log));
+    // 取消的下载收尾时，迟到的信号不能算到紧接着开始的这次检查头上（不能出现清单地址的 HTTP 0 响应行）。
+    const QString sinceCancel = updateLogSince(cancelLogStart);
+    QVERIFY2(!sinceCancel.contains(QStringLiteral("response HTTP 0 ")), qPrintable(sinceCancel));
     probed.clear();
     finished.clear();
     service.probeSources({QString(), p}, 5000, refused);

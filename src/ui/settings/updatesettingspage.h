@@ -61,6 +61,7 @@ private:
     void clearSpeedSuffixes();
     void writeSpeedSummary();
     void dropStaleCustomResult();
+    void dropStaleProxyResults();
 
     PreferencesStore *m_preferences = nullptr;
     bool m_updatesAvailable = false;
@@ -95,6 +96,9 @@ private:
     // 本轮测的自定义地址（没测或与预置重复时为空）：「自定义」行的后缀只属于这个地址。
     QString m_speedCustomPrefix;
     bool m_speedSummaryShown = false;
+    // 本轮测速时暂存的代理，以及本轮是否已因代理变了而作废（作废的一轮只等服务报告结束）。
+    UpdateProxy m_speedProxy;
+    bool m_speedProxyStale = false;
 };
 
 #endif

@@ -75,12 +75,17 @@ struct UpdateProxy {
     QString host;  // 去首尾空白
     int port = 0;  // 1–65535；0 表示未填
 
-    // 自定义代理须填了地址和端口；其余模式不看这两项，恒为真。
+    // 自定义代理须填了裸主机地址（主机名、IPv4、不带方括号的 IPv6；带 ://、/、方括号或 host:port 写法的不算）
+    // 和 1–65535 的端口；其余模式不看这两项，恒为真。
     bool isComplete() const;
     bool operator==(const UpdateProxy &other) const;
     bool operator!=(const UpdateProxy &other) const { return !(*this == other); }
 };
 Q_DECLARE_METATYPE(UpdateProxy)
+
+// 回环自测来源（--local-update-source）是本机自测，不是真正的更新请求：不管偏好里配了什么，一律不经代理。
+// 其他来源（含 QQCOM_OTA_MANIFEST_URL）照设置。
+UpdateProxy proxyForUpdateSource(const UpdateProxy &configured, bool loopbackSelfTest);
 
 // 偏好键 update/proxyMode（system / none / custom）、update/proxyType（http / socks5）、
 // update/proxyHost、update/proxyPort 的读写。value 按键取存的值，没存时返回无效 QVariant。

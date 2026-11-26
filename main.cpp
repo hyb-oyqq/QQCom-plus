@@ -165,6 +165,7 @@ int main(int argc, char *argv[])
         // 覆盖来源优先于线路设置：--local-update-source、QQCOM_OTA_MANIFEST_URL。
         // 没有覆盖时每次检查都按当前偏好重新计算，设置里改线路不用重启。
         QUrl overrideManifest;
+        bool loopbackSelfTest = false; // --local-update-source 生效：本机自测，不经代理
         const QString localSource = parser.value("local-update-source");
         if (!localSource.isEmpty()) {
             const QUrl origin(localSource);
@@ -174,6 +175,7 @@ int main(int argc, char *argv[])
             } else {
                 overrideManifest = QUrl(origin.toString(QUrl::RemovePath | QUrl::RemoveQuery)
                                         + QStringLiteral("/stable.json"));
+                loopbackSelfTest = true;
             }
         } else {
             const QString overrideUrl = qEnvironmentVariable("QQCOM_OTA_MANIFEST_URL");
@@ -188,9 +190,11 @@ int main(int argc, char *argv[])
             return sourcesFor(prefs->value(QStringLiteral("update/route")).toString(),
                 prefs->value(QStringLiteral("update/mirror"), builtinMirrors().first().prefix).toString());
         };
-        // 代理同样每次检查时按当前偏好读，覆盖来源也照样经它。
-        auto currentProxy = [prefs] {
-            return readUpdateProxy([prefs](const QString &key) { return prefs->value(key); });
+        // 代理同样每次检查时按当前偏好读，QQCOM_OTA_MANIFEST_URL 覆盖来源也照样经它；
+        // 回环自测来源例外，一律不经代理（脚本用的是维护者自己的偏好，远程代理会让自测失败）。
+        auto currentProxy = [prefs, loopbackSelfTest] {
+            return proxyForUpdateSource(
+                readUpdateProxy([prefs](const QString &key) { return prefs->value(key); }), loopbackSelfTest);
         };
         if (parser.isSet("accept-update")) updates->setAcceptUpdatesWithoutPrompt(true);
         QObject::connect(&w, &MainWindow::updateCheckRequested, updates, [updates, currentSources, currentProxy] {
@@ -199,9 +203,10 @@ int main(int argc, char *argv[])
         // 设置窗口「立即检查」带着页面上暂存的线路、前缀与代理：没点「确定」也按看着的设置查，
         // 不写偏好；覆盖来源照样优先。
         QObject::connect(&w, &MainWindow::updateCheckRequestedWith, updates,
-            [updates, sourcesFor](const QString &routeKey, const QString &mirrorPrefix, const UpdateProxy &proxy) {
+            [updates, sourcesFor, loopbackSelfTest](const QString &routeKey, const QString &mirrorPrefix,
+                                                    const UpdateProxy &proxy) {
                 updates->checkForUpdates(sourcesFor(routeKey, mirrorPrefix), UpdateService::CheckMode::Manual,
-                    proxy);
+                    proxyForUpdateSource(proxy, loopbackSelfTest));
             });
         QObject::connect(updates, &UpdateService::advisory, &w,
                          [&w](const QString &text, int ms) { w.showStatusNote(text, ms); });

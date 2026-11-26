@@ -273,6 +273,17 @@ void UpdateSettingsPage::setUpdatesAvailable(bool available)
     refreshControls();
 }
 
+namespace {
+
+// 只有自定义代理才看类型、地址和端口：别的模式下这三项只是留着的填写内容，不影响请求。
+bool sameEffectiveProxy(const UpdateProxy &a, const UpdateProxy &b)
+{
+    if (a.mode != b.mode) return false;
+    return a.mode != UpdateProxy::Mode::Custom || (a.type == b.type && a.host == b.host && a.port == b.port);
+}
+
+} // namespace
+
 UpdateProxy UpdateSettingsPage::stagedProxy() const
 {
     UpdateProxy proxy;
@@ -342,6 +353,8 @@ void UpdateSettingsPage::startSpeedTest()
     clearSpeedSuffixes();
     // 先进入测速状态再发请求：无效前缀的结果可能在请求返回前就同步到达。
     m_speedTesting = true;
+    m_speedProxy = stagedProxy();
+    m_speedProxyStale = false;
     m_speedPending = QSet<QString>(prefixes.cbegin(), prefixes.cend());
     m_speedTest->setEnabled(false);
     m_speedTest->setText(tr("正在测速…"));
@@ -368,6 +381,11 @@ void UpdateSettingsPage::finishSourceProbes()
     m_speedPending.clear();
     m_speedTest->setText(tr("一键测速"));
     refreshControls();
+    // 本轮是按换掉之前的代理测的：结果已经丢了，不写总结。
+    if (m_speedProxyStale) {
+        m_speedProxyStale = false;
+        return;
+    }
     writeSpeedSummary();
 }
 
@@ -450,8 +468,32 @@ void UpdateSettingsPage::onMirrorChoiceChanged()
     emit commitAllowedChanged();
 }
 
+// 暂存的代理换了：已有的测速结果是按旧代理测的，不能再当成现在的数字。
+// 没在测：清后缀和总结，与自定义镜像的 dropStaleCustomResult 一致。
+// 正在测：本轮的请求还在服务那边跑，丢掉已收的和之后才到的旧代理结果，按钮保持「正在测速…」
+// 直到服务报告本轮结束，结束时不写总结，也就不会和下一轮串在一起。
+void UpdateSettingsPage::dropStaleProxyResults()
+{
+    if (m_speedProxyStale) return;
+    if (m_speedTesting) {
+        if (sameEffectiveProxy(m_speedProxy, stagedProxy())) return;
+        m_speedProxyStale = true;
+    } else {
+        if (m_speedResults.isEmpty() && !m_speedSummaryShown) return;
+        if (sameEffectiveProxy(m_speedProxy, stagedProxy())) return;
+    }
+    m_speedPending.clear();
+    m_speedResults.clear();
+    m_speedRows.clear();
+    m_speedCustomPrefix.clear();
+    m_speedSummaryShown = false;
+    clearSpeedSuffixes();
+    m_result->clear();
+}
+
 void UpdateSettingsPage::onProxyChanged()
 {
+    dropStaleProxyResults();
     refreshControls();
     emit commitAllowedChanged();
 }

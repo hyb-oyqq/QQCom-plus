@@ -137,11 +137,29 @@ constexpr char ProxyPortKey[] = "update/proxyPort";
 
 bool isProxyPort(int port) { return port >= 1 && port <= 65535; }
 
+// 裸主机：主机名、IPv4 或不带方括号的 IPv6 字面量。带 ://、带 /、带方括号，或恰好一个冒号
+// （host:port 写法）的都不是；两个以上的冒号按 IPv6 放行。
+bool isBareProxyHost(const QString &host)
+{
+    if (host.isEmpty() || host.contains(QLatin1String("://")) || host.contains(QLatin1Char('/'))
+        || host.contains(QLatin1Char('[')) || host.contains(QLatin1Char(']')))
+        return false;
+    return host.count(QLatin1Char(':')) != 1;
+}
+
 } // namespace
 
 bool UpdateProxy::isComplete() const
 {
-    return mode != Mode::Custom || (!host.trimmed().isEmpty() && isProxyPort(port));
+    return mode != Mode::Custom || (isBareProxyHost(host.trimmed()) && isProxyPort(port));
+}
+
+UpdateProxy proxyForUpdateSource(const UpdateProxy &configured, bool loopbackSelfTest)
+{
+    if (!loopbackSelfTest) return configured;
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+    return none;
 }
 
 bool UpdateProxy::operator==(const UpdateProxy &other) const

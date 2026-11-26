@@ -50,7 +50,7 @@ https://raw.githubusercontent.com/hyb-oyqq/QQCom-plus/master/ota/stable.json
 
 SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装包和哈希；「自动」档因此总是先试直连 GitHub。
 
-启动自动检查由偏好键 `update/autoCheck`（默认开启）和环境变量 `QQCOM_DISABLE_UPDATE` 共同决定：两者任一关闭就不自动检查，设置 → 更新 →「立即检查」始终可手动使用。`--local-update-source` 与 `QQCOM_OTA_MANIFEST_URL` 指定的来源优先于线路设置，一律直连该地址；`--local-update-source` 另会无视自动检查开关，保持本地自测行为不变。线路设置每次检查时读取，修改后无需重启。设置窗口里的「立即检查」按页面上当前选的线路、镜像和代理检查，不必先点「确定」，也不保存；覆盖来源同样优先。
+启动自动检查由偏好键 `update/autoCheck`（默认开启）和环境变量 `QQCOM_DISABLE_UPDATE` 共同决定：两者任一关闭就不自动检查，设置 → 更新 →「立即检查」始终可手动使用。`--local-update-source` 与 `QQCOM_OTA_MANIFEST_URL` 指定的来源优先于线路设置，都不接镜像，仍按「网络代理」设置走代理（本地回环自测来源除外：`--local-update-source` 指向的回环地址一律不经代理，那是本机自测，不是真正的更新请求）；`--local-update-source` 另会无视自动检查开关，保持本地自测行为不变。线路设置每次检查时读取，修改后无需重启。设置窗口里的「立即检查」按页面上当前选的线路、镜像和代理检查，不必先点「确定」，也不保存；覆盖来源同样优先。
 
 ## 网络代理
 
@@ -62,7 +62,7 @@ SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装
 | 不使用代理（`none`） | 都不经代理，系统里设了代理也不用 |
 | 自定义代理（`custom`） | 都经 `update/proxyType`（`http` 默认或 `socks5`）、`update/proxyHost`、`update/proxyPort`（1–65535）指定的代理，HTTP 代理对 HTTPS 地址用 CONNECT 隧道。代理连不上时这次请求失败，按原有的失败提示和重试处理，不会绕过代理去连。不支持需要用户名和密码的代理 |
 
-代理设置在「确定」后写入偏好，每次检查时读取，不用重启；「立即检查」「一键测速」用页面上还没「确定」的设置。四个键一起写，没改就都不写。未知的模式按使用系统代理，未知的类型按 HTTP，端口不在 1–65535 按未填。自定义代理缺地址或端口时设置页不让「确定」；配置被手改成这样时，检查和测速一个请求都不发，按失败处理。代理在 update.log 里的记录见下文「更新日志格式」。
+代理设置在「确定」后写入偏好，每次检查时读取，不用重启；已经开始的检查和下载沿用开始时的代理；「立即检查」「一键测速」用页面上还没「确定」的设置。四个键一起写，没改就都不写。未知的模式按使用系统代理，未知的类型按 HTTP，端口不在 1–65535 按未填。自定义代理的地址只能是裸主机（主机名、IPv4 或不带方括号的 IPv6；带 `://`、`/` 或方括号，或写成 `host:port` 的都不算）。地址或端口缺了或不合格时设置页不让「确定」；配置被手改成这样时，检查和测速一个请求都不发，按失败处理。代理在 update.log 里的记录见下文「更新日志格式」。
 
 ## 清单格式
 
@@ -108,16 +108,16 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 4. 保留 `%LOCALAPPDATA%\QQCom-plus\QQCom-plus` 下的用户配置、日志和导出文件，不从 zip 删除这些目录。
 5. 把结果追加到 `%TEMP%\QQCom-plus-update\update.log`，启动新的 QQCom-plus，更新器退出。失败时保留这份日志和下载包，不回滚已经覆盖的文件。
 
+覆盖时只处理发布包中的文件，不执行 zip 内脚本。安装目录建议使用用户可写的 `%LOCALAPPDATA%\Programs\QQCom-plus`，这样普通用户可以完成升级；如果采用 `Program Files`，更新器需要管理员权限或单独安装器。
+
 ### 更新日志格式
 
-主程序和更新器共用 `update.log`，每行是 `<时间戳> <内容>`。时间戳为带毫秒和 UTC 偏移的 ISO 8601，例如 `2026-11-25T10:20:30.123+08:00`（零偏移写作 `Z` 或 `+00:00`），两边格式一致，可直接按时间排序。除原有的检查、测速、下载、重试行以外，还记录以下内容：
+主程序和更新器共用 `update.log`，每行是 `<时间戳> <内容>`。时间戳都是带 UTC 偏移的 ISO 8601：主程序写到毫秒，例如 `2026-11-25T10:20:30.123+08:00`（零偏移写作 `Z`）；更新器写 7 位小数，偏移总写成 `±hh:mm`。两边的小数位数和零偏移写法不同，行按写入顺序追加，不要把时间戳当字符串排序，按时刻比较才能把两个来源的行排到一起。除原有的检查、测速、下载、重试行以外，还记录以下内容：
 
 - 确认方式，每次检查发现新版本时记一次（同一版本再次被检查到会再记）：`offer <版本> accepted automatically`（自动接受）、`offer <版本> confirmed by user`（用户点了确认）、`offer <版本> declined by user`（用户拒绝，不会开始下载）。
 - 代理方式：选「不使用代理」或「自定义代理」时，每次检查和「一键测速」开始时记 `proxy mode none` 或 `proxy mode custom <http|socks5> <地址>:<端口>`；自定义代理缺地址或端口时记 `proxy mode custom without host or port, request not sent`。使用系统代理时不记这一行，而是每次查询系统代理记 `proxy <地址> -> <结果>`。
 - 校验结果：`package verify size expected <字节> actual <字节> sha256 expected <hex> actual <hex>`，写在 `package ok` 或 `package size or SHA-256 mismatch` 之前，可直接比对期望值与实际值。
 - 连续 10 秒没有新字节被中断的下载记为 `stall abort ...`，随后的错误行带 `stalled` 标记，重试原因为 `retry N/4 after stall`（不是 `error`）。
-
-覆盖时只处理发布包中的文件，不执行 zip 内脚本。安装目录建议使用用户可写的 `%LOCALAPPDATA%\Programs\QQCom-plus`，这样普通用户可以完成升级；如果采用 `Program Files`，更新器需要管理员权限或单独安装器。
 
 ### 从 QQCom 迁移
 

@@ -32,19 +32,19 @@ public:
     explicit UpdateService(QString currentVersion, QObject *parent = nullptr);
 
     // proxy 用于这次检查的全部请求：清单（含回退镜像）、下载前测速和随后的安装包下载。
-    // 默认值是使用系统代理。自定义代理没填地址或端口时不发任何请求，按检查失败处理。
-    void checkForUpdates(const UpdateSources &sources, CheckMode mode = CheckMode::Automatic,
-                         const UpdateProxy &proxy = {});
+    // 调用方必须明确给出代理（没有默认值，忘了传不会悄悄走系统代理）。
+    // 自定义代理没填地址或端口时不发任何请求，按检查失败处理。
+    void checkForUpdates(const UpdateSources &sources, CheckMode mode, const UpdateProxy &proxy);
     // 用镜像取一次清单：能取到合法清单才算可用。新的测速会取消上一次未完成的。总是使用系统代理。
     void probeMirror(const QString &prefix);
     // 并发测速：对每个前缀（空串表示 GitHub 直连）各取一次原始清单，单项超时 timeoutMs，
-    // 全部经 proxy（默认使用系统代理）。
+    // 全部经 proxy，调用方必须明确给出。
     // 每项恰好发一次 sourceProbed，全部结束后发一次 sourceProbesFinished。
     // 新的一轮会取消上一轮未完成的请求，被取消的不再发信号。
     // 无效前缀和没填全的自定义代理在 probeSources 内部同步上报（甚至 sourceProbesFinished
     // 也可能在返回前发出），调用方必须先设好自己的忙碌状态再调用。
     // 这一路只服务调用方自己：下载前测速是服务内部的独立一轮，两边互不取消、互不串信号。
-    void probeSources(const QStringList &prefixes, int timeoutMs, const UpdateProxy &proxy = {});
+    void probeSources(const QStringList &prefixes, int timeoutMs, const UpdateProxy &proxy);
     // 直连那一项测速取的地址，默认是 GitHub 原始清单。本地自测用，让直连指向回环源。
     void setDirectProbeUrl(const QUrl &url);
     // 本次（或最近一次）检查的清单是否经镜像取得。

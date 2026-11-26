@@ -75,7 +75,8 @@ void logUpdateProblem(const QString &detail)
     qWarning().noquote() << "QQCom-plus update:" << detail;
     const QString path = updateLogPath();
     QDir().mkpath(QFileInfo(path).absolutePath());
-    // 带 UTC 偏移的 ISO 8601，和更新器脚本写的时间戳格式一致。
+    // 带 UTC 偏移的 ISO 8601，毫秒精度，零偏移写 Z。更新器脚本写 7 位小数和 ±hh:mm，两边写法不同，
+    // 按时刻而不是按字符串比较。
     const QDateTime now = QDateTime::currentDateTime();
     const QString line = now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODateWithMs)
                          + QLatin1Char(' ') + detail + QLatin1Char('\n');
@@ -85,7 +86,7 @@ void logUpdateProblem(const QString &detail)
     file.write(line.toUtf8());
 }
 
-// 校验日志里的实际 SHA-256；文件读不了时返回空串。
+// 校验日志里的实际 SHA-256；文件读不了时返回空串，调用方在日志里写 unreadable。
 QString fileSha256Hex(const QString &path)
 {
     QFile file(path);
@@ -703,36 +704,39 @@ void UpdateService::beginDownloadAttempt()
                                           QStringLiteral("QQCom-plus/%1").arg(m_currentVersion),
                                           DownloadStallMs));
     armStallTimer(DownloadStallMs);
-    connect(m_reply, &QNetworkReply::readyRead, this, [this] {
-        if (!m_downloadFile || !m_reply) return;
-        const QByteArray chunk = m_reply->readAll();
+    // 信号可能在取消之后才到：此时 m_reply 已是下一次检查的请求，这些回调只认自己的这个 reply。
+    QNetworkReply *const reply = m_reply;
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
+        if (!m_downloadFile || reply != m_reply) return;
+        const QByteArray chunk = reply->readAll();
         if (!chunk.isEmpty() && m_downloadFile->write(chunk) != chunk.size()) {
             m_downloadWriteFailed = true;
-            m_reply->abort();
+            reply->abort();
         }
     });
     connect(m_reply, &QNetworkReply::redirected, this, [](const QUrl &url) {
         logUpdateProblem(QStringLiteral("redirect %1").arg(safeUrl(url)));
     });
-    connect(m_reply, &QNetworkReply::metaDataChanged, this, [this] {
-        if (!m_reply) return;
-        const int http = m_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    connect(reply, &QNetworkReply::metaDataChanged, this, [this, reply] {
+        if (reply != m_reply) return;
+        const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         logUpdateProblem(QStringLiteral("response HTTP %1 %2")
                              .arg(http)
-                             .arg(safeUrl(m_reply->url())));
+                             .arg(safeUrl(reply->url())));
     });
-    connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
+    connect(reply, &QNetworkReply::downloadProgress, this, [this, reply](qint64 received, qint64 total) {
+        if (reply != m_reply) return;
         armStallTimer(DownloadStallMs);
         noteDownloadBytes(received, total);
         updateDownloadProgress(received, total);
     });
     connect(m_reply, &QNetworkReply::finished, this, [this] {
-        QNetworkReply *reply = m_reply;
+        QNetworkReply *done = m_reply;
         m_reply = nullptr;
         stopStallTimer();
-        if (!reply) return;
-        finishDownload(reply);
-        reply->deleteLater();
+        if (!done) return;
+        finishDownload(done);
+        done->deleteLater();
     });
     if (!m_watchTimer) {
         m_watchTimer = new QTimer(this);
@@ -870,10 +874,12 @@ void UpdateService::finishDownload(QNetworkReply *reply)
     m_downloadFile = nullptr;
 
     logUpdateProblem(QStringLiteral("download body received %1").arg(m_bytesReceived));
+    const QString actualSha256 = fileSha256Hex(m_downloadPath);
     logUpdateProblem(QStringLiteral("package verify size expected %1 actual %2 sha256 expected %3 actual %4")
                          .arg(m_expectedSize)
                          .arg(QFileInfo(m_downloadPath).size())
-                         .arg(QString::fromLatin1(m_expectedSha256.toHex()), fileSha256Hex(m_downloadPath)));
+                         .arg(QString::fromLatin1(m_expectedSha256.toHex()),
+                              actualSha256.isEmpty() ? QStringLiteral("unreadable") : actualSha256));
     if (!packageFileMatches(m_downloadPath, m_expectedSize, m_expectedSha256)) {
         QFile::remove(m_downloadPath);
         logUpdateProblem(QStringLiteral("package size or SHA-256 mismatch"));

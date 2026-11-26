@@ -369,6 +369,7 @@ QDialog QPushButton:default {
     font-weight: 600;
 }
 QDialog QPushButton:default:hover { background: @hover@; border-color: @hover@; }
+QDialog QPushButton:default:disabled { background: @disabled@; border-color: @disabledBorder@; color: @onAccentDisabled@; }
 QListWidget {
     background: #ffffff;
     color: #182334;
