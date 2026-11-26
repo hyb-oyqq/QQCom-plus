@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
@@ -74,12 +75,24 @@ void logUpdateProblem(const QString &detail)
     qWarning().noquote() << "QQCom-plus update:" << detail;
     const QString path = updateLogPath();
     QDir().mkpath(QFileInfo(path).absolutePath());
-    const QString line = QDateTime::currentDateTime().toString(Qt::ISODateWithMs)
+    // 带 UTC 偏移的 ISO 8601，和更新器脚本写的时间戳格式一致。
+    const QDateTime now = QDateTime::currentDateTime();
+    const QString line = now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODateWithMs)
                          + QLatin1Char(' ') + detail + QLatin1Char('\n');
     const QMutexLocker locker(&updateLogMutex());
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) return;
     file.write(line.toUtf8());
+}
+
+// 校验日志里的实际 SHA-256；文件读不了时返回空串。
+QString fileSha256Hex(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file)) return {};
+    return QString::fromLatin1(hash.result().toHex());
 }
 
 // 重定向地址上的 token 不写进日志。
@@ -280,9 +293,13 @@ void UpdateService::handleManifest(QNetworkReply *reply)
         const QString details = updatePromptDetails(m_manifestViaMirror, m_sources.mirrorPrefix, offer.notesUrl);
         if (!details.isEmpty()) box.setInformativeText(details);
         if (box.exec() != QMessageBox::Yes) {
+            logUpdateProblem(QStringLiteral("offer %1 declined by user").arg(offer.version));
             m_busy = false;
             return;
         }
+        logUpdateProblem(QStringLiteral("offer %1 confirmed by user").arg(offer.version));
+    } else {
+        logUpdateProblem(QStringLiteral("offer %1 accepted automatically").arg(offer.version));
     }
     startDownload(offer);
 }
@@ -777,6 +794,10 @@ void UpdateService::finishDownload(QNetworkReply *reply)
     m_downloadFile = nullptr;
 
     logUpdateProblem(QStringLiteral("download body received %1").arg(m_bytesReceived));
+    logUpdateProblem(QStringLiteral("package verify size expected %1 actual %2 sha256 expected %3 actual %4")
+                         .arg(m_expectedSize)
+                         .arg(QFileInfo(m_downloadPath).size())
+                         .arg(QString::fromLatin1(m_expectedSha256.toHex()), fileSha256Hex(m_downloadPath)));
     if (!packageFileMatches(m_downloadPath, m_expectedSize, m_expectedSha256)) {
         QFile::remove(m_downloadPath);
         logUpdateProblem(QStringLiteral("package size or SHA-256 mismatch"));
@@ -838,7 +859,10 @@ void UpdateService::armStallTimer(int milliseconds)
         m_stallTimer->setSingleShot(true);
         connect(m_stallTimer, &QTimer::timeout, this, &UpdateService::abortStalledTransfer);
     }
-    m_stallAborted = false;
+    // 已经判定卡住并 abort：abort 时 Qt 交出的缓冲数据会再触发 downloadProgress，
+    // 这里不能重新计时，也不能清掉标记，否则 finishDownload 会把断流当成普通错误。
+    // 标记由下一次请求开始时清除。
+    if (m_stallAborted) return;
     m_stallTimer->start(milliseconds);
 }
 

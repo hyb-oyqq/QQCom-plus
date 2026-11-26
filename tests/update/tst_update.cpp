@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProgressDialog>
+#include <QRegularExpression>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTcpServer>
@@ -73,6 +74,11 @@ public:
     }
     // 收到请求后连接保持打开、不应答，用来模拟不通的源。
     void routeHang(const QString &pathPrefix) { route(pathPrefix, 200, {}, -1); }
+    // 声明 declaredLength 字节但只发 body，随后保持连接，用来模拟下载中途卡住。
+    void routeStall(const QString &pathPrefix, qint64 declaredLength, const QByteArray &body)
+    {
+        m_routes.insert(pathPrefix, {200, body, 0, declaredLength, true});
+    }
     QStringList requestedPaths() const { return m_paths; }
     void clearRequests() { m_paths.clear(); }
 
@@ -81,6 +87,8 @@ private:
         int status;
         QByteArray body;
         int delayMs;
+        qint64 declaredLength = -1;
+        bool holdOpen = false;
     };
 
     void serve(QTcpSocket *socket)
@@ -101,13 +109,15 @@ private:
                     response = it.value();
                 }
             }
+            const qint64 length = response.declaredLength >= 0 ? response.declaredLength : response.body.size();
             const QByteArray reply = "HTTP/1.1 " + QByteArray::number(response.status) + " X\r\n"
-                                     "Content-Length: " + QByteArray::number(response.body.size())
+                                     "Content-Length: " + QByteArray::number(length)
                                      + "\r\nConnection: close\r\n\r\n" + response.body;
             if (response.delayMs < 0) return;
-            const auto send = [socket, reply] {
+            const bool holdOpen = response.holdOpen;
+            const auto send = [socket, reply, holdOpen] {
                 socket->write(reply);
-                socket->disconnectFromHost();
+                if (!holdOpen) socket->disconnectFromHost();
             };
             if (response.delayMs == 0) {
                 send();
@@ -183,6 +193,9 @@ private slots:
     void cancelDuringProbeStartsNothing();
     void settingsProbeSurvivesDownloadProbe();
     void downloadProbeSurvivesSettingsProbe();
+    void stalledDownloadLogsStall();
+    void updateLogRecordsAcceptanceAndHash();
+    void updateLogTimestampsCarryOffset();
 
 private:
     QTemporaryDir m_logDir;
@@ -946,6 +959,109 @@ void UpdateManifestTest::downloadProbeSurvivesSettingsProbe()
     QCOMPARE(probed.count(), 1);
     QCOMPARE(finished.count(), 1);
     cancelDownloadDialog();
+    clearLoopbackUpdateOrigin();
+}
+
+namespace {
+
+QString updateLogFilePath()
+{
+    return QString::fromUtf8(qgetenv("QQCOM_UPDATE_LOG"));
+}
+
+qint64 updateLogSize()
+{
+    return QFileInfo(updateLogFilePath()).size();
+}
+
+// 只取 offset 之后新写的内容，各测试互不干扰。
+QString updateLogSince(qint64 offset)
+{
+    QFile file(updateLogFilePath());
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    file.seek(offset);
+    return QString::fromUtf8(file.readAll());
+}
+
+} // namespace
+
+void UpdateManifestTest::stalledDownloadLogsStall()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    server.route(QStringLiteral("/direct/"), 200,
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
+    // 声明 1 MB，只发 256 KB 就不再发：10 秒没有新字节会被判为卡住。
+    server.routeStall(QStringLiteral("/dl/"), 1024 * 1024, QByteArray(256 * 1024, 'x'));
+
+    const qint64 logStart = updateLogSize();
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))));
+    QVERIFY(done.wait(15000));
+    QTRY_VERIFY_WITH_TIMEOUT(updateLogSince(logStart).contains(QStringLiteral("retry 2/4 after")), 25000);
+    cancelDownloadDialog();
+    const QString log = updateLogSince(logStart);
+    QVERIFY2(log.contains(QStringLiteral("stall abort")), qPrintable(log));
+    QVERIFY2(log.contains(QStringLiteral("retry 2/4 after stall")), qPrintable(log));
+    QVERIFY2(!log.contains(QStringLiteral("retry 2/4 after error")), qPrintable(log));
+    QVERIFY2(log.contains(QStringLiteral("stalled qt")), qPrintable(log));
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::updateLogRecordsAcceptanceAndHash()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    server.route(QStringLiteral("/direct/"), 200,
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
+    // 清单声明 128 字节、全 a 的 SHA-256；实际只给 1 字节，校验必然不符。
+    server.route(QStringLiteral("/dl/"), 200, QByteArrayLiteral("x"));
+
+    const qint64 logStart = updateLogSize();
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))));
+    QVERIFY(done.wait(15000));
+    QTRY_VERIFY_WITH_TIMEOUT(updateLogSince(logStart).contains(QStringLiteral("package size or SHA-256 mismatch")),
+                             10000);
+    cancelDownloadDialog();
+    const QString log = updateLogSince(logStart);
+    QCOMPARE(log.count(QStringLiteral("accepted automatically")), 1);
+    QVERIFY2(!log.contains(QStringLiteral("confirmed by user")), qPrintable(log));
+    const QString actual = QString::fromLatin1(
+        QCryptographicHash::hash(QByteArrayLiteral("x"), QCryptographicHash::Sha256).toHex());
+    const QString expected = QString(64, QLatin1Char('a'));
+    const QString verify = QStringLiteral("package verify size expected 128 actual 1 sha256 expected %1 actual %2")
+                               .arg(expected, actual);
+    QVERIFY2(log.contains(verify), qPrintable(log));
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::updateLogTimestampsCarryOffset()
+{
+    FakeHttpServer server;
+    QVERIFY(server.isListening());
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    server.route(QStringLiteral("/direct/"), 200, manifestJson());
+
+    const qint64 logStart = updateLogSize();
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))));
+    QVERIFY(done.wait(15000));
+    const QStringList lines = updateLogSince(logStart).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QVERIFY(lines.size() >= 2);
+    const QRegularExpression stamp(
+        QStringLiteral(R"(^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(Z|[+-]\d{2}:\d{2}) \S)"));
+    for (const QString &line : lines) QVERIFY2(stamp.match(line).hasMatch(), qPrintable(line));
     clearLoopbackUpdateOrigin();
 }
 

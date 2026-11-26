@@ -96,6 +96,14 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 4. 保留 `%LOCALAPPDATA%\QQCom-plus\QQCom-plus` 下的用户配置、日志和导出文件，不从 zip 删除这些目录。
 5. 把结果追加到 `%TEMP%\QQCom-plus-update\update.log`，启动新的 QQCom-plus，更新器退出。失败时保留这份日志和下载包，不回滚已经覆盖的文件。
 
+### 更新日志格式
+
+主程序和更新器共用 `update.log`，每行是 `<时间戳> <内容>`。时间戳为带毫秒和 UTC 偏移的 ISO 8601，例如 `2026-11-25T10:20:30.123+08:00`（零偏移写作 `Z` 或 `+00:00`），两边格式一致，可直接按时间排序。除原有的检查、测速、下载、重试行以外，还记录以下内容：
+
+- 确认方式，每个新版本只记一次：`offer <版本> accepted automatically`（自动接受）、`offer <版本> confirmed by user`（用户点了确认）、`offer <版本> declined by user`（用户拒绝，不会开始下载）。
+- 校验结果：`package verify size expected <字节> actual <字节> sha256 expected <hex> actual <hex>`，写在 `package ok` 或 `package size or SHA-256 mismatch` 之前，可直接比对期望值与实际值。
+- 连续 10 秒没有新字节被中断的下载记为 `stall abort ...`，随后的错误行带 `stalled` 标记，重试原因为 `retry N/4 after stall`（不是 `error`）。
+
 覆盖时只处理发布包中的文件，不执行 zip 内脚本。安装目录建议使用用户可写的 `%LOCALAPPDATA%\Programs\QQCom-plus`，这样普通用户可以完成升级；如果采用 `Program Files`，更新器需要管理员权限或单独安装器。
 
 ### 从 QQCom 迁移
