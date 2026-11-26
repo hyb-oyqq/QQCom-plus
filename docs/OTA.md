@@ -50,7 +50,19 @@ https://raw.githubusercontent.com/hyb-oyqq/QQCom-plus/master/ota/stable.json
 
 SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装包和哈希；「自动」档因此总是先试直连 GitHub。
 
-启动自动检查由偏好键 `update/autoCheck`（默认开启）和环境变量 `QQCOM_DISABLE_UPDATE` 共同决定：两者任一关闭就不自动检查，设置 → 更新 →「立即检查」始终可手动使用。`--local-update-source` 与 `QQCOM_OTA_MANIFEST_URL` 指定的来源优先于线路设置，一律直连该地址；`--local-update-source` 另会无视自动检查开关，保持本地自测行为不变。线路设置每次检查时读取，修改后无需重启。设置窗口里的「立即检查」按页面上当前选的线路和镜像检查，不必先点「确定」，也不保存；覆盖来源同样优先。
+启动自动检查由偏好键 `update/autoCheck`（默认开启）和环境变量 `QQCOM_DISABLE_UPDATE` 共同决定：两者任一关闭就不自动检查，设置 → 更新 →「立即检查」始终可手动使用。`--local-update-source` 与 `QQCOM_OTA_MANIFEST_URL` 指定的来源优先于线路设置，一律直连该地址；`--local-update-source` 另会无视自动检查开关，保持本地自测行为不变。线路设置每次检查时读取，修改后无需重启。设置窗口里的「立即检查」按页面上当前选的线路、镜像和代理检查，不必先点「确定」，也不保存；覆盖来源同样优先。
+
+## 网络代理
+
+更新请求另有一项网络代理设置（设置 → 更新 →「网络代理」）。它作用于检查更新的全部请求：GitHub 与镜像的清单、设置里的「一键测速」、「自动」线路下载前的测速和安装包下载，跟随的跳转也一样；端点通信（串口、TCP、UDP）不受影响。
+
+| 选项（偏好键 `update/proxyMode`） | 行为 |
+| --- | --- |
+| 使用系统代理（默认，`system`） | 按 Windows 的系统代理设置走 |
+| 不使用代理（`none`） | 都不经代理，系统里设了代理也不用 |
+| 自定义代理（`custom`） | 都经 `update/proxyType`（`http` 默认或 `socks5`）、`update/proxyHost`、`update/proxyPort`（1–65535）指定的代理，HTTP 代理对 HTTPS 地址用 CONNECT 隧道。代理连不上时这次请求失败，按原有的失败提示和重试处理，不会绕过代理去连。不支持需要用户名和密码的代理 |
+
+代理设置在「确定」后写入偏好，每次检查时读取，不用重启；「立即检查」「一键测速」用页面上还没「确定」的设置。四个键一起写，没改就都不写。未知的模式按使用系统代理，未知的类型按 HTTP，端口不在 1–65535 按未填。自定义代理缺地址或端口时设置页不让「确定」；配置被手改成这样时，检查和测速一个请求都不发，按失败处理。代理在 update.log 里的记录见下文「更新日志格式」。
 
 ## 清单格式
 
@@ -100,7 +112,8 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 
 主程序和更新器共用 `update.log`，每行是 `<时间戳> <内容>`。时间戳为带毫秒和 UTC 偏移的 ISO 8601，例如 `2026-11-25T10:20:30.123+08:00`（零偏移写作 `Z` 或 `+00:00`），两边格式一致，可直接按时间排序。除原有的检查、测速、下载、重试行以外，还记录以下内容：
 
-- 确认方式，每个新版本只记一次：`offer <版本> accepted automatically`（自动接受）、`offer <版本> confirmed by user`（用户点了确认）、`offer <版本> declined by user`（用户拒绝，不会开始下载）。
+- 确认方式，每次检查发现新版本时记一次（同一版本再次被检查到会再记）：`offer <版本> accepted automatically`（自动接受）、`offer <版本> confirmed by user`（用户点了确认）、`offer <版本> declined by user`（用户拒绝，不会开始下载）。
+- 代理方式：选「不使用代理」或「自定义代理」时，每次检查和「一键测速」开始时记 `proxy mode none` 或 `proxy mode custom <http|socks5> <地址>:<端口>`；自定义代理缺地址或端口时记 `proxy mode custom without host or port, request not sent`。使用系统代理时不记这一行，而是每次查询系统代理记 `proxy <地址> -> <结果>`。
 - 校验结果：`package verify size expected <字节> actual <字节> sha256 expected <hex> actual <hex>`，写在 `package ok` 或 `package size or SHA-256 mismatch` 之前，可直接比对期望值与实际值。
 - 连续 10 秒没有新字节被中断的下载记为 `stall abort ...`，随后的错误行带 `stalled` 标记，重试原因为 `retry N/4 after stall`（不是 `error`）。
 
@@ -161,4 +174,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local_update_test.ps
 
 ## 还没做的部分
 
-检查、下载、校验、覆盖和重启已经接入。下载使用系统代理；连续 10 秒没有新字节会从头重试，过程写在本机 update.log。还没做的是代码签名、清单签名和错误日志上传。更新仍由用户确认，不做后台静默强制升级。错误日志不上传用户通信数据。
+检查、下载、校验、覆盖和重启已经接入。更新请求默认使用系统代理，也可在设置里改为不使用代理或自定义代理；连续 10 秒没有新字节会从头重试，过程写在本机 update.log。还没做的是代码签名、清单签名和错误日志上传。更新仍由用户确认，不做后台静默强制升级。错误日志不上传用户通信数据。

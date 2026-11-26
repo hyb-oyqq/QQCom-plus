@@ -5,7 +5,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -95,22 +97,80 @@ UpdateSettingsPage::UpdateSettingsPage(PreferencesStore *preferences, const QStr
     note->setObjectName(QStringLiteral("settingsMirrorNote"));
     note->setWordWrap(true);
     layout->addWidget(note);
+
+    // 网络代理：只管更新请求。三个单选放在组框里，与上面的线路单选各自互斥。
+    auto *proxyBox = new QGroupBox(tr("网络代理"), this);
+    proxyBox->setObjectName(QStringLiteral("settingsProxyGroup"));
+    auto *proxyLayout = new QVBoxLayout(proxyBox);
+    proxyLayout->setContentsMargins(12, 10, 12, 10);
+    proxyLayout->setSpacing(8);
+    auto *modeRow = new QHBoxLayout;
+    modeRow->setSpacing(14);
+    const auto proxyRadio = [proxyBox, modeRow](const QString &text, const QString &name) {
+        auto *button = new QRadioButton(text, proxyBox);
+        button->setObjectName(name);
+        modeRow->addWidget(button);
+        return button;
+    };
+    m_proxySystem = proxyRadio(tr("使用系统代理"), QStringLiteral("settingsProxySystem"));
+    m_proxyNone = proxyRadio(tr("不使用代理"), QStringLiteral("settingsProxyNone"));
+    m_proxyCustom = proxyRadio(tr("自定义代理"), QStringLiteral("settingsProxyCustom"));
+    modeRow->addStretch(1);
+    proxyLayout->addLayout(modeRow);
+
+    auto *fieldRow = new QHBoxLayout;
+    const auto addField = [proxyBox, fieldRow](const QString &text, QWidget *field, int stretch) {
+        auto *label = new QLabel(text, proxyBox);
+        label->setBuddy(field);
+        fieldRow->addWidget(label);
+        fieldRow->addWidget(field, stretch);
+    };
+    m_proxyType = new QComboBox(proxyBox);
+    m_proxyType->setObjectName(QStringLiteral("settingsProxyType"));
+    m_proxyType->addItem(tr("HTTP"), int(UpdateProxy::Type::Http));
+    m_proxyType->addItem(tr("SOCKS5"), int(UpdateProxy::Type::Socks5));
+    addField(tr("类型"), m_proxyType, 0);
+    m_proxyHost = new QLineEdit(proxyBox);
+    m_proxyHost->setObjectName(QStringLiteral("settingsProxyHost"));
+    addField(tr("地址"), m_proxyHost, 1);
+    // 端口用文本框加整数校验，而不是数值框：没填时就是空的，不会冒出一个默认端口。
+    m_proxyPort = new QLineEdit(proxyBox);
+    m_proxyPort->setObjectName(QStringLiteral("settingsProxyPort"));
+    m_proxyPort->setValidator(new QIntValidator(1, 65535, m_proxyPort));
+    m_proxyPort->setMaximumWidth(72);
+    addField(tr("端口"), m_proxyPort, 0);
+    proxyLayout->addLayout(fieldRow);
+
+    m_proxyError = new QLabel(tr("请填写代理地址和端口"), proxyBox);
+    m_proxyError->setObjectName(QStringLiteral("settingsProxyError"));
+    m_proxyError->setStyleSheet(QStringLiteral("color: #d64545;"));
+    proxyLayout->addWidget(m_proxyError);
+    auto *proxyNote = new QLabel(tr("代理只用于检查和下载更新。"), proxyBox);
+    proxyNote->setObjectName(QStringLiteral("settingsProxyNote"));
+    proxyNote->setWordWrap(true);
+    proxyLayout->addWidget(proxyNote);
+    layout->addWidget(proxyBox);
     layout->addStretch(1);
 
     connect(m_checkNow, &QPushButton::clicked, this, [this] {
-        // 按页面上看着的线路和镜像查这一次，与「一键测速」一样不等「确定」，也不写偏好。
+        // 按页面上看着的线路、镜像和代理查这一次，与「一键测速」一样不等「确定」，也不写偏好。
         // 一次检查最长十几秒：先显示正在检查，结果到了 refreshLastCheck() 再换掉。
         m_lastCheck->setText(tr("正在检查…"));
-        emit checkNowRequested(selectedRouteKey(), currentPrefix());
+        emit checkNowRequested(selectedRouteKey(), currentPrefix(), stagedProxy());
     });
     connect(m_speedTest, &QPushButton::clicked, this, &UpdateSettingsPage::startSpeedTest);
     connect(m_mirror, &QComboBox::currentIndexChanged, this, &UpdateSettingsPage::onMirrorChoiceChanged);
     connect(m_custom, &QLineEdit::textChanged, this, &UpdateSettingsPage::onMirrorChoiceChanged);
     for (auto *button : {m_routeAuto, m_routeMirror, m_routeDirect})
         connect(button, &QRadioButton::toggled, this, &UpdateSettingsPage::onMirrorChoiceChanged);
+    for (auto *button : {m_proxySystem, m_proxyNone, m_proxyCustom})
+        connect(button, &QRadioButton::toggled, this, &UpdateSettingsPage::onProxyChanged);
+    connect(m_proxyType, &QComboBox::currentIndexChanged, this, &UpdateSettingsPage::onProxyChanged);
+    connect(m_proxyHost, &QLineEdit::textChanged, this, &UpdateSettingsPage::onProxyChanged);
+    connect(m_proxyPort, &QLineEdit::textChanged, this, &UpdateSettingsPage::onProxyChanged);
 
     refreshLastCheck();
-    refreshMirrorControls();
+    refreshControls();
 }
 
 QString UpdateSettingsPage::title() const { return tr("更新"); }
@@ -147,7 +207,11 @@ void UpdateSettingsPage::capture()
     m_custom->setText(customText);
     m_mirror->setCurrentIndex(index);
     m_result->clear();
-    refreshMirrorControls();
+    // 代理按存的值摆上去；手改坏的值按默认（见 readUpdateProxy）。
+    showProxy(readUpdateProxy([this](const QString &key) {
+        return m_preferences ? m_preferences->value(key) : QVariant();
+    }));
+    refreshControls();
     // 记下生效值（含默认）：确定时只写改过的键，不把今天的默认值固化进配置。
     m_initialAutoCheck = m_autoCheck->isChecked();
     m_initialRoute = selectedRouteKey();
@@ -156,6 +220,7 @@ void UpdateSettingsPage::capture()
     const bool storedBroken = m_preferences && m_preferences->contains(QStringLiteral("update/mirror"))
                               && normalized.isEmpty();
     m_initialPrefix = storedBroken ? QString() : currentPrefix();
+    m_initialProxy = stagedProxy();
 }
 
 void UpdateSettingsPage::commit()
@@ -172,6 +237,13 @@ void UpdateSettingsPage::commit()
     const bool routeUsesMirror = routeChanged && mirrorInUse();
     if (!prefix.isEmpty() && (prefix != m_initialPrefix || routeUsesMirror))
         m_preferences->setValue(QStringLiteral("update/mirror"), prefix);
+    // 代理的四个键一起写，没改就一个都不写。
+    const UpdateProxy proxy = stagedProxy();
+    if (proxy != m_initialProxy) {
+        writeUpdateProxy(proxy, [this](const QString &key, const QVariant &value) {
+            m_preferences->setValue(key, value);
+        });
+    }
 }
 
 QString UpdateSettingsPage::selectedRouteKey() const
@@ -187,17 +259,44 @@ void UpdateSettingsPage::restoreDefaults()
     m_routeAuto->setChecked(true);
     m_custom->clear();
     m_mirror->setCurrentIndex(0);
+    showProxy(UpdateProxy());
 }
 
 bool UpdateSettingsPage::canCommit() const
 {
-    return !(mirrorInUse() && customSelected() && currentPrefix().isEmpty());
+    return !(mirrorInUse() && customSelected() && currentPrefix().isEmpty()) && stagedProxy().isComplete();
 }
 
 void UpdateSettingsPage::setUpdatesAvailable(bool available)
 {
     m_updatesAvailable = available;
-    refreshMirrorControls();
+    refreshControls();
+}
+
+UpdateProxy UpdateSettingsPage::stagedProxy() const
+{
+    UpdateProxy proxy;
+    proxy.mode = m_proxyCustom->isChecked() ? UpdateProxy::Mode::Custom
+                 : m_proxyNone->isChecked() ? UpdateProxy::Mode::None
+                                            : UpdateProxy::Mode::System;
+    proxy.type = UpdateProxy::Type(m_proxyType->currentData().toInt());
+    proxy.host = m_proxyHost->text().trimmed();
+    bool ok = false;
+    const int port = m_proxyPort->text().toInt(&ok);
+    proxy.port = ok && port >= 1 && port <= 65535 ? port : 0;
+    return proxy;
+}
+
+void UpdateSettingsPage::showProxy(const UpdateProxy &proxy)
+{
+    switch (proxy.mode) {
+    case UpdateProxy::Mode::None: m_proxyNone->setChecked(true); break;
+    case UpdateProxy::Mode::Custom: m_proxyCustom->setChecked(true); break;
+    case UpdateProxy::Mode::System: m_proxySystem->setChecked(true); break;
+    }
+    m_proxyType->setCurrentIndex(m_proxyType->findData(int(proxy.type)));
+    m_proxyHost->setText(proxy.host);
+    m_proxyPort->setText(proxy.port > 0 ? QString::number(proxy.port) : QString());
 }
 
 void UpdateSettingsPage::refreshLastCheck()
@@ -247,7 +346,7 @@ void UpdateSettingsPage::startSpeedTest()
     m_speedTest->setEnabled(false);
     m_speedTest->setText(tr("正在测速…"));
     m_result->setText(tr("正在测速…"));
-    emit speedTestRequested(prefixes, SpeedTimeoutMs);
+    emit speedTestRequested(prefixes, SpeedTimeoutMs, stagedProxy());
 }
 
 void UpdateSettingsPage::showSourceProbeResult(
@@ -268,7 +367,7 @@ void UpdateSettingsPage::finishSourceProbes()
     m_speedTesting = false;
     m_speedPending.clear();
     m_speedTest->setText(tr("一键测速"));
-    refreshMirrorControls();
+    refreshControls();
     writeSpeedSummary();
 }
 
@@ -311,7 +410,7 @@ QString UpdateSettingsPage::currentPrefix() const
                             : m_mirror->currentData().toString();
 }
 
-void UpdateSettingsPage::refreshMirrorControls()
+void UpdateSettingsPage::refreshControls()
 {
     const bool inUse = mirrorInUse();
     const bool custom = customSelected();
@@ -319,8 +418,14 @@ void UpdateSettingsPage::refreshMirrorControls()
     m_mirror->setEnabled(inUse);
     m_custom->setEnabled(inUse && custom);
     m_error->setVisible(invalid);
-    m_speedTest->setEnabled(m_updatesAvailable && !m_speedTesting);
-    m_checkNow->setEnabled(m_updatesAvailable);
+    // 选「自定义代理」以外时三项置灰，填过的内容留着。没填全的代理不能拿去检查或测速。
+    const bool customProxy = m_proxyCustom->isChecked();
+    const bool proxyOk = stagedProxy().isComplete();
+    for (QWidget *field : std::initializer_list<QWidget *>{m_proxyType, m_proxyHost, m_proxyPort})
+        field->setEnabled(customProxy);
+    m_proxyError->setVisible(!proxyOk);
+    m_speedTest->setEnabled(m_updatesAvailable && !m_speedTesting && proxyOk);
+    m_checkNow->setEnabled(m_updatesAvailable && proxyOk);
 }
 
 // 自定义框改成了另一个地址：「自定义」行上的后缀说的是旧地址，去掉；测速中的话旧地址的结果
@@ -341,6 +446,12 @@ void UpdateSettingsPage::onMirrorChoiceChanged()
 {
     dropStaleCustomResult();
     // 测速结果按各源单独标在下拉项上，与当前选择无关，换选择不清。
-    refreshMirrorControls();
+    refreshControls();
+    emit commitAllowedChanged();
+}
+
+void UpdateSettingsPage::onProxyChanged()
+{
+    refreshControls();
     emit commitAllowedChanged();
 }

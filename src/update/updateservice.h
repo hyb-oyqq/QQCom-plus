@@ -14,6 +14,14 @@ class QProgressDialog;
 class QSaveFile;
 class QTimer;
 
+// 一条流程开始时，按这次的代理设置配好它用的 manager，并记一行代理方式（使用系统代理不记，
+// 每次查询系统代理另有一行）。使用系统代理装上查询系统代理的工厂；不使用代理是明确的
+// NoProxy，不留在 Qt 的默认代理上；自定义代理是明确的 HTTP 或 SOCKS5 代理。
+// *current 是 manager 现在的配置，与 wanted 相同（只比较起作用的部分）时不动 manager，换了就更新它。
+// 调用方保证 manager 上没有未完成的请求。自定义代理没填地址或端口时不动 manager、返回 false，
+// 调用方按失败处理，绝不改为直连。
+bool configureUpdateProxy(QNetworkAccessManager *manager, UpdateProxy *current, const UpdateProxy &wanted);
+
 class UpdateService final : public QObject
 {
     Q_OBJECT
@@ -23,16 +31,20 @@ public:
 
     explicit UpdateService(QString currentVersion, QObject *parent = nullptr);
 
-    void checkForUpdates(const UpdateSources &sources, CheckMode mode = CheckMode::Automatic);
-    // 用镜像取一次清单：能取到合法清单才算可用。新的测速会取消上一次未完成的。
+    // proxy 用于这次检查的全部请求：清单（含回退镜像）、下载前测速和随后的安装包下载。
+    // 默认值是使用系统代理。自定义代理没填地址或端口时不发任何请求，按检查失败处理。
+    void checkForUpdates(const UpdateSources &sources, CheckMode mode = CheckMode::Automatic,
+                         const UpdateProxy &proxy = {});
+    // 用镜像取一次清单：能取到合法清单才算可用。新的测速会取消上一次未完成的。总是使用系统代理。
     void probeMirror(const QString &prefix);
-    // 并发测速：对每个前缀（空串表示 GitHub 直连）各取一次原始清单，单项超时 timeoutMs。
+    // 并发测速：对每个前缀（空串表示 GitHub 直连）各取一次原始清单，单项超时 timeoutMs，
+    // 全部经 proxy（默认使用系统代理）。
     // 每项恰好发一次 sourceProbed，全部结束后发一次 sourceProbesFinished。
     // 新的一轮会取消上一轮未完成的请求，被取消的不再发信号。
-    // 无效前缀在 probeSources 内部同步上报（甚至 sourceProbesFinished 也可能在返回前发出），
-    // 调用方必须先设好自己的忙碌状态再调用。
+    // 无效前缀和没填全的自定义代理在 probeSources 内部同步上报（甚至 sourceProbesFinished
+    // 也可能在返回前发出），调用方必须先设好自己的忙碌状态再调用。
     // 这一路只服务调用方自己：下载前测速是服务内部的独立一轮，两边互不取消、互不串信号。
-    void probeSources(const QStringList &prefixes, int timeoutMs);
+    void probeSources(const QStringList &prefixes, int timeoutMs, const UpdateProxy &proxy = {});
     // 直连那一项测速取的地址，默认是 GitHub 原始清单。本地自测用，让直连指向回环源。
     void setDirectProbeUrl(const QUrl &url);
     // 本次（或最近一次）检查的清单是否经镜像取得。
@@ -61,6 +73,7 @@ private:
     void finishProbe(QNetworkReply *reply);
     // 一轮测速的状态。对外的 probeSources 和下载前测速各用一份，实现共用、互不干扰。
     struct SourceProbeRound {
+        QNetworkAccessManager *network = nullptr; // 这一轮的请求经它发出
         QList<QNetworkReply *> replies;
         int left = 0;
         int id = 0;
@@ -94,7 +107,16 @@ private:
     QString updaterScriptPath() const;
     QString formatSize(qint64 size) const;
 
+    // Qt 不保证在 get() 返回前就定好代理（跟随重定向时还会再查一次），manager 上还有未完成的
+    // 请求时不能换代理，所以按流程分开：m_network 服务检查流程（清单、回退、下载前测速、安装包），
+    // 只在检查开始时（忙碌标记保证没有在途请求）按这次的代理配置；m_probeNetwork 只服务
+    // probeSources，在取消上一轮之后配置；probeMirror 用自己的一个，固定使用系统代理。
+    // 各自记下当前配置，没变就不动。
     QNetworkAccessManager *m_network;
+    QNetworkAccessManager *m_probeNetwork;
+    QNetworkAccessManager *m_mirrorProbeNetwork = nullptr; // 第一次 probeMirror 时创建
+    UpdateProxy m_networkProxy;
+    UpdateProxy m_probeNetworkProxy;
     QNetworkReply *m_reply = nullptr;
     QNetworkReply *m_probeReply = nullptr;
     QString m_probePrefix;

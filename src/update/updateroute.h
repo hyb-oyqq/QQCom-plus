@@ -2,12 +2,16 @@
 #define UPDATEROUTE_H
 
 #include <QList>
+#include <QMetaType>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QVariant>
 
-// 更新线路规则：决定清单和安装包走直连还是 GitHub 镜像前缀。
-// 只做地址计算，不碰网络，供更新服务、设置窗口和测试共用。
+#include <functional>
+
+// 更新线路规则：决定清单和安装包走直连还是 GitHub 镜像前缀；另有更新请求用的网络代理设置。
+// 只做地址计算与设置读写，不碰网络，供更新服务、设置窗口和测试共用。
 
 enum class UpdateLine { Auto, Mirror, Direct };
 
@@ -60,5 +64,30 @@ QStringList autoDownloadPrefixes(const QString &mirrorPrefix, int directMs, int 
 // 「发现新版本」确认框的补充说明：清单经镜像取得时先写明来源镜像，再附说明页地址。
 // 说明页地址来自清单，清单可能经镜像转发，只在是 HTTPS 地址时显示。没有可写的内容时返回空串。
 QString updatePromptDetails(bool manifestViaMirror, const QString &mirrorPrefix, const QString &notesUrl);
+
+// 更新请求（检查、测速、下载）用的网络代理，与端点通信无关。
+// 使用系统代理是默认值；不使用代理时一律直连；自定义时一律经该代理，连不上就失败，不改为直连。
+struct UpdateProxy {
+    enum class Mode { System, None, Custom };
+    enum class Type { Http, Socks5 };
+    Mode mode = Mode::System;
+    Type type = Type::Http;
+    QString host;  // 去首尾空白
+    int port = 0;  // 1–65535；0 表示未填
+
+    // 自定义代理须填了地址和端口；其余模式不看这两项，恒为真。
+    bool isComplete() const;
+    bool operator==(const UpdateProxy &other) const;
+    bool operator!=(const UpdateProxy &other) const { return !(*this == other); }
+};
+Q_DECLARE_METATYPE(UpdateProxy)
+
+// 偏好键 update/proxyMode（system / none / custom）、update/proxyType（http / socks5）、
+// update/proxyHost、update/proxyPort 的读写。value 按键取存的值，没存时返回无效 QVariant。
+// 未知模式按使用系统代理，未知类型按 HTTP，地址去首尾空白，端口不是 1–65535 的整数按未填（0）。
+UpdateProxy readUpdateProxy(const std::function<QVariant(const QString &key)> &value);
+// 四个键一起写，空端口写 0。
+void writeUpdateProxy(const UpdateProxy &proxy,
+                      const std::function<void(const QString &key, const QVariant &value)> &setValue);
 
 #endif // UPDATEROUTE_H

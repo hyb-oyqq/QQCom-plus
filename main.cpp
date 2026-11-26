@@ -188,15 +188,20 @@ int main(int argc, char *argv[])
             return sourcesFor(prefs->value(QStringLiteral("update/route")).toString(),
                 prefs->value(QStringLiteral("update/mirror"), builtinMirrors().first().prefix).toString());
         };
+        // 代理同样每次检查时按当前偏好读，覆盖来源也照样经它。
+        auto currentProxy = [prefs] {
+            return readUpdateProxy([prefs](const QString &key) { return prefs->value(key); });
+        };
         if (parser.isSet("accept-update")) updates->setAcceptUpdatesWithoutPrompt(true);
-        QObject::connect(&w, &MainWindow::updateCheckRequested, updates, [updates, currentSources] {
-            updates->checkForUpdates(currentSources(), UpdateService::CheckMode::Manual);
+        QObject::connect(&w, &MainWindow::updateCheckRequested, updates, [updates, currentSources, currentProxy] {
+            updates->checkForUpdates(currentSources(), UpdateService::CheckMode::Manual, currentProxy());
         });
-        // 设置窗口「立即检查」带着页面上暂存的线路与前缀：没点「确定」也按看着的那条线路查，
+        // 设置窗口「立即检查」带着页面上暂存的线路、前缀与代理：没点「确定」也按看着的设置查，
         // 不写偏好；覆盖来源照样优先。
         QObject::connect(&w, &MainWindow::updateCheckRequestedWith, updates,
-            [updates, sourcesFor](const QString &routeKey, const QString &mirrorPrefix) {
-                updates->checkForUpdates(sourcesFor(routeKey, mirrorPrefix), UpdateService::CheckMode::Manual);
+            [updates, sourcesFor](const QString &routeKey, const QString &mirrorPrefix, const UpdateProxy &proxy) {
+                updates->checkForUpdates(sourcesFor(routeKey, mirrorPrefix), UpdateService::CheckMode::Manual,
+                    proxy);
             });
         QObject::connect(updates, &UpdateService::advisory, &w,
                          [&w](const QString &text, int ms) { w.showStatusNote(text, ms); });
@@ -210,8 +215,8 @@ int main(int argc, char *argv[])
                                && prefs->value(QStringLiteral("update/autoCheck"), true).toBool();
         if (autoCheck || !localSource.isEmpty()) {
             const int delayMs = localSource.isEmpty() ? 3000 : 400;
-            QTimer::singleShot(delayMs, &w, [updates, currentSources] {
-                updates->checkForUpdates(currentSources(), UpdateService::CheckMode::Automatic);
+            QTimer::singleShot(delayMs, &w, [updates, currentSources, currentProxy] {
+                updates->checkForUpdates(currentSources(), UpdateService::CheckMode::Automatic, currentProxy());
             });
         }
     }

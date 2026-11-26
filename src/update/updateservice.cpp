@@ -153,6 +153,19 @@ public:
     }
 };
 
+// 只留下影响网络访问的部分：不是自定义代理时，类型、地址、端口不起作用。
+UpdateProxy effectiveProxy(const UpdateProxy &proxy)
+{
+    UpdateProxy effective;
+    effective.mode = proxy.mode;
+    if (proxy.mode == UpdateProxy::Mode::Custom) {
+        effective.type = proxy.type;
+        effective.host = proxy.host.trimmed();
+        effective.port = proxy.port;
+    }
+    return effective;
+}
+
 // 不调用 exec()：事件循环继续跑，超时定时器才能把卡住的传输掐掉。
 void showNotice(QMessageBox::Icon icon, const QString &message)
 {
@@ -165,16 +178,58 @@ void showNotice(QMessageBox::Icon icon, const QString &message)
 
 } // namespace
 
+bool configureUpdateProxy(QNetworkAccessManager *manager, UpdateProxy *current, const UpdateProxy &wanted)
+{
+    const UpdateProxy proxy = effectiveProxy(wanted);
+    const bool socks5 = proxy.type == UpdateProxy::Type::Socks5;
+    switch (proxy.mode) {
+    case UpdateProxy::Mode::System:
+        break;
+    case UpdateProxy::Mode::None:
+        logUpdateProblem(QStringLiteral("proxy mode none"));
+        break;
+    case UpdateProxy::Mode::Custom:
+        if (!proxy.isComplete()) {
+            logUpdateProblem(QStringLiteral("proxy mode custom without host or port, request not sent"));
+            return false;
+        }
+        logUpdateProblem(QStringLiteral("proxy mode custom %1 %2:%3")
+                             .arg(socks5 ? QStringLiteral("socks5") : QStringLiteral("http"), proxy.host)
+                             .arg(proxy.port));
+        break;
+    }
+    if (proxy == *current) return true;
+    switch (proxy.mode) {
+    case UpdateProxy::Mode::System:
+        manager->setProxyFactory(new SystemProxyFactory);
+        break;
+    case UpdateProxy::Mode::None:
+        manager->setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+        break;
+    case UpdateProxy::Mode::Custom:
+        manager->setProxy(QNetworkProxy(socks5 ? QNetworkProxy::Socks5Proxy : QNetworkProxy::HttpProxy, proxy.host,
+                                        quint16(proxy.port)));
+        break;
+    }
+    *current = proxy;
+    return true;
+}
+
 UpdateService::UpdateService(QString currentVersion, QObject *parent)
     : QObject(parent)
     , m_network(new QNetworkAccessManager(this))
+    , m_probeNetwork(new QNetworkAccessManager(this))
     , m_directProbeUrl(QString::fromLatin1(RawManifestUrl))
     , m_currentVersion(std::move(currentVersion))
 {
+    // 两个 manager 起初都使用系统代理，与 m_networkProxy、m_probeNetworkProxy 的默认值一致。
     m_network->setProxyFactory(new SystemProxyFactory);
+    m_probeNetwork->setProxyFactory(new SystemProxyFactory);
+    m_publicProbes.network = m_probeNetwork;
+    m_downloadProbes.network = m_network;
 }
 
-void UpdateService::checkForUpdates(const UpdateSources &sources, CheckMode mode)
+void UpdateService::checkForUpdates(const UpdateSources &sources, CheckMode mode, const UpdateProxy &proxy)
 {
     if (m_busy) {
         emit advisory(tr("正在检查更新"), StatusNoteMs);
@@ -186,6 +241,11 @@ void UpdateService::checkForUpdates(const UpdateSources &sources, CheckMode mode
     m_fallbackUsed = false;
     m_busy = true;
     m_stallAborted = false;
+    // 这次检查的全部请求都经 m_network。刚才还不忙，上一次检查的请求都已结束，这时换代理是安全的。
+    if (!configureUpdateProxy(m_network, &m_networkProxy, proxy)) {
+        failCheck();
+        return;
+    }
     if (!isAllowedUpdateUrl(sources.manifest)) {
         logUpdateProblem(QStringLiteral("manifest URL is not an allowed update URL"));
         if (!tryManifestFallback()) failCheck();
@@ -319,7 +379,11 @@ void UpdateService::probeMirror(const QString &prefix)
     }
     m_probePrefix = normalized;
     m_probeClock.start();
-    m_probeReply = m_network->get(
+    if (!m_mirrorProbeNetwork) {
+        m_mirrorProbeNetwork = new QNetworkAccessManager(this);
+        m_mirrorProbeNetwork->setProxyFactory(new SystemProxyFactory);
+    }
+    m_probeReply = m_mirrorProbeNetwork->get(
         httpsRequest(applyMirror(normalized, QUrl(QString::fromLatin1(RawManifestUrl))),
                      QStringLiteral("QQCom-plus/%1").arg(m_currentVersion), ManifestTimeoutMs));
     connect(m_probeReply, &QNetworkReply::finished, this, [this] {
@@ -356,8 +420,20 @@ void UpdateService::setDirectProbeUrl(const QUrl &url)
     m_directProbeUrl = url;
 }
 
-void UpdateService::probeSources(const QStringList &prefixes, int timeoutMs)
+void UpdateService::probeSources(const QStringList &prefixes, int timeoutMs, const UpdateProxy &proxy)
 {
+    // 先取消上一轮再换代理：上一轮的请求都已 abort，测速用的 manager 上没有未完成的请求。
+    cancelSourceProbes(m_publicProbes);
+    if (!configureUpdateProxy(m_probeNetwork, &m_probeNetworkProxy, proxy)) {
+        // 自定义代理没填全：一个请求都不发，每项按连接失败报。
+        const int roundId = m_publicProbes.id;
+        for (const QString &prefix : prefixes) {
+            emit sourceProbed(prefix, false, 0, tr("连接失败"));
+            if (roundId != m_publicProbes.id) return; // 槽里又开了新一轮
+        }
+        emit sourceProbesFinished();
+        return;
+    }
     startSourceProbes(m_publicProbes, prefixes, timeoutMs);
 }
 
@@ -394,7 +470,7 @@ void UpdateService::startSourceProbes(SourceProbeRound &round, const QStringList
             invalid << prefix;
             continue;
         }
-        QNetworkReply *reply = m_network->get(
+        QNetworkReply *reply = round.network->get(
             httpsRequest(url, QStringLiteral("QQCom-plus/%1").arg(m_currentVersion), timeoutMs));
         round.replies << reply;
         // 单项超时：到点就掐断，不等 Qt 自己的传输超时。

@@ -12,6 +12,7 @@
 #include "ui/settings/settingsdialog.h"
 #include "ui/panels/portselector/portselectorwidget.h"
 #include "transport/transporttypes.h"
+#include "update/updateroute.h"
 
 class QEvent;
 class QFrame;
@@ -112,10 +113,10 @@ signals:
     void expertModeChanged(bool expert);
     // 按已保存的线路检查（设置窗口之外的入口用）。
     void updateCheckRequested();
-    // 设置窗口「立即检查」：按更新页上暂存、尚未「确定」的线路和规范化前缀检查这一次，不写偏好。
-    void updateCheckRequestedWith(const QString &routeKey, const QString &mirrorPrefix);
-    // 设置窗口「一键测速」：要测的前缀（空串是直连）与单项超时。
-    void speedTestRequested(const QStringList &prefixes, int timeoutMs);
+    // 设置窗口「立即检查」：按更新页上暂存、尚未「确定」的线路、规范化前缀和代理检查这一次，不写偏好。
+    void updateCheckRequestedWith(const QString &routeKey, const QString &mirrorPrefix, const UpdateProxy &proxy);
+    // 设置窗口「一键测速」：要测的前缀（空串是直连）、单项超时与页面上暂存的代理。
+    void speedTestRequested(const QStringList &prefixes, int timeoutMs, const UpdateProxy &proxy);
 
 protected:
     // 轮询只在窗口真实显示时运行；离屏实例（快照、自动化测试）不扫描硬件。

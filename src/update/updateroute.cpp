@@ -127,3 +127,52 @@ QString updatePromptDetails(bool manifestViaMirror, const QString &mirrorPrefix,
     if (isHttpsUrl(QUrl(notesUrl))) lines << notesUrl;
     return lines.join(QLatin1Char('\n'));
 }
+
+namespace {
+
+constexpr char ProxyModeKey[] = "update/proxyMode";
+constexpr char ProxyTypeKey[] = "update/proxyType";
+constexpr char ProxyHostKey[] = "update/proxyHost";
+constexpr char ProxyPortKey[] = "update/proxyPort";
+
+bool isProxyPort(int port) { return port >= 1 && port <= 65535; }
+
+} // namespace
+
+bool UpdateProxy::isComplete() const
+{
+    return mode != Mode::Custom || (!host.trimmed().isEmpty() && isProxyPort(port));
+}
+
+bool UpdateProxy::operator==(const UpdateProxy &other) const
+{
+    return mode == other.mode && type == other.type && host == other.host && port == other.port;
+}
+
+UpdateProxy readUpdateProxy(const std::function<QVariant(const QString &key)> &value)
+{
+    UpdateProxy proxy;
+    const QString mode = value(QString::fromLatin1(ProxyModeKey)).toString();
+    if (mode == QLatin1String("none")) proxy.mode = UpdateProxy::Mode::None;
+    else if (mode == QLatin1String("custom")) proxy.mode = UpdateProxy::Mode::Custom;
+    if (value(QString::fromLatin1(ProxyTypeKey)).toString() == QLatin1String("socks5"))
+        proxy.type = UpdateProxy::Type::Socks5;
+    proxy.host = value(QString::fromLatin1(ProxyHostKey)).toString().trimmed();
+    bool ok = false;
+    const int port = value(QString::fromLatin1(ProxyPortKey)).toInt(&ok);
+    proxy.port = ok && isProxyPort(port) ? port : 0;
+    return proxy;
+}
+
+void writeUpdateProxy(const UpdateProxy &proxy,
+                      const std::function<void(const QString &key, const QVariant &value)> &setValue)
+{
+    const char *mode = proxy.mode == UpdateProxy::Mode::None     ? "none"
+                       : proxy.mode == UpdateProxy::Mode::Custom ? "custom"
+                                                                 : "system";
+    setValue(QString::fromLatin1(ProxyModeKey), QString::fromLatin1(mode));
+    setValue(QString::fromLatin1(ProxyTypeKey),
+             proxy.type == UpdateProxy::Type::Socks5 ? QStringLiteral("socks5") : QStringLiteral("http"));
+    setValue(QString::fromLatin1(ProxyHostKey), proxy.host.trimmed());
+    setValue(QString::fromLatin1(ProxyPortKey), isProxyPort(proxy.port) ? proxy.port : 0);
+}

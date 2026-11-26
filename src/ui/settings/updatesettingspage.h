@@ -2,6 +2,7 @@
 #define UPDATESETTINGSPAGE_H
 
 #include "settingspage.h"
+#include "update/updateroute.h"
 
 #include <QHash>
 #include <QSet>
@@ -15,8 +16,8 @@ class QLineEdit;
 class QPushButton;
 class QRadioButton;
 
-// 更新：检查入口、启动时自动检查、更新线路与镜像。偏好全部暂存到「确定」，
-// 「立即检查」「一键测速」是即时动作，经信号交给 MainWindow 转给更新服务。
+// 更新：检查入口、启动时自动检查、更新线路与镜像、网络代理。偏好全部暂存到「确定」，
+// 「立即检查」「一键测速」是即时动作，带着页面上暂存的设置经信号交给 MainWindow 转给更新服务。
 class UpdateSettingsPage final : public SettingsPage
 {
     Q_OBJECT
@@ -39,10 +40,10 @@ public:
     void finishSourceProbes();
 
 signals:
-    // 页面上暂存的线路键与规范化前缀（自定义且不合格时为空）。
-    void checkNowRequested(const QString &routeKey, const QString &mirrorPrefix);
-    // 一键测速：直连（空串）、全部预置镜像与有效的自定义镜像，每项最多等 timeoutMs。
-    void speedTestRequested(const QStringList &prefixes, int timeoutMs);
+    // 页面上暂存的线路键、规范化前缀（自定义且不合格时为空）与代理。
+    void checkNowRequested(const QString &routeKey, const QString &mirrorPrefix, const UpdateProxy &proxy);
+    // 一键测速：直连（空串）、全部预置镜像与有效的自定义镜像，每项最多等 timeoutMs，经页面上暂存的代理。
+    void speedTestRequested(const QStringList &prefixes, int timeoutMs, const UpdateProxy &proxy);
 
 private:
     // 当前选择对应的规范化前缀；自定义且不合格时为空。
@@ -50,8 +51,12 @@ private:
     QString selectedRouteKey() const;
     bool customSelected() const;
     bool mirrorInUse() const; // 线路不是「只连 GitHub」
-    void refreshMirrorControls();
+    // 页面上暂存的代理：地址去空白，端口不是 1–65535 的整数按未填（0）。
+    UpdateProxy stagedProxy() const;
+    void showProxy(const UpdateProxy &proxy);
+    void refreshControls();
     void onMirrorChoiceChanged();
+    void onProxyChanged();
     void startSpeedTest();
     void clearSpeedSuffixes();
     void writeSpeedSummary();
@@ -63,6 +68,7 @@ private:
     bool m_initialAutoCheck = true;
     QString m_initialRoute;
     QString m_initialPrefix;
+    UpdateProxy m_initialProxy;
     QLabel *m_lastCheck = nullptr;
     QPushButton *m_checkNow = nullptr;
     QCheckBox *m_autoCheck = nullptr;
@@ -74,6 +80,13 @@ private:
     QLabel *m_error = nullptr;
     QPushButton *m_speedTest = nullptr;
     QLabel *m_result = nullptr;
+    QRadioButton *m_proxySystem = nullptr;
+    QRadioButton *m_proxyNone = nullptr;
+    QRadioButton *m_proxyCustom = nullptr;
+    QComboBox *m_proxyType = nullptr;
+    QLineEdit *m_proxyHost = nullptr;
+    QLineEdit *m_proxyPort = nullptr;
+    QLabel *m_proxyError = nullptr;
     // 本轮测速：尚未回报的前缀、各前缀对应的下拉项、已回报的耗时（-1 不可用）。
     bool m_speedTesting = false;
     QSet<QString> m_speedPending;

@@ -7,15 +7,28 @@
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QProgressDialog>
 #include <QRegularExpression>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
+
+// QCOMPARE 比较代理设置失败时打出四个字段。放在全局命名空间，QTest 经实参查找才找得到。
+char *toString(const UpdateProxy &proxy)
+{
+    return QTest::toString(QStringLiteral("mode %1 type %2 host \"%3\" port %4")
+                               .arg(int(proxy.mode))
+                               .arg(int(proxy.type))
+                               .arg(proxy.host)
+                               .arg(proxy.port));
+}
 
 namespace {
 
@@ -66,6 +79,7 @@ public:
     }
 
     bool isListening() const { return m_listening; }
+    quint16 port() const { return m_server.serverPort(); }
     QString origin() const { return QStringLiteral("http://127.0.0.1:%1/").arg(m_server.serverPort()); }
     // delayMs 毫秒后才应答；小于 0 表示永不应答。
     void route(const QString &pathPrefix, int status, const QByteArray &body, int delayMs = 0)
@@ -196,6 +210,10 @@ private slots:
     void stalledDownloadLogsStall();
     void updateLogRecordsAcceptanceAndHash();
     void updateLogTimestampsCarryOffset();
+    void proxySettingsRoundTrip();
+    void customProxyIsMandatory();
+    void noProxyIgnoresSystemProxy();
+    void proxyModesConfigureNetworkManager();
 
 private:
     QTemporaryDir m_logDir;
@@ -1063,6 +1081,387 @@ void UpdateManifestTest::updateLogTimestampsCarryOffset()
         QStringLiteral(R"(^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(Z|[+-]\d{2}:\d{2}) \S)"));
     for (const QString &line : lines) QVERIFY2(stamp.match(line).hasMatch(), qPrintable(line));
     clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::proxySettingsRoundTrip()
+{
+    // 偏好经两个回调读写，这里用哈希表当存储。
+    QVariantHash store;
+    const auto value = [&store](const QString &key) { return store.value(key); };
+    const auto setValue = [&store](const QString &key, const QVariant &v) { store.insert(key, v); };
+    const QString modeKey = QStringLiteral("update/proxyMode");
+    const QString typeKey = QStringLiteral("update/proxyType");
+    const QString hostKey = QStringLiteral("update/proxyHost");
+    const QString portKey = QStringLiteral("update/proxyPort");
+
+    // 什么都没存：使用系统代理、HTTP，地址与端口未填。只有自定义要求填全。
+    const UpdateProxy defaults = readUpdateProxy(value);
+    QCOMPARE(defaults.mode, UpdateProxy::Mode::System);
+    QCOMPARE(defaults.type, UpdateProxy::Type::Http);
+    QCOMPARE(defaults.host, QString());
+    QCOMPARE(defaults.port, 0);
+    QCOMPARE(defaults, UpdateProxy());
+    QVERIFY(defaults.isComplete());
+
+    // 四个键一起写，读回来相等；键名与存的值逐字。
+    UpdateProxy custom;
+    custom.mode = UpdateProxy::Mode::Custom;
+    custom.type = UpdateProxy::Type::Socks5;
+    custom.host = QStringLiteral("127.0.0.1");
+    custom.port = 7890;
+    QVERIFY(custom.isComplete());
+    writeUpdateProxy(custom, setValue);
+    QCOMPARE(store.size(), 4);
+    QCOMPARE(store.value(modeKey).toString(), QStringLiteral("custom"));
+    QCOMPARE(store.value(typeKey).toString(), QStringLiteral("socks5"));
+    QCOMPARE(store.value(hostKey).toString(), QStringLiteral("127.0.0.1"));
+    QCOMPARE(store.value(portKey).toInt(), 7890);
+    QCOMPARE(readUpdateProxy(value), custom);
+
+    // 另两种模式同样往返；地址去首尾空白，空端口写成 0。
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+    none.host = QStringLiteral("  proxy.lan  ");
+    writeUpdateProxy(none, setValue);
+    QCOMPARE(store.size(), 4);
+    QCOMPARE(store.value(modeKey).toString(), QStringLiteral("none"));
+    QCOMPARE(store.value(typeKey).toString(), QStringLiteral("http"));
+    QCOMPARE(store.value(hostKey).toString(), QStringLiteral("proxy.lan"));
+    QCOMPARE(store.value(portKey).toInt(), 0);
+    const UpdateProxy noneRead = readUpdateProxy(value);
+    QCOMPARE(noneRead.mode, UpdateProxy::Mode::None);
+    QCOMPARE(noneRead.host, QStringLiteral("proxy.lan"));
+    QCOMPARE(noneRead.port, 0);
+    writeUpdateProxy(UpdateProxy(), setValue);
+    QCOMPARE(store.value(modeKey).toString(), QStringLiteral("system"));
+    QCOMPARE(readUpdateProxy(value), UpdateProxy());
+
+    // 经真正的 ini 文件：端口读回来是字符串，照样认得。
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString iniPath = dir.filePath(QStringLiteral("proxy.ini"));
+    {
+        QSettings ini(iniPath, QSettings::IniFormat);
+        writeUpdateProxy(custom, [&ini](const QString &key, const QVariant &v) { ini.setValue(key, v); });
+        ini.sync();
+        QCOMPARE(ini.status(), QSettings::NoError);
+    }
+    {
+        const QSettings ini(iniPath, QSettings::IniFormat);
+        QCOMPARE(readUpdateProxy([&ini](const QString &key) { return ini.value(key); }), custom);
+    }
+
+    // 手改坏的值：未知模式按系统代理，未知类型按 HTTP，端口不是 1–65535 的整数按未填。
+    store = {{modeKey, QStringLiteral("socks")}, {typeKey, QStringLiteral("ftp")},
+             {hostKey, QStringLiteral(" h ")}, {portKey, 70000}};
+    const UpdateProxy broken = readUpdateProxy(value);
+    QCOMPARE(broken.mode, UpdateProxy::Mode::System);
+    QCOMPARE(broken.type, UpdateProxy::Type::Http);
+    QCOMPARE(broken.host, QStringLiteral("h"));
+    QCOMPARE(broken.port, 0);
+    for (const QVariant &port : {QVariant(0), QVariant(-1), QVariant(65536), QVariant(QStringLiteral("abc")),
+                                 QVariant(QStringLiteral("80x")), QVariant(QStringLiteral("70000"))}) {
+        store.insert(portKey, port);
+        QVERIFY2(readUpdateProxy(value).port == 0, qPrintable(port.toString()));
+    }
+    store.insert(portKey, QStringLiteral("65535"));
+    QCOMPARE(readUpdateProxy(value).port, 65535);
+    store.insert(portKey, 1);
+    QCOMPARE(readUpdateProxy(value).port, 1);
+
+    // 自定义缺地址或端口就不算填全；别的模式不看这两项。比较时四项都算。
+    UpdateProxy partial = custom;
+    partial.port = 0;
+    QVERIFY(!partial.isComplete());
+    partial = custom;
+    partial.host = QStringLiteral("   ");
+    QVERIFY(!partial.isComplete());
+    partial.mode = UpdateProxy::Mode::None;
+    QVERIFY(partial.isComplete());
+    UpdateProxy other = custom;
+    QVERIFY(other == custom);
+    other.type = UpdateProxy::Type::Http;
+    QVERIFY(other != custom);
+    other = custom;
+    other.host = QStringLiteral("127.0.0.2");
+    QVERIFY(other != custom);
+    other = custom;
+    other.port = 7891;
+    QVERIFY(other != custom);
+}
+
+namespace {
+
+// 先占一个系统分配的回环端口再关掉：之后连它会被拒绝。
+quint16 closedLoopbackPort()
+{
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return 0;
+    const quint16 port = server.serverPort();
+    server.close();
+    return port;
+}
+
+UpdateProxy customProxy(quint16 port)
+{
+    UpdateProxy proxy;
+    proxy.mode = UpdateProxy::Mode::Custom;
+    proxy.type = UpdateProxy::Type::Http;
+    proxy.host = QStringLiteral("127.0.0.1");
+    proxy.port = port;
+    return proxy;
+}
+
+// 每查一次系统代理，更新服务记一行 `proxy <地址> -> <结果>`。
+const QRegularExpression &systemLookupLine()
+{
+    static const QRegularExpression line(QStringLiteral(R"(proxy \S+ -> )"));
+    return line;
+}
+
+} // namespace
+
+void UpdateManifestTest::customProxyIsMandatory()
+{
+    FakeHttpServer target;
+    // 当 HTTP 代理用：代理收到的请求行是完整地址（GET http://127.0.0.1:<端口>/... HTTP/1.1），
+    // 这里按完整地址的前缀应答，内容与目标本该给的一样。
+    FakeHttpServer proxy;
+    QVERIFY(target.isListening() && proxy.isListening());
+    setLoopbackUpdateOrigin(QUrl(target.origin()));
+    const QString origin = target.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QUrl mirrorManifest = applyMirror(p, QUrl(QString::fromLatin1(RawManifestUrl)));
+    const QString manifestUrl = origin + QStringLiteral("direct/stable.json");
+    const QByteArray newer = manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip")));
+    const auto serve = [&](FakeHttpServer &server, const QString &base) {
+        server.route(base + QStringLiteral("direct/"), 200, manifestJson());
+        server.route(base + QStringLiteral("newer/"), 200, newer);
+        server.route(base + QStringLiteral("directraw/"), 200, manifestJson());
+        server.route(base + QStringLiteral("mirror/"), 200, manifestJson());
+        server.route(base + QStringLiteral("dl/"), 200, QByteArrayLiteral("x"));
+    };
+    serve(target, QStringLiteral("/"));
+    serve(proxy, origin);
+    const auto targetUntouched = [&target] {
+        return target.requestedPaths().isEmpty() ? QByteArray()
+                                                 : target.requestedPaths().join(QLatin1Char(' ')).toUtf8();
+    };
+
+    const UpdateProxy custom = customProxy(proxy.port());
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    service.setDirectProbeUrl(QUrl(origin + QStringLiteral("directraw/stable.json")));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    QSignalSpy probed(&service, &UpdateService::sourceProbed);
+    QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
+
+    // 清单经代理：代理收到完整地址，目标一次都没被直接访问，也没去查系统代理。
+    qint64 logStart = updateLogSize();
+    service.checkForUpdates(UpdateSources::direct(QUrl(manifestUrl)), UpdateService::CheckMode::Automatic, custom);
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("已是最新版本"));
+    QCOMPARE(proxy.requestedPaths(), QStringList{manifestUrl});
+    QVERIFY2(targetUntouched().isEmpty(), targetUntouched().constData());
+    QString log = updateLogSince(logStart);
+    QVERIFY2(log.contains(QStringLiteral("proxy mode custom http 127.0.0.1:%1").arg(proxy.port())), qPrintable(log));
+    QVERIFY2(!log.contains(systemLookupLine()), qPrintable(log));
+
+    // 一键测速同样经代理：GitHub 直连那一项和镜像那一项都是。
+    proxy.clearRequests();
+    service.probeSources({QString(), p}, 5000, custom);
+    QVERIFY(finished.wait(15000));
+    QCOMPARE(probed.count(), 2);
+    for (const QList<QVariant> &args : probed) QVERIFY2(args.at(1).toBool(), qPrintable(args.at(3).toString()));
+    QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), origin + QStringLiteral("directraw/")), 1);
+    QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), p), 1);
+    QVERIFY2(targetUntouched().isEmpty(), targetUntouched().constData());
+
+    // 自动线路发现新版本：下载前测速和安装包也都经代理。
+    proxy.clearRequests();
+    done.clear();
+    service.checkForUpdates({QUrl(origin + QStringLiteral("newer/stable.json")), false, mirrorManifest, p},
+                            UpdateService::CheckMode::Automatic, custom);
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
+    QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(proxy.requestedPaths()).isEmpty(), 10000);
+    cancelDownloadDialog();
+    QTest::qWait(200); // 让取消的下载收完尾，再开始下一次检查
+    QVERIFY2(firstPackagePath(proxy.requestedPaths()).startsWith(origin),
+             qPrintable(firstPackagePath(proxy.requestedPaths())));
+    QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), origin + QStringLiteral("directraw/")), 1);
+    QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), mirrorManifest.toString()), 1);
+    QVERIFY2(targetUntouched().isEmpty(), targetUntouched().constData());
+
+    // 代理端口没人监听：检查失败（自动线路两份清单都经代理、都失败），测速报连接失败，都不改为直连。
+    const quint16 closedPort = closedLoopbackPort();
+    QVERIFY(closedPort != 0);
+    const UpdateProxy refused = customProxy(closedPort);
+    proxy.clearRequests();
+    done.clear();
+    logStart = updateLogSize();
+    service.checkForUpdates({QUrl(manifestUrl), false, mirrorManifest, p}, UpdateService::CheckMode::Automatic,
+                            refused);
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.count(), 1);
+    QCOMPARE(done.first().first().toString(), QStringLiteral("检查更新失败"));
+    log = updateLogSince(logStart);
+    QVERIFY2(log.contains(QStringLiteral("retry via mirror")), qPrintable(log));
+    probed.clear();
+    finished.clear();
+    service.probeSources({QString(), p}, 5000, refused);
+    QVERIFY(finished.count() == 1 || finished.wait(15000));
+    QCOMPARE(probed.count(), 2);
+    for (const QList<QVariant> &args : probed) {
+        QVERIFY(!args.at(1).toBool());
+        QCOMPARE(args.at(3).toString(), QStringLiteral("连接失败"));
+    }
+    QVERIFY(proxy.requestedPaths().isEmpty());
+    QVERIFY2(targetUntouched().isEmpty(), targetUntouched().constData());
+
+    // 自定义没填全（只有手改配置才会出现）：一个请求都不发，记下原因，检查和测速都按失败报。
+    UpdateProxy incomplete = custom;
+    incomplete.port = 0;
+    done.clear();
+    probed.clear();
+    finished.clear();
+    logStart = updateLogSize();
+    service.checkForUpdates(UpdateSources::direct(QUrl(manifestUrl)), UpdateService::CheckMode::Automatic,
+                            incomplete);
+    QVERIFY(done.count() == 1 || done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("检查更新失败"));
+    service.probeSources({QString(), p}, 5000, incomplete);
+    QVERIFY(finished.count() == 1 || finished.wait(15000));
+    QCOMPARE(probed.count(), 2);
+    for (const QList<QVariant> &args : probed) {
+        QVERIFY(!args.at(1).toBool());
+        QCOMPARE(args.at(3).toString(), QStringLiteral("连接失败"));
+    }
+    QTest::qWait(300); // 真有请求发出的话，回环上早就到了
+    QVERIFY(proxy.requestedPaths().isEmpty());
+    QVERIFY2(targetUntouched().isEmpty(), targetUntouched().constData());
+    log = updateLogSince(logStart);
+    QCOMPARE(log.count(QStringLiteral("proxy mode custom without host or port")), 2);
+    clearLoopbackUpdateOrigin();
+}
+
+void UpdateManifestTest::noProxyIgnoresSystemProxy()
+{
+    FakeHttpServer target;
+    FakeHttpServer proxy; // 当 HTTP 代理用，见 customProxyIsMandatory
+    QVERIFY(target.isListening() && proxy.isListening());
+    setLoopbackUpdateOrigin(QUrl(target.origin()));
+    const QString origin = target.origin();
+    const QString p = origin + QStringLiteral("mirror/");
+    const QString manifestUrl = origin + QStringLiteral("direct/stable.json");
+    target.route(QStringLiteral("/direct/"), 200, manifestJson());
+    target.route(QStringLiteral("/mirror/"), 200, manifestJson());
+    proxy.route(origin, 200, manifestJson());
+    // 测不了的一种情形：Qt 对回环目标根本不查应用级代理（6.10 实测，应用级代理和代理工厂都一样），
+    // 「不使用代理」若退回 Qt 的默认代理，在这里也照样直连。这一点由 proxyModesConfigureNetworkManager
+    // 直接检查 manager 的配置；这里用两处正对照确认请求确实没走代理、也没查系统代理。
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+
+    UpdateService service(QStringLiteral("0.2.0"));
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    QSignalSpy probed(&service, &UpdateService::sourceProbed);
+    QSignalSpy finished(&service, &UpdateService::sourceProbesFinished);
+
+    // 正对照一：同一个服务按自定义代理检查，假代理确实收到请求、目标没被直接访问。
+    service.checkForUpdates(UpdateSources::direct(QUrl(manifestUrl)), UpdateService::CheckMode::Automatic,
+                            customProxy(proxy.port()));
+    QVERIFY(done.wait(15000));
+    QCOMPARE(proxy.requestedPaths(), QStringList{manifestUrl});
+    QVERIFY(target.requestedPaths().isEmpty());
+
+    // 不使用代理：直连目标，假代理一次都没收到，也没有查系统代理。
+    proxy.clearRequests();
+    done.clear();
+    qint64 logStart = updateLogSize();
+    service.checkForUpdates(UpdateSources::direct(QUrl(manifestUrl)), UpdateService::CheckMode::Automatic, none);
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("已是最新版本"));
+    QCOMPARE(target.requestedPaths(), QStringList{QStringLiteral("/direct/stable.json")});
+    QVERIFY(proxy.requestedPaths().isEmpty());
+    QString log = updateLogSince(logStart);
+    QVERIFY2(log.contains(QStringLiteral("proxy mode none")), qPrintable(log));
+    QVERIFY2(!log.contains(systemLookupLine()), qPrintable(log));
+
+    // 一键测速同样直连。
+    target.clearRequests();
+    logStart = updateLogSize();
+    service.probeSources({p}, 5000, none);
+    QVERIFY(finished.wait(15000));
+    QCOMPARE(probed.count(), 1);
+    QVERIFY(probed.first().at(1).toBool());
+    QCOMPARE(countPathsStartingWith(target.requestedPaths(), QStringLiteral("/mirror/")), 1);
+    QVERIFY(proxy.requestedPaths().isEmpty());
+    log = updateLogSince(logStart);
+    QVERIFY2(log.contains(QStringLiteral("proxy mode none")), qPrintable(log));
+    QVERIFY2(!log.contains(systemLookupLine()), qPrintable(log));
+
+    // 正对照二：使用系统代理时每个请求都查一次系统代理并记下 `proxy <地址> -> ...`，
+    // 上面没有这一行才说明「不使用代理」确实没走系统代理。
+    done.clear();
+    logStart = updateLogSize();
+    service.checkForUpdates(UpdateSources::direct(QUrl(manifestUrl)), UpdateService::CheckMode::Automatic,
+                            UpdateProxy());
+    QVERIFY(done.wait(15000));
+    log = updateLogSince(logStart);
+    QVERIFY2(log.contains(QStringLiteral("proxy %1 -> ").arg(manifestUrl)), qPrintable(log));
+    QVERIFY2(!log.contains(QStringLiteral("proxy mode")), qPrintable(log));
+    clearLoopbackUpdateOrigin();
+}
+
+// 更新服务配置 manager 用的就是 configureUpdateProxy。回环上分不出「明确不用代理」和「Qt 的默认代理」，
+// 这里直接看配置：不使用代理与自定义代理都是明确的代理、不带工厂；使用系统代理装工厂。
+void UpdateManifestTest::proxyModesConfigureNetworkManager()
+{
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+    {
+        QNetworkAccessManager manager;
+        UpdateProxy current;
+        QVERIFY(configureUpdateProxy(&manager, &current, none));
+        QCOMPARE(manager.proxy().type(), QNetworkProxy::NoProxy);
+        QVERIFY(manager.proxyFactory() == nullptr);
+        QCOMPARE(current.mode, UpdateProxy::Mode::None);
+    }
+    for (const UpdateProxy::Type type : {UpdateProxy::Type::Http, UpdateProxy::Type::Socks5}) {
+        QNetworkAccessManager manager;
+        UpdateProxy current;
+        UpdateProxy custom = customProxy(7890);
+        custom.type = type;
+        custom.host = QStringLiteral(" proxy.lan ");
+        QVERIFY(configureUpdateProxy(&manager, &current, custom));
+        QCOMPARE(manager.proxy().type(),
+                 type == UpdateProxy::Type::Socks5 ? QNetworkProxy::Socks5Proxy : QNetworkProxy::HttpProxy);
+        QCOMPARE(manager.proxy().hostName(), QStringLiteral("proxy.lan"));
+        QCOMPARE(manager.proxy().port(), quint16(7890));
+        QVERIFY(manager.proxyFactory() == nullptr);
+    }
+    {
+        // current 记的是 manager 现在的配置，与要的相同就不动；新建的 manager 先配成不使用代理，再换回系统代理。
+        QNetworkAccessManager manager;
+        UpdateProxy current;
+        QVERIFY(configureUpdateProxy(&manager, &current, none));
+        QVERIFY(configureUpdateProxy(&manager, &current, UpdateProxy()));
+        QVERIFY(manager.proxyFactory() != nullptr);
+        QCOMPARE(manager.proxy().type(), QNetworkProxy::DefaultProxy);
+        QCOMPARE(current, UpdateProxy());
+    }
+    {
+        // 自定义没填全：返回 false，manager 与 current 都不动。
+        QNetworkAccessManager manager;
+        UpdateProxy current;
+        QVERIFY(configureUpdateProxy(&manager, &current, none));
+        UpdateProxy incomplete = customProxy(0);
+        QVERIFY(!configureUpdateProxy(&manager, &current, incomplete));
+        QCOMPARE(manager.proxy().type(), QNetworkProxy::NoProxy);
+        QVERIFY(manager.proxyFactory() == nullptr);
+        QCOMPARE(current.mode, UpdateProxy::Mode::None);
+    }
 }
 
 // 下载测试会创建进度框，需要 QApplication。没有指定平台时用 offscreen，不在桌面上弹窗。

@@ -3966,6 +3966,7 @@ private slots:
                  // 设置窗口的日志页与更新页会落盘这些键，不清掉会改变后续用例的默认状态。
                  "traffic/record", "traffic/recordPath",
                  "update/autoCheck", "update/route", "update/mirror",
+                 "update/proxyMode", "update/proxyType", "update/proxyHost", "update/proxyPort",
                  "update/lastCheckAt", "update/lastCheckResult"})
             sweep.remove(QString::fromLatin1(key));
         // 外观是进程级单例。某个用例切到暗色后若没切回来，后面按浅色像素断言的用例会整片失败。
@@ -12399,6 +12400,8 @@ private slots:
         QVERIFY(!check.contains(QStringLiteral("update/autoCheck")));
         QVERIFY(!check.contains(QStringLiteral("update/route")));
         QVERIFY(!check.contains(QStringLiteral("update/mirror")));
+        for (const auto *key : {"update/proxyMode", "update/proxyType", "update/proxyHost", "update/proxyPort"})
+            QVERIFY2(!check.contains(QString::fromLatin1(key)), key);
     }
 
     void settingsUpdateButtonsNeedService()
@@ -12409,6 +12412,198 @@ private slots:
         QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"))->isEnabled());
         QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"))->isEnabled());
         dialog->reject();
+    }
+
+    // 「网络代理」一组：默认使用系统代理，只有自定义时类型、地址、端口可填；没填全时提示逐字，
+    // 「确定」「立即检查」「一键测速」都不可点。两个即时按钮带出暂存的代理、不写偏好；
+    // 「确定」写四个键，「取消」一个不写，「恢复默认」回到使用系统代理。
+    void proxySettingsValidateAndStage()
+    {
+        const QStringList proxyKeys{QStringLiteral("update/proxyMode"), QStringLiteral("update/proxyType"),
+            QStringLiteral("update/proxyHost"), QStringLiteral("update/proxyPort")};
+        MainWindow window;
+        showForSettings(window);
+        window.setUpdatesAvailable(true);
+        const auto noProxyKeys = [&] {
+            PreferencesStore onDisk(nullptr, settingsIniPath());
+            for (const QString &key : proxyKeys) {
+                if (onDisk.contains(key) || window.preferencesStore()->contains(key)) return false;
+            }
+            return true;
+        };
+        struct Controls {
+            SettingsPage *page = nullptr;
+            QRadioButton *system = nullptr;
+            QRadioButton *none = nullptr;
+            QRadioButton *custom = nullptr;
+            QComboBox *type = nullptr;
+            QLineEdit *host = nullptr;
+            QLineEdit *port = nullptr;
+            QLabel *error = nullptr;
+            QLabel *note = nullptr;
+            QPushButton *check = nullptr;
+            QPushButton *speed = nullptr;
+            QPushButton *ok = nullptr;
+            bool found() const
+            {
+                return page && system && none && custom && type && host && port && error && note && check && speed
+                    && ok;
+            }
+            bool fieldsEnabled() const { return type->isEnabled() && host->isEnabled() && port->isEnabled(); }
+            bool fieldsDisabled() const { return !type->isEnabled() && !host->isEnabled() && !port->isEnabled(); }
+            bool allowed() const { return page->canCommit() && ok->isEnabled() && check->isEnabled() && speed->isEnabled(); }
+            bool blocked() const
+            {
+                return !page->canCommit() && !ok->isEnabled() && !check->isEnabled() && !speed->isEnabled();
+            }
+        };
+        const auto controlsOf = [](SettingsDialog *dialog) {
+            Controls c;
+            c.page = dialog->page(SettingsDialog::Update);
+            c.system = dialog->findChild<QRadioButton *>(QStringLiteral("settingsProxySystem"));
+            c.none = dialog->findChild<QRadioButton *>(QStringLiteral("settingsProxyNone"));
+            c.custom = dialog->findChild<QRadioButton *>(QStringLiteral("settingsProxyCustom"));
+            c.type = dialog->findChild<QComboBox *>(QStringLiteral("settingsProxyType"));
+            c.host = dialog->findChild<QLineEdit *>(QStringLiteral("settingsProxyHost"));
+            c.port = dialog->findChild<QLineEdit *>(QStringLiteral("settingsProxyPort"));
+            c.error = dialog->findChild<QLabel *>(QStringLiteral("settingsProxyError"));
+            c.note = dialog->findChild<QLabel *>(QStringLiteral("settingsProxyNote"));
+            c.check = dialog->findChild<QPushButton *>(QStringLiteral("settingsCheckNow"));
+            c.speed = dialog->findChild<QPushButton *>(QStringLiteral("settingsSpeedTest"));
+            c.ok = dialog->findChild<QDialogButtonBox *>(QStringLiteral("settingsButtons"))
+                       ->button(QDialogButtonBox::Ok);
+            return c;
+        };
+
+        auto *dialog = window.openSettings(SettingsDialog::Update);
+        Controls c = controlsOf(dialog);
+        QVERIFY(c.found());
+
+        // 文案逐字。
+        QStringList groups;
+        for (const auto *group : c.page->findChildren<QGroupBox *>()) groups << group->title();
+        QCOMPARE(groups, QStringList{QStringLiteral("网络代理")});
+        QCOMPARE(c.system->text(), QStringLiteral("使用系统代理"));
+        QCOMPARE(c.none->text(), QStringLiteral("不使用代理"));
+        QCOMPARE(c.custom->text(), QStringLiteral("自定义代理"));
+        QCOMPARE(c.type->count(), 2);
+        QCOMPARE(c.type->itemText(0), QStringLiteral("HTTP"));
+        QCOMPARE(c.type->itemText(1), QStringLiteral("SOCKS5"));
+        QStringList labels;
+        for (const auto *label : c.page->findChildren<QLabel *>()) labels << label->text();
+        for (const QString &text : {QStringLiteral("类型"), QStringLiteral("地址"), QStringLiteral("端口")})
+            QVERIFY2(labels.contains(text), qPrintable(text));
+        QCOMPARE(c.error->text(), QStringLiteral("请填写代理地址和端口"));
+        QCOMPARE(c.note->text(), QStringLiteral("代理只用于检查和下载更新。"));
+
+        // 默认使用系统代理：三项置灰、为空，没有提示，按钮都可点。「不使用代理」同样。
+        QVERIFY(c.system->isChecked());
+        QCOMPARE(c.type->currentIndex(), 0);
+        QVERIFY(c.host->text().isEmpty() && c.port->text().isEmpty());
+        QVERIFY(c.fieldsDisabled());
+        QVERIFY(!c.error->isVisibleTo(c.page));
+        QVERIFY(c.allowed());
+        c.none->setChecked(true);
+        QVERIFY(c.fieldsDisabled());
+        QVERIFY(!c.error->isVisibleTo(c.page));
+        QVERIFY(c.allowed());
+
+        // 自定义：三项可填。地址填了、端口空着：提示出现，「确定」「立即检查」「一键测速」都不可点。
+        c.custom->setChecked(true);
+        QVERIFY(c.fieldsEnabled());
+        c.host->setText(QStringLiteral(" 127.0.0.1 "));
+        QVERIFY(c.error->isVisibleTo(c.page));
+        QVERIFY(c.blocked());
+        dialog->accept(); // 与按钮禁用同一道闸：不提交也不关闭
+        QVERIFY(dialog->isVisible());
+        QVERIFY(noProxyKeys());
+        // 端口越界、地址只有空白，同样不算填全。
+        c.port->setText(QStringLiteral("70000"));
+        QVERIFY(c.error->isVisibleTo(c.page));
+        QVERIFY(c.blocked());
+        c.port->setText(QStringLiteral("7890"));
+        c.host->setText(QStringLiteral("   "));
+        QVERIFY(c.error->isVisibleTo(c.page));
+        QVERIFY(c.blocked());
+        // 填全：提示消失，按钮恢复。
+        c.host->setText(QStringLiteral(" 127.0.0.1 "));
+        QVERIFY(!c.error->isVisibleTo(c.page));
+        QVERIFY(c.allowed());
+        c.type->setCurrentIndex(1);
+
+        // 换到别的模式：三项置灰，填过的内容留着；换回来还在。
+        c.system->setChecked(true);
+        QVERIFY(c.fieldsDisabled());
+        QCOMPARE(c.type->currentIndex(), 1);
+        QCOMPARE(c.host->text(), QStringLiteral(" 127.0.0.1 "));
+        QCOMPARE(c.port->text(), QStringLiteral("7890"));
+        c.custom->setChecked(true);
+        QVERIFY(c.fieldsEnabled());
+
+        // 「立即检查」「一键测速」带出页面上暂存的代理（地址去空白），不写偏好。
+        UpdateProxy staged;
+        staged.mode = UpdateProxy::Mode::Custom;
+        staged.type = UpdateProxy::Type::Socks5;
+        staged.host = QStringLiteral("127.0.0.1");
+        staged.port = 7890;
+        QSignalSpy checkSpy(&window, &MainWindow::updateCheckRequestedWith);
+        QSignalSpy speedSpy(&window, &MainWindow::speedTestRequested);
+        c.check->click();
+        QCOMPARE(checkSpy.count(), 1);
+        QVERIFY(checkSpy.at(0).at(2).value<UpdateProxy>() == staged);
+        c.speed->click();
+        QCOMPARE(speedSpy.count(), 1);
+        QVERIFY(speedSpy.at(0).at(2).value<UpdateProxy>() == staged);
+        window.finishSourceProbes();
+        QVERIFY(noProxyKeys());
+
+        // 取消：一个键都不写，再打开还是默认。
+        dialog->reject();
+        QVERIFY(noProxyKeys());
+        dialog = window.openSettings(SettingsDialog::Update);
+        c = controlsOf(dialog);
+        QVERIFY(c.found());
+        QVERIFY(c.system->isChecked());
+        QCOMPARE(c.type->currentIndex(), 0);
+        QVERIFY(c.host->text().isEmpty() && c.port->text().isEmpty());
+
+        // 确定：四个键一起写。
+        c.custom->setChecked(true);
+        c.type->setCurrentIndex(1);
+        c.host->setText(QStringLiteral(" 127.0.0.1 "));
+        c.port->setText(QStringLiteral("7890"));
+        dialog->accept();
+        {
+            PreferencesStore onDisk(nullptr, settingsIniPath());
+            QCOMPARE(onDisk.value(proxyKeys.at(0)).toString(), QStringLiteral("custom"));
+            QCOMPARE(onDisk.value(proxyKeys.at(1)).toString(), QStringLiteral("socks5"));
+            QCOMPARE(onDisk.value(proxyKeys.at(2)).toString(), QStringLiteral("127.0.0.1"));
+            QCOMPARE(onDisk.value(proxyKeys.at(3)).toInt(), 7890);
+        }
+
+        // 再打开显示存的值。
+        dialog = window.openSettings(SettingsDialog::Update);
+        c = controlsOf(dialog);
+        QVERIFY(c.found());
+        QVERIFY(c.custom->isChecked());
+        QVERIFY(c.fieldsEnabled());
+        QCOMPARE(c.type->currentIndex(), 1);
+        QCOMPARE(c.host->text(), QStringLiteral("127.0.0.1"));
+        QCOMPARE(c.port->text(), QStringLiteral("7890"));
+        QVERIFY(!c.error->isVisibleTo(c.page));
+
+        // 恢复默认：使用系统代理、HTTP，地址与端口清空；「确定」后写回四个键。
+        dialog->findChild<QPushButton *>(QStringLiteral("settingsRestoreDefaults"))->click();
+        QVERIFY(c.system->isChecked());
+        QVERIFY(c.fieldsDisabled());
+        QCOMPARE(c.type->currentIndex(), 0);
+        QVERIFY(c.host->text().isEmpty() && c.port->text().isEmpty());
+        dialog->accept();
+        PreferencesStore onDisk(nullptr, settingsIniPath());
+        QCOMPARE(onDisk.value(proxyKeys.at(0)).toString(), QStringLiteral("system"));
+        QCOMPARE(onDisk.value(proxyKeys.at(1)).toString(), QStringLiteral("http"));
+        QCOMPARE(onDisk.value(proxyKeys.at(2)).toString(), QString());
+        QCOMPARE(onDisk.value(proxyKeys.at(3)).toInt(), 0);
     }
 
     static QColor logicalPixel(const QImage &image, const QPoint &point)

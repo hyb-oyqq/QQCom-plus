@@ -2,6 +2,7 @@
 #define SETTINGSDIALOG_H
 
 #include "ui/appearance/appearancesettings.h"
+#include "update/updateroute.h"
 
 #include <QDialog>
 #include <QHash>
@@ -68,10 +69,10 @@ public:
     void finishSourceProbes();
 
 signals:
-    // 更新页「立即检查」：带着页面上暂存、尚未「确定」的线路与前缀。
-    void checkNowRequested(const QString &routeKey, const QString &mirrorPrefix);
-    // 更新页「一键测速」：要测的前缀（空串是直连）与单项超时。
-    void speedTestRequested(const QStringList &prefixes, int timeoutMs);
+    // 更新页「立即检查」：带着页面上暂存、尚未「确定」的线路、前缀与代理。
+    void checkNowRequested(const QString &routeKey, const QString &mirrorPrefix, const UpdateProxy &proxy);
+    // 更新页「一键测速」：要测的前缀（空串是直连）、单项超时与页面上暂存的代理。
+    void speedTestRequested(const QStringList &prefixes, int timeoutMs, const UpdateProxy &proxy);
 
 private:
     void addPage(Page page, SettingsPage *widget);
