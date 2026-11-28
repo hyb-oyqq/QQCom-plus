@@ -12,7 +12,6 @@ constexpr int MaxRedirects = 5;
 constexpr qsizetype MaxHeadBytes = 64 * 1024;  // 应答头（含状态行）与分块编码的尾部头各自的上限
 constexpr qsizetype MaxChunkLineBytes = 4096; // 一行块头（块长加扩展）的上限
 
-const QString MalformedResponse = QStringLiteral("malformed response");
 const QString HeadersTooLarge = QStringLiteral("response headers too large");
 
 bool isHttpUrl(const QUrl &url)
@@ -160,7 +159,7 @@ void PackageDownload::begin()
 {
     if (m_finished) return;
     if (!isHttpUrl(m_url) || !m_request.urlAllowed || !m_request.urlAllowed(m_url)) {
-        finish(false, QStringLiteral("disallowed URL"));
+        finish(false, DisallowedUrl);
         return;
     }
     openConnection();
@@ -345,7 +344,7 @@ void PackageDownload::followRedirect(const QUrl &target)
     }
     // 先判定再断开旧连接，不允许的目标一次都不连。
     if (!isHttpUrl(target) || !redirectAllowed(m_url, target, m_request.urlAllowed)) {
-        finish(false, QStringLiteral("redirect to a disallowed URL"));
+        finish(false, RedirectDisallowed);
         return;
     }
     closeSocket();

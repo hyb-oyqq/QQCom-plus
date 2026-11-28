@@ -86,7 +86,15 @@ SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装
 4. 校验成功后启动更新器，主程序退出；校验失败删除临时文件并提示用户。
 5. 启动约 3 秒后自动检查。有新版本时询问是否下载；下载过程显示进度，可以取消。状态栏只显示简短状态：「正在检查更新」「已是最新版本」「已改用镜像线路」「正在比较 GitHub 与镜像的速度…」（自动线路下载前测速，最多 3 秒）或「检查更新失败」。不展示 HTTP 码、路径或清单字段。自动检查失败不弹窗。手动检查使用同样的状态文案。自动检查可在设置里关闭，`QQCOM_DISABLE_UPDATE=1` 同样只关闭自动检查，手动检查不受影响。线路与镜像见上文「下载线路与镜像」。
 
-安装包由程序自己下载，不经 Qt 的下载组件（QNetworkAccessManager）：每次尝试用一条加密连接发一个 HTTP/1.1 请求，跟随跳转时每一跳各用一条。原因是 Qt 的下载组件把 HTTPS 连接的读缓冲固定为 64 KB，Qt 6.10.1 的 HTTP 代理和 SOCKS5 通道在这个上限下会丢读通知，经代理下载时会在中途或末尾卡住；程序自己的连接读缓冲不设上限。清单和测速的应答都很小，仍经 Qt 的下载组件。安装包连接的代理按「网络代理」设置决定，使用系统代理时取系统给出的第一项。跳转最多跟 5 次，目标必须是允许的更新地址，且 HTTPS 不能跳到 HTTP；不允许的目标一次都不连，这一次尝试算失败。连接、握手、等应答和收正文时连续 10 秒没有新字节都算卡住，中断后重试。收到的正文超过清单里的大小时，这一次马上中断，超出的部分不写盘，按失败重试。
+安装包由程序自己下载，不经 Qt 的下载组件（QNetworkAccessManager）：每次尝试用一条加密连接发一个 HTTP/1.1 请求，跟随跳转时每一跳各用一条。原因是 Qt 的下载组件把 HTTPS 连接的读缓冲固定为 64 KB，Qt 6.10.1 的 HTTP 代理和 SOCKS5 通道在这个上限下会丢读通知，经代理下载时会在中途或末尾卡住；程序自己的连接读缓冲不设上限。清单和测速的应答都很小，仍经 Qt 的下载组件。安装包连接的代理按「网络代理」设置决定，使用系统代理时取系统给出的第一项。跳转最多跟 5 次，目标必须是允许的更新地址，且 HTTPS 不能跳到 HTTP；不允许的目标一次都不连，这一次尝试算失败。一次尝试从开始到收到第一段正文（连接、握手、跟随跳转和等应答头加在一起）超过 10 秒，或之后连续 10 秒没有收到新的正文（两段正文之间，或最后一段之后迟迟不结束），都算卡住，这一次被中断后重试。收到的正文（累计数）超过清单里的大小时，这一次马上中断，超出的部分不写盘，按失败重试。
+
+安装包支持断点续传。下载时先写到 `<安装包路径>.part`，同一次下载的 4 次尝试共用这个文件：
+
+- 一次尝试开始时，`.part` 已有 N 字节（0 < N < 清单大小）就在请求里带 `Range: bytes=N-`。不带 `If-Range`，换了线路（直连与镜像之间）也照样续传，最后由大小和 SHA-256 把关。`.part` 正好有清单大小那么多字节时不再请求，直接校验；比清单大小还大时丢掉，这一次从 0 下。
+- 应答 206 且 `Content-Range` 是 `bytes N-<清单大小-1>/<清单大小>`：接着写。应答 200（服务器不支持续传）：清空 `.part`，从头写。206 但范围对不上（起点不是 N、没到结尾或总长不是清单大小），或应答 416：这一次算失败，删掉 `.part`，下一次不带 Range 从头下。是否接受续传在第一段正文到达之前就定下来，不会把整份正文接在旧内容后面。
+- 应答没给长度（或用分块传输）时，收到的累计字节数不够清单大小就按连接中途断开算，这一次失败。带 `Content-Length` 的 200 收够了声明的长度，却比清单小，按校验不符处理。
+- 收全后 `.part` 改名为安装包，再校验大小和 SHA-256；对不上就删掉安装包，下一次从头下。
+- 卡住被中断、连接出错、地址不被允许或正文没收全时，`.part` 留着供下一次续传。用户取消（任何阶段）、4 次都失败、写盘或改名失败、校验不符、正文超过清单大小、启动更新器失败时，都删掉 `.part`；成功时它已改名为安装包。开始一次新的下载时，先删掉以前留下的 `.part` 和安装包；删不掉（被别的程序占着）时不开始下载，提示「无法保存更新文件。」。
 
 SHA-256 不是发布者签名，但可以发现 CDN/网络传输损坏。生产环境还应对 `QQCom-plus.exe` 做 Windows Authenticode 签名；如果未来接入独立 CDN 或公开分发，再增加清单签名字段，不改变上述基本流程。
 
@@ -119,8 +127,12 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 - 确认方式，每次检查发现新版本时记一次（同一版本再次被检查到会再记）：`offer <版本> accepted automatically`（自动接受）、`offer <版本> confirmed by user`（用户点了确认）、`offer <版本> declined by user`（用户拒绝，不会开始下载）。
 - 代理方式：选「不使用代理」或「自定义代理」时，每次检查和「一键测速」开始时记 `proxy mode none` 或 `proxy mode custom <http|socks5> <地址>:<端口>`；自定义代理缺地址或端口时记 `proxy mode custom without host or port, request not sent`。使用系统代理时不记这一行，而是每次查询系统代理记 `proxy <地址> -> <结果>`。
 - 校验结果：`package verify size expected <字节> actual <字节> sha256 expected <hex> actual <hex>`，写在 `package ok` 或 `package size or SHA-256 mismatch` 之前，可直接比对期望值与实际值。
-- 安装包下载：跟随的跳转记 `redirect <地址>`，最终应答记 `response HTTP <码> <地址>`；只记最终应答的状态码，跳转途中的 3xx 不单独记。一次尝试失败记 `package <错误>`，已经收到最终应答时写成 `package HTTP <码> <错误>`。错误文字是英文，例如 `redirect to a disallowed URL`（跳转目标不被允许）、`body larger than the manifest size`（正文超过清单大小）、`aborted`（被中断）。重试行写作 `retry N/4 after <原因> received <字节>`，原因为 `stall`、`error`、`mismatch`（大小或 SHA-256 不符）或 `disallowed URL`（地址或跳转目标不被允许）。
-- 连续 10 秒没有新字节被中断的下载记为 `stall abort ...`，随后的失败行前面加 `stalled `（例如 `stalled package HTTP 200 aborted`），重试原因为 `retry N/4 after stall`（不是 `error`）。
+- 安装包下载：跟随的跳转记 `redirect <地址>`，最终应答记 `response HTTP <码> <地址>`；只记最终应答的状态码，跳转途中的 3xx 不单独记。一次尝试失败记 `package <错误>`，已经收到最终应答时写成 `package HTTP <码> <错误>`。错误文字是英文，例如 `redirect to a disallowed URL`（跳转目标不被允许）、`body larger than the manifest size`（正文超过清单大小）、`connection closed before the body was complete`（正文没收全连接就断了）、`content range total is not the manifest size`（续传应答的总长不是清单大小）、`aborted`（被中断）。重试行写作 `retry N/4 after <原因> received <字节>`，原因为 `stall`、`error`、`mismatch`（大小或 SHA-256 不符）或 `disallowed URL`（地址或跳转目标不被允许）。
+- 断点续传：这次尝试带 Range 时，紧跟在 `download attempt` 那一行后面记 `download resume from <N>`。服务器忽略 Range、回了整份时记 `download resume refused (HTTP <码>), restarting from 0`（码是 200），`.part` 清空后从头收。范围对不上或应答 416 时，在这一次的失败行之后记 `download resume mismatch, restarting from 0`，这时 `.part` 已删，下一次从头下。
+- 字节数：`progress`、`watch`、`stall abort`、`retry … received`、`download canceled received` 和 `download body received` 里的字节数都是整个文件的累计数，含 `.part` 里前几次已收的部分；续传被拒、从头重收时从 0 重新计。`retry … received` 是这一次结束时的累计数。
+- 下载彻底放弃（4 次都失败）时，在给用户的失败提示之前记 `download failed after <次数> attempts (<原因>)`，原因取最后一次尝试的 `stall`、`error`、`mismatch` 或 `disallowed URL`。
+- 检查以「检查更新失败」结束时记 `check failed`，写在说明具体原因的那一行之后。
+- 判为卡住（见上文安装包下载一段）而中断的下载记为 `stall abort ...`，随后的失败行前面加 `stalled `（例如 `stalled package HTTP 200 aborted`），重试原因为 `retry N/4 after stall`（不是 `error`）。
 
 ### 从 QQCom 迁移
 
@@ -177,4 +189,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local_update_test.ps
 
 ## 还没做的部分
 
-检查、下载、校验、覆盖和重启已经接入。更新请求默认使用系统代理，也可在设置里改为不使用代理或自定义代理；连续 10 秒没有新字节会从头重试，过程写在本机 update.log。还没做的是代码签名、清单签名和错误日志上传。更新仍由用户确认，不做后台静默强制升级。错误日志不上传用户通信数据。
+检查、下载、校验、覆盖和重启已经接入。更新请求默认使用系统代理，也可在设置里改为不使用代理或自定义代理；下载连续 10 秒没有新字节会中断重试，重试时从已收到的位置续传，过程写在本机 update.log。还没做的是代码签名、清单签名和错误日志上传。更新仍由用户确认，不做后台静默强制升级。错误日志不上传用户通信数据。

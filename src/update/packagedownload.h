@@ -32,6 +32,12 @@ public:
         std::function<bool(const QUrl &)> urlAllowed;        // 起始地址和每个跳转目标都要通过
     };
 
+    // finished 给出的几种固定错误文字（英文，只进日志）。调用方按它们区分原因，不另抄字面量。
+    static constexpr QLatin1StringView DisallowedUrl{"disallowed URL"};                  // 起始地址不被允许
+    static constexpr QLatin1StringView RedirectDisallowed{"redirect to a disallowed URL"}; // 跳转目标不被允许
+    // 应答头不合格，或 200/206 的正文收法、206 的范围不合格（后两种 httpStatus() 照样给出状态码）
+    static constexpr QLatin1StringView MalformedResponse{"malformed response"};
+
     explicit PackageDownload(QObject *parent = nullptr);
 
     // 每个对象只用一次，再次调用不起作用。连接在回到事件循环后才开始，finished 不会在 start() 里发出。

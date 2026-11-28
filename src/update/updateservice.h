@@ -5,6 +5,7 @@
 #include "updateroute.h"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QNetworkProxy>
 #include <QObject>
 #include <QUrl>
@@ -15,7 +16,6 @@ class PackageDownload;
 class QNetworkAccessManager;
 class QNetworkReply;
 class QProgressDialog;
-class QSaveFile;
 class QTimer;
 
 // 一条流程开始时，按这次的代理设置配好它用的 manager，并记一行代理方式（使用系统代理不记，
@@ -108,7 +108,15 @@ private:
     void updateDownloadProgress(qint64 received, qint64 total);
     // 一次下载尝试结束（download 是这次尝试的对象，已经安排删除）。
     void finishDownload(PackageDownload *download, bool ok, const QString &error);
+    // 正文已经收全：.part 改名为安装包，校验大小和 SHA-256，通过就启动更新器。
+    void completeDownload();
+    // 4 次尝试都用完：记一行 "download failed after <n> attempts (<reason>)"，删掉已下的内容，提示 message。
+    void giveUpDownload(const QString &reason, const QString &message);
+    // 关掉 .part（Windows 上打开着的文件删不掉、也改不了名），删掉 .part 和安装包。
     void discardDownload();
+    QString partPath() const;
+    // 打开 .part 准备写：append 时接在已有内容后面，否则清空。
+    bool openPartFile(bool append);
     void noteDownloadBytes(qint64 received, qint64 total);
     void logDownloadWatch();
     void stopDownloadWatch();
@@ -151,11 +159,15 @@ private:
     QString m_currentVersion;
     CheckMode m_mode = CheckMode::Automatic;
     QProgressDialog *m_progress = nullptr;
-    QSaveFile *m_downloadFile = nullptr;
+    // <安装包路径>.part：同一次下载的各次尝试共用，尝试进行中打开，收全后改名为安装包。
+    QFile m_partFile;
     QString m_downloadPath;
     qint64 m_expectedSize = 0;
     QByteArray m_expectedSha256;
-    qint64 m_bytesReceived = 0;
+    qint64 m_resumeFrom = 0;        // 这次尝试的 Range 起点（.part 已有的字节数），0 表示没带 Range
+    bool m_resumeMismatch = false;  // 206 的总长不是清单大小，这一次被中断
+    bool m_lengthDeclared = false;  // 这次的最终应答是带 Content-Length 的 200
+    qint64 m_bytesReceived = 0;     // 整个文件的累计字节数（.part 里已有的加上这次收到的）
     qint64 m_bytesTotal = 0;
     qint64 m_nextProgressLog = 0;
     qint64 m_lastByteMs = 0;

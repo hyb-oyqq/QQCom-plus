@@ -118,15 +118,84 @@ public:
         response.extraHeaders = "Location: " + location + "\r\n";
         m_routes.insert(pathPrefix, response);
     }
+
+    // 带 Range（bytes=N-）的请求怎么应答。不带 Range 的请求总是 200 全文。
+    enum class Resume {
+        Honor,         // 206，Content-Range: bytes N-(大小-1)/大小
+        Ignore,        // 不理 Range，200 全文
+        WrongStart,    // 206，但范围从 N+1 开始
+        WrongTotal,    // 206，范围从 N 开始，但总长比文件多 1000
+        Unsatisfiable, // 416
+    };
+    struct FileStep {
+        Resume resume = Resume::Honor;
+        qint64 cut = -1;          // 正文只发这么多字节（声明的长度不变）；< 0 全发
+        bool withLength = true;   // 200 时带 Content-Length
+        bool holdOpen = false;    // 发完不断开
+        qint64 extraLength = 0;   // 200 时声明的长度比实际多这么多
+        QByteArray content;       // 非空时这一次发它（大小与 file 相同），不发 file
+    };
+    // 安装包路由：第 i 次请求按 steps 的第 i 项应答，用完后一直用最后一项。
+    void routeFile(const QString &pathPrefix, const QByteArray &file, const QList<FileStep> &steps)
+    {
+        m_files.insert(pathPrefix, {file, steps, 0});
+    }
+
     QStringList requestedPaths() const { return m_paths; }
     QList<QByteArray> requestLines() const { return m_lines; }
+    // 路径以 prefix 开头的请求各自带的 Range 值（如 "bytes=100-"），没带时是空串。
+    QList<QByteArray> rangesFor(const QString &prefix) const
+    {
+        QList<QByteArray> ranges;
+        for (qsizetype i = 0; i < m_paths.size(); ++i) {
+            if (m_paths.at(i).startsWith(prefix)) ranges << m_ranges.at(i);
+        }
+        return ranges;
+    }
     void clearRequests()
     {
         m_paths.clear();
         m_lines.clear();
+        m_ranges.clear();
     }
 
 private:
+    struct FileRoute {
+        QByteArray file;
+        QList<FileStep> steps;
+        int served = 0;
+    };
+
+    static void serveFile(QTcpSocket *socket, FileRoute &route, const QByteArray &range)
+    {
+        const FileStep step = route.steps.at(qMin(route.served, int(route.steps.size()) - 1));
+        ++route.served;
+        const QByteArray file = step.content.isEmpty() ? route.file : step.content;
+        const qint64 size = file.size();
+        qint64 from = -1;
+        if (range.startsWith("bytes=") && range.endsWith('-')) from = range.mid(6).chopped(1).toLongLong();
+        QByteArray head;
+        QByteArray body;
+        if (from < 0 || step.resume == Resume::Ignore) {
+            head = "HTTP/1.1 200 OK\r\n";
+            if (step.withLength) head += "Content-Length: " + QByteArray::number(size + step.extraLength) + "\r\n";
+            body = file;
+        } else if (step.resume == Resume::Unsatisfiable) {
+            head = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + QByteArray::number(size)
+                 + "\r\nContent-Length: 0\r\n";
+        } else {
+            const qint64 start = step.resume == Resume::WrongStart ? from + 1 : from;
+            const qint64 total = step.resume == Resume::WrongTotal ? size + 1000 : size;
+            body = step.resume == Resume::WrongTotal ? QByteArray(total - start, 'z') : file.mid(start);
+            head = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + QByteArray::number(start) + '-'
+                 + QByteArray::number(total - 1) + '/' + QByteArray::number(total) + "\r\nContent-Length: "
+                 + QByteArray::number(body.size()) + "\r\n";
+        }
+        if (step.cut >= 0) body.truncate(step.cut);
+        socket->write(head + "Connection: close\r\n\r\n" + body);
+        if (!step.holdOpen) socket->disconnectFromHost();
+    }
+
     struct Response {
         int status;
         QByteArray body;
@@ -147,8 +216,26 @@ private:
             const QByteArray requestLine = data.left(data.indexOf("\r\n"));
             const QList<QByteArray> parts = requestLine.split(' ');
             const QString path = parts.size() >= 2 ? QString::fromLatin1(parts.at(1)) : QString();
+            QByteArray range;
+            for (const QByteArray &line : data.left(data.indexOf("\r\n\r\n")).split('\n')) {
+                const QByteArray field = line.trimmed();
+                if (field.toLower().startsWith("range:")) range = field.mid(6).trimmed();
+            }
             m_paths << path;
             m_lines << requestLine;
+            m_ranges << range;
+            FileRoute *file = nullptr;
+            qsizetype fileMatch = -1;
+            for (auto it = m_files.begin(); it != m_files.end(); ++it) {
+                if (path.startsWith(it.key()) && it.key().size() > fileMatch) {
+                    fileMatch = it.key().size();
+                    file = &it.value();
+                }
+            }
+            if (file) {
+                serveFile(socket, *file, range);
+                return;
+            }
             Response response{404, {}, 0};
             int bestLength = -1;
             for (auto it = m_routes.constBegin(); it != m_routes.constEnd(); ++it) {
@@ -180,8 +267,10 @@ private:
     QTcpServer m_server;
     bool m_listening = false;
     QHash<QString, Response> m_routes;
+    QHash<QString, FileRoute> m_files;
     QStringList m_paths;
     QList<QByteArray> m_lines;
+    QList<QByteArray> m_ranges;
 };
 
 bool adviceContains(const QSignalSpy &advisory, const QString &text)
@@ -264,6 +353,12 @@ private slots:
     void requestTargetIsEncoded();
     void packageRedirectMustStayAllowed();
     void oversizedPackageBodyIsAborted();
+    void stallBeforeResponseLogsStall();
+    void interruptedDownloadResumesFromOffset();
+    void resumeFallsBackToFullDownload();
+    void mismatchAfterResumeRestartsFromZero();
+    void downloadFailureIsLogged();
+    void partialFileNeverOutlivesTheDownload();
 
 private:
     QTemporaryDir m_logDir;
@@ -1129,7 +1224,7 @@ void UpdateManifestTest::stalledDownloadLogsStall()
     QVERIFY2(log.contains(QStringLiteral("stall abort")), qPrintable(log));
     QVERIFY2(log.contains(QStringLiteral("retry 2/4 after stall")), qPrintable(log));
     QVERIFY2(!log.contains(QStringLiteral("retry 2/4 after error")), qPrintable(log));
-    QVERIFY2(log.contains(QStringLiteral("stalled package")), qPrintable(log));
+    QVERIFY2(log.contains(QStringLiteral("stalled package HTTP 200 aborted")), qPrintable(log));
     clearLoopbackUpdateOrigin();
 }
 
@@ -1663,7 +1758,7 @@ void UpdateManifestTest::socketProxyForMapsModes()
     QVERIFY2(!log.contains(systemLookupLine()), qPrintable(log));
 
     // 使用系统代理：按这个地址查一次，取第一项；HttpCachingProxy 换成同一地址的 HttpProxy，
-    // 没有结果或第一项是 DefaultProxy 时直连。每次查询记一行。
+    // 没有结果或第一项是 DefaultProxy、NoProxy 时直连。每次查询记一行。
     const QNetworkProxy caching(QNetworkProxy::HttpCachingProxy, QStringLiteral("a"), 1, QStringLiteral("user"),
                                 QStringLiteral("secret"));
     const QNetworkProxy socks(QNetworkProxy::Socks5Proxy, QStringLiteral("b"), 2);
@@ -1679,6 +1774,7 @@ void UpdateManifestTest::socketProxyForMapsModes()
         {"socks5", {socks}, QNetworkProxy::Socks5Proxy, QStringLiteral("b"), 2},
         {"empty", {}, QNetworkProxy::NoProxy, QString(), 0},
         {"default", {QNetworkProxy(QNetworkProxy::DefaultProxy)}, QNetworkProxy::NoProxy, QString(), 0},
+        {"no proxy first", {QNetworkProxy(QNetworkProxy::NoProxy), socks}, QNetworkProxy::NoProxy, QString(), 0},
     };
     for (const Row &row : rows) {
         answer = row.answer;
@@ -2947,6 +3043,472 @@ void UpdateManifestTest::oversizedPackageBodyIsAborted()
         QTRY_VERIFY2_WITH_TIMEOUT(packageLeftovers(QStringLiteral("0.3.0")).isEmpty(), row, 5000);
         closeUpdateNotices();
         clearLoopbackUpdateOrigin();
+    }
+}
+
+namespace {
+
+using FileStep = FakeHttpServer::FileStep;
+
+// 与 UpdateService 用的安装包路径相同；续传中的部分在它后面加 ".part"。
+QString packagePath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+           + QStringLiteral("/QQCom-plus-update/0.3.0/QQCom-plus-0.3.0-win64.zip");
+}
+
+// 磁盘上 .part 的大小，不存在时为 -1。按句柄取大小（服务还开着它写时目录项里的大小可能没更新），
+// 用完马上关，不挡住服务删除它。
+qint64 partSize()
+{
+    QFile part(packagePath() + QStringLiteral(".part"));
+    if (!part.open(QIODevice::ReadOnly)) return -1;
+    return part.size();
+}
+
+// 测试程序旁边没有更新器脚本：校验通过后服务停在 "updater script missing"，不启动 PowerShell，也不退出。
+bool noUpdaterBesideTests()
+{
+    const QString dir = QCoreApplication::applicationDirPath();
+    return !QFileInfo::exists(dir + QStringLiteral("/qqcom-plus-updater.ps1"))
+        && !QFileInfo::exists(dir + QStringLiteral("/scripts/qqcom-plus-updater.ps1"));
+}
+
+// 大小和 SHA-256 都对上时的校验行。
+QString verifiedLine(const QByteArray &file)
+{
+    return QStringLiteral("package verify size expected %1 actual %1 sha256 expected %2 actual %2")
+        .arg(file.size())
+        .arg(QString::fromLatin1(sha256(file).toHex()));
+}
+
+// update.log 的各行去掉时间戳。
+QStringList logContents(const QString &log)
+{
+    QStringList contents;
+    for (const QString &line : log.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+        contents << line.trimmed().section(QLatin1Char(' '), 1);
+    return contents;
+}
+
+QString lastLine(const QString &log)
+{
+    const QStringList contents = logContents(log);
+    return contents.isEmpty() ? QString() : contents.last();
+}
+
+// 内容含 marker 的第一行的下一行，没有时为空串。
+QString lineAfter(const QString &log, const QString &marker)
+{
+    const QStringList contents = logContents(log);
+    for (qsizetype i = 0; i + 1 < contents.size(); ++i) {
+        if (contents.at(i).contains(marker)) return contents.at(i + 1);
+    }
+    return {};
+}
+
+// 一次检查加下载，不经代理：清单给出 file 的大小和 SHA-256，安装包按 steps 应答（steps 为空时由调用方配 /dl/）。
+// 结束时点取消、关掉提示框，并删掉还留着的安装包文件，不在 %TEMP% 留痕迹。
+class PackageRun final
+{
+public:
+    PackageRun(const QByteArray &file, const QList<FileStep> &steps) : m_service(QStringLiteral("0.2.0"))
+    {
+        closeUpdateNotices();
+        setLoopbackUpdateOrigin(QUrl(m_server.origin()));
+        const QString origin = m_server.origin();
+        const QJsonObject overrides{
+            {QStringLiteral("version"), QStringLiteral("0.3.0")},
+            {QStringLiteral("download"),
+             downloadObject({{QStringLiteral("url"), origin + QStringLiteral("dl/pkg.zip")},
+                             {QStringLiteral("size"), int(file.size())},
+                             {QStringLiteral("sha256"), QString::fromLatin1(sha256(file).toHex())}})}};
+        m_server.route(QStringLiteral("/direct/"), 200, manifestJson(overrides));
+        if (!steps.isEmpty()) m_server.routeFile(QStringLiteral("/dl/"), file, steps);
+        m_service.setAcceptUpdatesWithoutPrompt(true);
+        m_logStart = updateLogSize();
+    }
+    ~PackageRun()
+    {
+        cancelDownloadDialog();
+        closeUpdateNotices();
+        clearLoopbackUpdateOrigin();
+        QFile::remove(packagePath() + QStringLiteral(".part"));
+        QFile::remove(packagePath());
+    }
+    PackageRun(const PackageRun &) = delete;
+    PackageRun &operator=(const PackageRun &) = delete;
+
+    bool start()
+    {
+        UpdateProxy none;
+        none.mode = UpdateProxy::Mode::None;
+        QSignalSpy done(&m_service, &UpdateService::checkCompleted);
+        m_service.checkForUpdates(UpdateSources::direct(QUrl(m_server.origin() + QStringLiteral("direct/stable.json"))),
+                                  UpdateService::CheckMode::Automatic, none);
+        return done.wait(15000) && done.first().first().toString() == QStringLiteral("发现新版本 0.3.0");
+    }
+    QString log() const { return updateLogSince(m_logStart); }
+    QList<QByteArray> ranges() const { return m_server.rangesFor(QStringLiteral("/dl/")); }
+    FakeHttpServer &server() { return m_server; }
+
+private:
+    FakeHttpServer m_server;
+    UpdateService m_service;
+    qint64 m_logStart = 0;
+};
+
+FileStep cutAfter(qint64 bytes)
+{
+    FileStep step;
+    step.cut = bytes;
+    return step;
+}
+
+} // namespace
+
+// 安装包请求发出后服务器一直不应答：卡住计时从这次尝试开始就在走，不只在两段正文之间。
+void UpdateManifestTest::stallBeforeResponseLogsStall()
+{
+    const QuietUpdateOutput quiet;
+    PackageRun run(randomBytes(4096, 31), {});
+    QVERIFY(run.server().isListening());
+    run.server().routeHang(QStringLiteral("/dl/"));
+    QVERIFY(run.start());
+    QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after")), qPrintable(run.log()), 25000);
+    const QString log = run.log();
+    const QStringList lines = logContents(log);
+    QVERIFY2(log.contains(QStringLiteral("stall abort")), qPrintable(log));
+    QVERIFY2(lines.contains(QStringLiteral("stalled package aborted")), qPrintable(log));
+    QVERIFY2(!log.contains(QStringLiteral("stalled package HTTP")), qPrintable(log));
+    QVERIFY2(log.contains(QStringLiteral("retry 2/4 after stall")), qPrintable(log));
+}
+
+// 一次尝试中途断了，.part 留着；下一次带 Range: bytes=N- 接着下，拼出的文件校验通过。
+void UpdateManifestTest::interruptedDownloadResumesFromOffset()
+{
+    const QuietUpdateOutput quiet;
+    QVERIFY(noUpdaterBesideTests());
+    const QByteArray file = randomBytes(200 * 1024, 21);
+    constexpr qint64 n = 70001;
+    const QByteArray range = "bytes=" + QByteArray::number(n) + '-';
+    const QString missing = QStringLiteral("updater script missing");
+
+    struct Row {
+        const char *name;
+        FileStep first;
+        QString failure; // 第 1 次失败的那一行
+        QString retry;   // 重试行，累计数是 N
+    };
+    FileStep noLength = cutAfter(n);
+    noLength.withLength = false;
+    FileStep stalled = cutAfter(n);
+    stalled.holdOpen = true;
+    const QList<Row> rows{
+        // 声明了完整长度，发到 N 就断开。
+        {"closed", cutAfter(n), QStringLiteral("package HTTP 200 connection closed before the body was complete"),
+         QStringLiteral("retry 2/4 after error received %1").arg(n)},
+        // 不给长度，发到 N 就断开：PackageDownload 报成功，但累计数不够清单大小，同样算断开。
+        {"no length", noLength, QStringLiteral("package HTTP 200 connection closed before the body was complete"),
+         QStringLiteral("retry 2/4 after error received %1").arg(n)},
+        // 发到 N 就不动了：卡住被中断，.part 同样留着。
+        {"stalled", stalled, QStringLiteral("stalled package HTTP 200 aborted"),
+         QStringLiteral("retry 2/4 after stall received %1").arg(n)},
+    };
+    for (const Row &row : rows) {
+        PackageRun run(file, {row.first, FileStep()});
+        QVERIFY2(run.start(), row.name);
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(missing), qPrintable(run.log()), 25000);
+        const QString log = QString::fromLatin1(row.name) + QLatin1Char('\n') + run.log();
+        QCOMPARE(run.ranges(), (QList<QByteArray>{QByteArray(), range}));
+        QVERIFY2(log.contains(row.failure), qPrintable(log));
+        QVERIFY2(log.contains(row.retry), qPrintable(log));
+        QVERIFY2(lineAfter(log, QStringLiteral("download attempt 2/4 ")) == QStringLiteral("download resume from %1").arg(n),
+                 qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("response HTTP 206 ")), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("download body received %1").arg(file.size())), qPrintable(log));
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+    }
+
+    // 上一次已经收全（声明的长度比文件长，收完文件后连接断开）：下一次不再请求，直接校验通过。
+    {
+        FileStep longer;
+        longer.extraLength = 100;
+        PackageRun run(file, {longer});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(missing), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        QCOMPARE(run.ranges(), QList<QByteArray>{QByteArray()});
+        QVERIFY2(log.contains(QStringLiteral("retry 2/4 after error received %1").arg(file.size())), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("download attempt 2/4 ")), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("download resume from")), qPrintable(log));
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+    }
+
+    // .part 比清单大小还大（只可能是别处写的）：丢掉，这一次从 0 开始，不带 Range。
+    {
+        PackageRun run(file, {cutAfter(n), FileStep()});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
+                                  10000);
+        QFile part(packagePath() + QStringLiteral(".part"));
+        QVERIFY(part.open(QIODevice::WriteOnly));
+        QCOMPARE(part.write(QByteArray(file.size() + 10, 'p')), qint64(file.size() + 10));
+        part.close();
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(missing), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        QCOMPARE(run.ranges(), (QList<QByteArray>{QByteArray(), QByteArray()}));
+        QVERIFY2(!log.contains(QStringLiteral("download resume from")), qPrintable(log));
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+    }
+}
+
+// 服务器不支持续传或回了对不上的范围：文件不会被拼坏，从头重下后校验通过。
+void UpdateManifestTest::resumeFallsBackToFullDownload()
+{
+    const QuietUpdateOutput quiet;
+    QVERIFY(noUpdaterBesideTests());
+    const QByteArray file = randomBytes(200 * 1024, 22);
+    constexpr qint64 n = 70001;
+    const QByteArray range = "bytes=" + QByteArray::number(n) + '-';
+    const QString mismatch = QStringLiteral("download resume mismatch, restarting from 0");
+
+    struct Row {
+        const char *name;
+        FakeHttpServer::Resume resume;
+        QStringList lines;         // 日志里依次出现的行
+        QList<QByteArray> ranges; // 各次安装包请求带的 Range
+    };
+    const QList<Row> rows{
+        // 忽略 Range 回 200 全文：清空 .part 从头写，累计数从 0 算，文件不是前缀重复的。
+        {"ignores Range", FakeHttpServer::Resume::Ignore,
+         {QStringLiteral("download resume from %1").arg(n), QStringLiteral("response HTTP 200 "),
+          QStringLiteral("download resume refused (HTTP 200), restarting from 0"),
+          QStringLiteral("download body received %1").arg(file.size())},
+         {QByteArray(), range}},
+        // 206 但起点不是 N：这一次失败，删掉 .part，下一次不带 Range。
+        {"wrong start", FakeHttpServer::Resume::WrongStart,
+         {QStringLiteral("package HTTP 206 malformed response"), mismatch, QStringLiteral("retry 3/4 after error")},
+         {QByteArray(), range, QByteArray()}},
+        // 206 但总长不是清单大小。
+        {"wrong total", FakeHttpServer::Resume::WrongTotal,
+         {QStringLiteral("response HTTP 206 "), QStringLiteral("package HTTP 206 "), mismatch,
+          QStringLiteral("retry 3/4 after error")},
+         {QByteArray(), range, QByteArray()}},
+        // 416。
+        {"416", FakeHttpServer::Resume::Unsatisfiable,
+         {QStringLiteral("package HTTP 416 unexpected HTTP status"), mismatch, QStringLiteral("retry 3/4 after error")},
+         {QByteArray(), range, QByteArray()}},
+    };
+    for (const Row &row : rows) {
+        FileStep second;
+        second.resume = row.resume;
+        PackageRun run(file, {cutAfter(n), second, FileStep()});
+        QVERIFY2(run.start(), row.name);
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("updater script missing")), qPrintable(run.log()),
+                                  15000);
+        const QString log = QString::fromLatin1(row.name) + QLatin1Char('\n') + run.log();
+        QVERIFY2(run.ranges() == row.ranges, qPrintable(log));
+        const QStringList contents = logContents(log);
+        qsizetype at = 0;
+        for (const QString &line : row.lines) {
+            while (at < contents.size() && !contents.at(at).startsWith(line)) ++at;
+            QVERIFY2(at < contents.size(), qPrintable(line + QLatin1Char('\n') + log));
+            ++at;
+        }
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("SHA-256 mismatch")), qPrintable(log));
+    }
+}
+
+// 续传拼出的文件 SHA-256 不对：.part 与安装包都被删，下一次请求不带 Range，从头下完校验通过。
+void UpdateManifestTest::mismatchAfterResumeRestartsFromZero()
+{
+    const QuietUpdateOutput quiet;
+    QVERIFY(noUpdaterBesideTests());
+    const QByteArray file = randomBytes(200 * 1024, 23);
+    constexpr qint64 n = 70001;
+    FileStep foreign; // 范围对得上，内容却是另一个文件的
+    foreign.content = randomBytes(file.size(), 24);
+    PackageRun run(file, {cutAfter(n), foreign, FileStep()});
+    QVERIFY(run.start());
+    QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 3/4 after mismatch")), qPrintable(run.log()),
+                              10000);
+    const QStringList leftovers = packageLeftovers(QStringLiteral("0.3.0"));
+    QVERIFY2(leftovers.isEmpty(), qPrintable(leftovers.join(QLatin1Char(' '))));
+    QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("updater script missing")), qPrintable(run.log()),
+                              10000);
+    const QString log = run.log();
+    QCOMPARE(run.ranges(), (QList<QByteArray>{QByteArray(), "bytes=" + QByteArray::number(n) + '-', QByteArray()}));
+    QCOMPARE(log.count(QStringLiteral("download resume from")), 1);
+    QCOMPARE(log.count(QStringLiteral("package size or SHA-256 mismatch")), 1);
+    QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+}
+
+// 下载彻底放弃时最后一行写明尝试次数和最后一次的原因；清单取不到时记 check failed。
+void UpdateManifestTest::downloadFailureIsLogged()
+{
+    const QuietUpdateOutput quiet;
+    const QByteArray file = randomBytes(200 * 1024, 25);
+    constexpr qint64 n = 70001;
+
+    // 4 次都在正文中途断开（之后每次续传 1000 字节就断）。
+    {
+        PackageRun run(file, {cutAfter(n), cutAfter(1000)});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("下载失败。")), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        QVERIFY2(log.contains(QStringLiteral("retry 4/4 after error received %1").arg(n + 2000)), qPrintable(log));
+        QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (error)"), qPrintable(log));
+        QCOMPARE(log.count(QStringLiteral("download failed after")), 1);
+    }
+    // 4 次都校验不过。
+    {
+        FileStep foreign;
+        foreign.content = randomBytes(file.size(), 26);
+        PackageRun run(file, {foreign});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("更新文件不完整，已取消安装。")), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        QCOMPARE(log.count(QStringLiteral("package size or SHA-256 mismatch")), 4);
+        QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (mismatch)"),
+                 qPrintable(log));
+    }
+    // 4 次都跳到不允许的地址。
+    {
+        ScriptedServer elsewhere;
+        QVERIFY(elsewhere.isListening());
+        PackageRun run(file, {});
+        run.server().routeRedirect(QStringLiteral("/dl/"), elsewhere.url(QStringLiteral("/pkg.zip")).toEncoded());
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("下载失败。")), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (disallowed URL)"),
+                 qPrintable(log));
+        QCOMPARE(elsewhere.connectionCount(), 0);
+    }
+    // 清单取不到（404）。
+    {
+        FakeHttpServer server;
+        QVERIFY(server.isListening());
+        setLoopbackUpdateOrigin(QUrl(server.origin()));
+        const qint64 logStart = updateLogSize();
+        UpdateService service(QStringLiteral("0.2.0"));
+        QSignalSpy done(&service, &UpdateService::checkCompleted);
+        UpdateProxy none;
+        none.mode = UpdateProxy::Mode::None;
+        service.checkForUpdates(UpdateSources::direct(QUrl(server.origin() + QStringLiteral("direct/stable.json"))),
+                                UpdateService::CheckMode::Automatic, none);
+        QVERIFY(done.wait(15000));
+        QCOMPARE(done.first().first().toString(), QStringLiteral("检查更新失败"));
+        const QString log = updateLogSince(logStart);
+        QVERIFY2(lastLine(log) == QStringLiteral("check failed"), qPrintable(log));
+        QCOMPARE(log.count(QStringLiteral("check failed")), 1);
+        clearLoopbackUpdateOrigin();
+    }
+}
+
+// 成功、最终失败、下载中取消、重试间隔里取消、校验不过之后，磁盘上都不留 .part；
+// 开始下载时留着的旧 .part 和旧安装包被删掉，第 1 次请求不带 Range。连接出错后 .part 留着等续传。
+void UpdateManifestTest::partialFileNeverOutlivesTheDownload()
+{
+    const QuietUpdateOutput quiet;
+    QVERIFY(noUpdaterBesideTests());
+    const QByteArray file = randomBytes(200 * 1024, 27);
+    constexpr qint64 n = 70001;
+    const QString version = QStringLiteral("0.3.0");
+
+    // 旧的 .part 与安装包：开始下载时删掉，从 0 下，成功后（改名成安装包）不留 .part。
+    {
+        PackageRun run(file, {FileStep()});
+        QVERIFY(QDir().mkpath(QFileInfo(packagePath()).absolutePath()));
+        for (const QString &path : {packagePath() + QStringLiteral(".part"), packagePath()}) {
+            QFile stale(path);
+            QVERIFY(stale.open(QIODevice::WriteOnly));
+            QCOMPARE(stale.write(QByteArray(5000, 's')), qint64(5000));
+        }
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("updater script missing")), qPrintable(run.log()),
+                                  10000);
+        const QString log = run.log();
+        QCOMPARE(run.ranges(), QList<QByteArray>{QByteArray()});
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+        QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
+    }
+    // 旧的 .part 被别的句柄占着、删不掉：不接着旧内容下，按无法保存处理，一个安装包请求都不发。
+    {
+        PackageRun run(file, {FileStep()});
+        QVERIFY(QDir().mkpath(QFileInfo(packagePath()).absolutePath()));
+        {
+            QFile held(packagePath() + QStringLiteral(".part")); // Qt 打开文件时不允许别人删除
+            QVERIFY(held.open(QIODevice::WriteOnly));
+            QCOMPARE(held.write(QByteArray(5000, 's')), qint64(5000));
+            QVERIFY(held.flush());
+            QVERIFY(run.start());
+            QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("无法保存更新文件。")), qPrintable(run.log()), 5000);
+        }
+        QTest::qWait(300); // 真有请求发出的话，回环上早就到了
+        QVERIFY(run.ranges().isEmpty());
+    }
+    // 收全后改名不成（.part 被别的句柄占着）：按写盘失败处理，不校验、不启动更新器，也不再重试。
+    {
+        FileStep longer; // 声明的长度更长：收完文件连接就断，下一次 .part 已经收全，直接改名
+        longer.extraLength = 100;
+        PackageRun run(file, {longer});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
+                                  10000);
+        QFile held(packagePath() + QStringLiteral(".part"));
+        QVERIFY(held.open(QIODevice::ReadOnly));
+        QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("无法保存更新文件。")), qPrintable(run.log()), 5000);
+        held.close();
+        const QString log = run.log();
+        QVERIFY2(!log.contains(QStringLiteral("package verify")), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("download failed after")), qPrintable(log));
+        QVERIFY2(!QFileInfo::exists(packagePath()), qPrintable(log));
+    }
+    // 4 次都失败：每次都接着上一次的 .part 续传，最后删掉。
+    {
+        PackageRun run(file, {cutAfter(n), cutAfter(1000)});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("下载失败。")), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        QCOMPARE(log.count(QStringLiteral("download resume from")), 3);
+        QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
+    }
+    // 收正文时取消。
+    {
+        FileStep hold = cutAfter(n);
+        hold.holdOpen = true;
+        PackageRun run(file, {hold});
+        QVERIFY(run.start());
+        QTRY_COMPARE_WITH_TIMEOUT(partSize(), n, 10000);
+        cancelDownloadDialog();
+        QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
+        QVERIFY2(run.log().contains(QStringLiteral("download canceled received %1").arg(n)), qPrintable(run.log()));
+    }
+    // 连接出错后 .part 留着；在重试间隔里取消就删掉，也不再发下一次请求。
+    {
+        PackageRun run(file, {cutAfter(n), FileStep()});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
+                                  10000);
+        QCOMPARE(partSize(), n);
+        cancelDownloadDialog();
+        QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
+        QTest::qWait(800); // 越过 400 ms 的重试间隔
+        QCOMPARE(run.ranges().size(), 1);
+        QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
+    }
+    // 校验不过：安装包和 .part 都删掉，下一次从头下。
+    {
+        FileStep foreign;
+        foreign.content = randomBytes(file.size(), 28);
+        PackageRun run(file, {foreign});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after mismatch")), qPrintable(run.log()),
+                                  10000);
+        QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
     }
 }
 

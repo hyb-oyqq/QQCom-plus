@@ -22,7 +22,6 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QProgressDialog>
-#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QStringList>
@@ -34,8 +33,8 @@
 
 namespace {
 
-// 清单检查必须很快结束。下载连续 10 秒没有新字节就视为断流：不依赖下载主机支持 Range，
-// 直接丢掉已下内容并从头再试。次数用尽才向用户报失败。
+// 清单检查必须很快结束。下载连续 10 秒没有新字节就视为断流，中断这一次再试：已收到的部分留在 .part 里，
+// 下一次带 Range 接着下，服务器不支持续传时从头下。次数用尽才向用户报失败。
 constexpr int ManifestTimeoutMs = 10 * 1000;
 constexpr int AutoDirectManifestTimeoutMs = 5 * 1000;
 constexpr int DownloadStallMs = 10 * 1000;
@@ -346,6 +345,7 @@ bool UpdateService::tryManifestFallback()
 
 void UpdateService::failCheck()
 {
+    logUpdateProblem(QStringLiteral("check failed"));
     const bool automatic = m_mode == CheckMode::Automatic;
     fail(automatic ? tr("检查更新失败") : tr("检查更新失败。"), automatic);
     emit checkCompleted(tr("检查更新失败"));
@@ -642,6 +642,16 @@ void UpdateService::startDownload(const UpdateOffer &offer)
         return;
     }
     m_downloadPath = root + QStringLiteral("/QQCom-plus-%1-win64.zip").arg(offer.version);
+    // 以前留下的 .part 和安装包都不沿用，这一次下载从 0 开始。删不掉（被别的程序占着）就没法从 0 开始，
+    // 按无法保存处理，不接着旧内容下。
+    m_partFile.close();
+    m_partFile.setFileName(partPath());
+    const auto stuck = [](const QString &path) { return QFile::exists(path) && !QFile::remove(path); };
+    if (stuck(partPath()) || stuck(m_downloadPath)) {
+        fail(tr("无法保存更新文件。"));
+        return;
+    }
+    m_bytesReceived = 0;
     m_expectedSize = offer.size;
     m_expectedSha256 = offer.sha256;
     m_offer = offer;
@@ -708,7 +718,9 @@ void UpdateService::beginDownloadAttempt()
     m_downloadWriteFailed = false;
     m_downloadOversize = false;
     m_stallAborted = false;
-    m_bytesReceived = 0;
+    m_resumeMismatch = false;
+    m_lengthDeclared = false;
+    m_resumeFrom = 0;
     m_nextProgressLog = 0;
     m_lastByteMs = QDateTime::currentMSecsSinceEpoch();
     // 安装包走哪条线路跟着清单的取得方式；重试时前缀变了就提示一次。
@@ -728,6 +740,20 @@ void UpdateService::beginDownloadAttempt()
                          .arg(m_downloadAttempt)
                          .arg(DownloadMaxAttempts)
                          .arg(safeUrl(packageUrl)));
+    // 前几次尝试留在 .part 里的字节从这里接着下。比清单大小还大就不是这个安装包，丢掉从 0 下。
+    qint64 resumeFrom = QFileInfo(partPath()).size();
+    if (resumeFrom > m_expectedSize) {
+        QFile::remove(partPath());
+        resumeFrom = 0;
+    }
+    m_bytesReceived = resumeFrom;
+    if (resumeFrom == m_expectedSize) {
+        // 上一次收全了才出错（例如应答声明的长度更长）：不再请求，直接改名并校验。
+        noteDownloadBytes(resumeFrom, m_expectedSize);
+        updateDownloadProgress(resumeFrom, m_expectedSize);
+        completeDownload();
+        return;
+    }
     // 接上镜像前缀后的地址同样要过白名单。不合格就算这一次失败，走同样的重试与失败路径，不发请求。
     if (!isAllowedUpdateUrl(packageUrl)) {
         logUpdateProblem(QStringLiteral("package URL is not an allowed update URL"));
@@ -735,19 +761,19 @@ void UpdateService::beginDownloadAttempt()
             scheduleDownloadRetry(QStringLiteral("disallowed URL"));
             return;
         }
-        closeDownloadProgress();
-        fail(tr("下载失败。"));
+        giveUpDownload(QStringLiteral("disallowed URL"), tr("下载失败。"));
         return;
     }
-    QFile::remove(m_downloadPath);
-
-    m_downloadFile = new QSaveFile(m_downloadPath, this);
-    if (!m_downloadFile->open(QIODevice::WriteOnly)) {
+    // 续传不带 If-Range，换了线路也照样接着下：最后由大小和 SHA-256 把关，对不上就从 0 重下。
+    if (resumeFrom > 0)
+        logUpdateProblem(QStringLiteral("download resume from %1").arg(resumeFrom));
+    if (!openPartFile(resumeFrom > 0)) {
         discardDownload();
         closeDownloadProgress();
         fail(tr("无法保存更新文件。"));
         return;
     }
+    m_resumeFrom = resumeFrom;
 
     // 每次尝试一个新的 PackageDownload。各个槽只认当前这一个，上一次尝试的对象发来什么都不管。
     auto *download = new PackageDownload(this);
@@ -756,20 +782,45 @@ void UpdateService::beginDownloadAttempt()
         if (download != m_download) return;
         logUpdateProblem(QStringLiteral("redirect %1").arg(safeUrl(url)));
     });
-    connect(download, &PackageDownload::responseStarted, this, [this, download](int httpStatus) {
+    // 最终应答的应答头收完时（第一段正文之前）决定续传是否被接受，之后才写正文。
+    connect(download, &PackageDownload::responseStarted, this,
+            [this, download](int httpStatus, qint64, qint64 totalSize) {
         if (download != m_download) return;
         logUpdateProblem(QStringLiteral("response HTTP %1 %2").arg(httpStatus).arg(safeUrl(download->url())));
+        // 200 带了长度时，PackageDownload 收够这么多才报成功：比清单小就是别的文件，交给校验，不当成断开。
+        m_lengthDeclared = httpStatus == 200 && totalSize >= 0;
+        if (m_resumeFrom <= 0) return;
+        if (httpStatus == 206) {
+            // 起点和到结尾 PackageDownload 已经核对过；总长不是清单大小时 .part 对不上这个文件。
+            if (totalSize != m_expectedSize) {
+                m_resumeMismatch = true;
+                download->abort();
+            }
+            return;
+        }
+        if (httpStatus != 200) return;
+        // 服务器不支持续传，整份重发：清空 .part 从头写，累计数从 0 算。
+        logUpdateProblem(QStringLiteral("download resume refused (HTTP %1), restarting from 0").arg(httpStatus));
+        if (!openPartFile(false)) {
+            m_downloadWriteFailed = true;
+            download->abort();
+            return;
+        }
+        m_nextProgressLog = 0;
+        noteDownloadBytes(0, m_expectedSize);
+        updateDownloadProgress(0, m_expectedSize);
     });
     connect(download, &PackageDownload::bodyReceived, this, [this, download](const QByteArray &chunk) {
-        if (download != m_download || !m_downloadFile) return;
+        if (download != m_download || !m_partFile.isOpen()) return;
         // 正文比清单给的大小还长就不是这个安装包：这一段不写，马上中断，对方再多发也占不了磁盘。
+        // 累计数从 .part 已有的字节算起，续传时也一样。
         const qint64 received = m_bytesReceived + chunk.size();
         if (received > m_expectedSize) {
             m_downloadOversize = true;
             download->abort();
             return;
         }
-        if (m_downloadFile->write(chunk) != chunk.size()) {
+        if (m_partFile.write(chunk) != chunk.size()) {
             m_downloadWriteFailed = true;
             download->abort();
             return;
@@ -789,6 +840,7 @@ void UpdateService::beginDownloadAttempt()
     PackageDownload::Request request;
     request.url = packageUrl;
     request.userAgent = QStringLiteral("QQCom-plus/%1").arg(m_currentVersion).toUtf8();
+    request.resumeFrom = m_resumeFrom;
     // 沿用这次检查开始时的代理设置，每建一条连接（含跳转）决定一次。自定义代理连不上就失败，不改为直连。
     request.proxyFor = [proxy = m_networkProxy](const QUrl &url) { return socketProxyFor(proxy, url); };
     request.urlAllowed = isAllowedUpdateUrl;
@@ -801,8 +853,8 @@ void UpdateService::beginDownloadAttempt()
         connect(m_watchTimer, &QTimer::timeout, this, &UpdateService::logDownloadWatch);
     }
     m_watchTimer->start();
-    noteDownloadBytes(0, m_expectedSize);
-    updateDownloadProgress(0, m_expectedSize);
+    noteDownloadBytes(m_resumeFrom, m_expectedSize);
+    updateDownloadProgress(m_resumeFrom, m_expectedSize);
     m_progress->show();
     m_progress->raise();
 }
@@ -890,6 +942,8 @@ void UpdateService::updateDownloadProgress(qint64 received, qint64 total)
 void UpdateService::finishDownload(PackageDownload *download, bool ok, const QString &error)
 {
     stopDownloadWatch();
+    // 先关掉 .part：Windows 上打开着的文件删不掉，也改不了名。
+    m_partFile.close();
     if (m_userCanceledDownload) {
         closeDownloadProgress();
         discardDownload();
@@ -905,34 +959,55 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
     // 被中断时 PackageDownload 只说 "aborted"，原因看中断前记下的标记。
     const bool stalled = std::exchange(m_stallAborted, false);
     const bool oversize = std::exchange(m_downloadOversize, false);
-    if (!ok || oversize || !isAllowedUpdateUrl(download->url())) {
-        const QString problem = oversize ? QStringLiteral("body larger than the manifest size")
-                                : ok     ? QStringLiteral("final URL is not an allowed update URL")
-                                         : error;
-        logPackageProblem(download->httpStatus(), problem, stalled);
-        discardDownload();
-        if (m_downloadAttempt < DownloadMaxAttempts) {
-            // 起始地址或跳转目标不被允许，与接上镜像前缀后的地址不被允许是同一个原因。
-            const bool disallowed = !ok && !oversize
-                                    && (error == QLatin1String("disallowed URL")
-                                        || error == QLatin1String("redirect to a disallowed URL"));
-            scheduleDownloadRetry(stalled      ? QStringLiteral("stall")
-                                  : disallowed ? QStringLiteral("disallowed URL")
-                                               : QStringLiteral("error"));
-            return;
-        }
-        closeDownloadProgress();
-        fail(tr("下载失败。"));
+    const bool rangeTotalWrong = std::exchange(m_resumeMismatch, false);
+    const bool finalUrlAllowed = isAllowedUpdateUrl(download->url());
+    // 不给长度（或分块、收到断开为止的 206）的正文提前断开时，PackageDownload 分不出正常结束和断开，
+    // 也报成功：累计数不够清单大小就按断开算。带长度的 200 已经收够声明的长度，比清单小是别的文件，交给校验。
+    const bool cutShort = ok && !m_lengthDeclared && m_bytesReceived < m_expectedSize;
+    if (ok && !oversize && !rangeTotalWrong && finalUrlAllowed && !cutShort) {
+        completeDownload();
         return;
     }
-    if (!m_downloadFile || !m_downloadFile->commit()) {
+    const int httpStatus = download->httpStatus();
+    const QString problem = oversize           ? QStringLiteral("body larger than the manifest size")
+                            : rangeTotalWrong  ? QStringLiteral("content range total is not the manifest size")
+                            : !ok              ? error
+                            : !finalUrlAllowed ? QStringLiteral("final URL is not an allowed update URL")
+                                               : QStringLiteral("connection closed before the body was complete");
+    logPackageProblem(httpStatus, problem, stalled);
+    // 卡住、连接出错、地址不被允许、正文没收全时 .part 留着，下一次接着下。续传的范围对不上（206 的范围
+    // 不合格或总长不对、416）说明 .part 与服务器上的文件对不上；正文超长或最终地址不被允许说明来源不对，
+    // 已收的部分也不可信。这几种都删掉 .part，下一次从 0 下。
+    const bool resumeMismatch =
+        m_resumeFrom > 0
+        && (rangeTotalWrong
+            || (!ok && (httpStatus == 416 || (httpStatus == 206 && error == PackageDownload::MalformedResponse))));
+    if (resumeMismatch || oversize || (ok && !finalUrlAllowed)) QFile::remove(partPath());
+    if (resumeMismatch) logUpdateProblem(QStringLiteral("download resume mismatch, restarting from 0"));
+    // 起始地址或跳转目标不被允许，与接上镜像前缀后的地址不被允许是同一个原因。
+    const bool disallowed =
+        !ok && (error == PackageDownload::DisallowedUrl || error == PackageDownload::RedirectDisallowed);
+    const QString reason = stalled      ? QStringLiteral("stall")
+                           : disallowed ? QStringLiteral("disallowed URL")
+                                        : QStringLiteral("error");
+    if (m_downloadAttempt < DownloadMaxAttempts) {
+        scheduleDownloadRetry(reason);
+        return;
+    }
+    giveUpDownload(reason, tr("下载失败。"));
+}
+
+void UpdateService::completeDownload()
+{
+    // 收全了：.part 改名为安装包再校验。改名不成按写盘失败处理。
+    m_partFile.close();
+    QFile::remove(m_downloadPath);
+    if (!QFile::rename(partPath(), m_downloadPath)) {
         discardDownload();
         closeDownloadProgress();
         fail(tr("无法保存更新文件。"));
         return;
     }
-    m_downloadFile->deleteLater();
-    m_downloadFile = nullptr;
 
     logUpdateProblem(QStringLiteral("download body received %1").arg(m_bytesReceived));
     const QString actualSha256 = fileSha256Hex(m_downloadPath);
@@ -942,20 +1017,20 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
                          .arg(QString::fromLatin1(m_expectedSha256.toHex()),
                               actualSha256.isEmpty() ? QStringLiteral("unreadable") : actualSha256));
     if (!packageFileMatches(m_downloadPath, m_expectedSize, m_expectedSha256)) {
-        QFile::remove(m_downloadPath);
+        // 安装包和 .part 都删掉：下一次从 0 下，不带 Range。
+        discardDownload();
         logUpdateProblem(QStringLiteral("package size or SHA-256 mismatch"));
         if (m_downloadAttempt < DownloadMaxAttempts) {
             scheduleDownloadRetry(QStringLiteral("mismatch"));
             return;
         }
-        closeDownloadProgress();
-        fail(tr("更新文件不完整，已取消安装。"));
+        giveUpDownload(QStringLiteral("mismatch"), tr("更新文件不完整，已取消安装。"));
         return;
     }
 
     const QString script = updaterScriptPath();
     if (script.isEmpty()) {
-        QFile::remove(m_downloadPath);
+        discardDownload();
         logUpdateProblem(QStringLiteral("updater script missing"));
         closeDownloadProgress();
         fail(tr("无法完成更新。"));
@@ -974,7 +1049,7 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
     if (!userDataOverride.isEmpty()) args << QStringLiteral("-UserDataDir") << userDataOverride;
     logUpdateProblem(QStringLiteral("package ok, starting updater"));
     if (!QProcess::startDetached(QStringLiteral("powershell.exe"), args)) {
-        QFile::remove(m_downloadPath);
+        discardDownload();
         logUpdateProblem(QStringLiteral("failed to start updater"));
         closeDownloadProgress();
         fail(tr("无法完成更新。"));
@@ -985,14 +1060,33 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
     qApp->quit();
 }
 
+void UpdateService::giveUpDownload(const QString &reason, const QString &message)
+{
+    logUpdateProblem(QStringLiteral("download failed after %1 attempts (%2)").arg(m_downloadAttempt).arg(reason));
+    discardDownload();
+    closeDownloadProgress();
+    fail(message);
+}
+
 void UpdateService::discardDownload()
 {
-    if (m_downloadFile) {
-        m_downloadFile->cancelWriting();
-        m_downloadFile->deleteLater();
-        m_downloadFile = nullptr;
-    }
-    if (!m_downloadPath.isEmpty()) QFile::remove(m_downloadPath);
+    m_partFile.close();
+    if (m_downloadPath.isEmpty()) return;
+    QFile::remove(partPath());
+    QFile::remove(m_downloadPath);
+}
+
+QString UpdateService::partPath() const
+{
+    return m_downloadPath + QStringLiteral(".part");
+}
+
+bool UpdateService::openPartFile(bool append)
+{
+    m_partFile.close();
+    // 不经缓冲：每段正文直接写进文件，写不进去在这一段的 write() 上就知道，不会拖到关闭时才发现。
+    return m_partFile.open(QIODevice::WriteOnly | QIODevice::Unbuffered
+                           | (append ? QIODevice::Append : QIODevice::Truncate));
 }
 
 void UpdateService::armStallTimer(int milliseconds)
