@@ -1,3 +1,4 @@
+#include "packagedownload.h"
 #include "updatemanifest.h"
 #include "updateroute.h"
 #include "updateservice.h"
@@ -9,8 +10,10 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
+#include <QPointer>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
@@ -18,7 +21,12 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QtEndian>
 #include <QtTest>
+
+#include <algorithm>
+#include <memory>
+#include <utility>
 
 // QCOMPARE 比较代理设置失败时打出四个字段。放在全局命名空间，QTest 经实参查找才找得到。
 char *toString(const UpdateProxy &proxy)
@@ -216,6 +224,13 @@ private slots:
     void customProxyIsMandatory();
     void noProxyIgnoresSystemProxy();
     void proxyModesConfigureNetworkManager();
+    void packageDownloadFetchesBody();
+    void bodyFramingVariants();
+    void prematureCloseIsAnError();
+    void redirectsAreFollowedSafely();
+    void statusAndHeaderErrors();
+    void abortStopsEverything();
+    void packageDownloadWorksThroughProxies();
 
 private:
     QTemporaryDir m_logDir;
@@ -1538,6 +1553,970 @@ void UpdateManifestTest::proxyModesConfigureNetworkManager()
         QVERIFY(manager.proxyFactory() == nullptr);
         QCOMPARE(current.mode, UpdateProxy::Mode::None);
     }
+}
+
+namespace {
+
+QByteArray randomBytes(qsizetype size, quint32 seed)
+{
+    QByteArray bytes(size, Qt::Uninitialized);
+    QRandomGenerator generator(seed);
+    generator.fillRange(reinterpret_cast<quint32 *>(bytes.data()), size / qsizetype(sizeof(quint32)));
+    return bytes;
+}
+
+QByteArray sha256(const QByteArray &bytes)
+{
+    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+}
+
+// 状态行加若干头部行，以空行结尾。
+QByteArray responseHead(const QByteArray &statusLine, const QList<QByteArray> &fields = {})
+{
+    QByteArray head = statusLine + "\r\n";
+    for (const QByteArray &field : fields) head += field + "\r\n";
+    return head + "\r\n";
+}
+
+// 请求头拆成行（去掉行尾和结尾的空行）：第一项是请求行，其余排好序，比较时不看头部的先后。
+QList<QByteArray> requestLines(const QByteArray &head)
+{
+    QList<QByteArray> lines = head.split('\n');
+    for (QByteArray &line : lines) {
+        if (line.endsWith('\r')) line.chop(1);
+    }
+    while (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
+    if (lines.size() > 1) std::sort(lines.begin() + 1, lines.end());
+    return lines;
+}
+
+// 仅测试用的回环服务：每条连接收完请求头就按剧本应答，并记下请求头。第 i 条连接用第 i 个剧本，
+// 剧本不够时用最后一个。剧本是若干段字节：逐字节的段每次只写一个字节，上一个字节交给系统后才写下一个，
+// 让客户端分很多次收到；写完按 closeAfter 断开或保持连接。
+class ScriptedServer final : public QObject
+{
+public:
+    struct Segment {
+        QByteArray bytes;
+        bool bytewise = false;
+    };
+    struct Script {
+        QList<Segment> segments;
+        bool closeAfter = true;
+    };
+
+    ScriptedServer()
+    {
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) serve(socket);
+        });
+        m_listening = m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    bool isListening() const { return m_listening; }
+    quint16 port() const { return m_server.serverPort(); }
+    QUrl url(const QString &path) const { return QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(port()).arg(path)); }
+    void setScripts(const QList<Script> &scripts) { m_scripts = scripts; }
+    // 不等请求头，收到第一批字节就应答：TLS 握手的第一条消息不是 HTTP 请求。
+    void answerFirstBytes() { m_answerFirstBytes = true; }
+    int connectionCount() const { return m_connections; }
+    int closedCount() const { return m_closed; }
+    QList<QByteArray> requestHeads() const { return m_heads; }
+    // 往还开着的连接上接着写。
+    void sendToOpen(const QByteArray &bytes)
+    {
+        for (const QPointer<QTcpSocket> &socket : std::as_const(m_open)) {
+            if (socket && socket->state() == QAbstractSocket::ConnectedState) socket->write(bytes);
+        }
+    }
+
+private:
+    void serve(QTcpSocket *socket)
+    {
+        const Script script = m_scripts.isEmpty() ? Script() : m_scripts.at(qMin(m_connections, m_scripts.size() - 1));
+        ++m_connections;
+        m_open << socket;
+        connect(socket, &QTcpSocket::disconnected, socket, [this, socket] {
+            ++m_closed;
+            socket->deleteLater();
+        });
+        auto pending = std::make_shared<QByteArray>();
+        auto answered = std::make_shared<bool>(false);
+        connect(socket, &QTcpSocket::readyRead, socket, [this, socket, script, pending, answered] {
+            *pending += socket->readAll();
+            if (*answered) return;
+            const qsizetype end = pending->indexOf("\r\n\r\n");
+            if (end < 0 && !m_answerFirstBytes) return;
+            *answered = true;
+            m_heads << (end < 0 ? *pending : pending->left(end + 4));
+            play(socket, script);
+        });
+    }
+
+    static void play(QTcpSocket *socket, const Script &script)
+    {
+        auto writes = std::make_shared<QList<QByteArray>>();
+        for (const Segment &segment : script.segments) {
+            if (!segment.bytewise) {
+                if (!segment.bytes.isEmpty()) *writes << segment.bytes;
+                continue;
+            }
+            for (const char byte : segment.bytes) *writes << QByteArray(1, byte);
+        }
+        const bool closeAfter = script.closeAfter;
+        const auto next = [socket, writes, closeAfter] {
+            if (socket->bytesToWrite() > 0) return;
+            if (!writes->isEmpty()) socket->write(writes->takeFirst());
+            else if (closeAfter) socket->disconnectFromHost();
+        };
+        connect(socket, &QTcpSocket::bytesWritten, socket, next);
+        next();
+    }
+
+    QList<Script> m_scripts;
+    QList<QPointer<QTcpSocket>> m_open;
+    QList<QByteArray> m_heads;
+    int m_connections = 0;
+    int m_closed = 0;
+    bool m_answerFirstBytes = false;
+    bool m_listening = false;
+    QTcpServer m_server; // 放最后、最先销毁：连接随它关闭时，上面记录用的字段都还在
+};
+
+ScriptedServer::Script reply(const QByteArray &bytes, bool closeAfter = true)
+{
+    ScriptedServer::Script script;
+    script.segments.append({bytes, false});
+    script.closeAfter = closeAfter;
+    return script;
+}
+
+// 把 body 编成分块传输，块长依次取 sizes 循环。单数号块的块头用大写十六进制并带扩展；
+// 前 4 块的块头和块尾 CRLF、结尾的空块和尾部头都逐字节写出，块头要分多次才收得全。
+QList<ScriptedServer::Segment> chunkedSegments(const QByteArray &body)
+{
+    const QList<qsizetype> sizes{1, 8000, 65543, 100000};
+    QList<ScriptedServer::Segment> segments;
+    qsizetype pos = 0;
+    for (int index = 0; pos < body.size(); ++index) {
+        const qsizetype size = qMin(sizes.at(index % sizes.size()), body.size() - pos);
+        QByteArray header = QByteArray::number(size, 16);
+        if (index % 2) header = header.toUpper() + ";name=value";
+        const bool split = index < 4;
+        segments.append({header + "\r\n", split});
+        segments.append({body.mid(pos, size), false});
+        segments.append({"\r\n", split});
+        pos += size;
+    }
+    segments.append({"0\r\nX-Trailer: yes\r\n\r\n", true});
+    return segments;
+}
+
+// 记下一次下载发出的全部信号：成功记 "ok"，失败记 "error: <文字>"。
+// 连接挂在 context 上，记录对象先销毁时不会再被调用。
+struct DownloadRecorder {
+    QByteArray body;
+    QList<qsizetype> chunkSizes;
+    QStringList started; // "<状态码> <rangeStart> <totalSize>"
+    QList<QUrl> redirects;
+    QStringList finishes;
+    QObject context;
+
+    explicit DownloadRecorder(PackageDownload *download)
+    {
+        QObject::connect(download, &PackageDownload::bodyReceived, &context, [this](const QByteArray &chunk) {
+            body += chunk;
+            chunkSizes << chunk.size();
+        });
+        QObject::connect(download, &PackageDownload::responseStarted, &context,
+                         [this](int status, qint64 rangeStart, qint64 totalSize) {
+                             started << QStringLiteral("%1 %2 %3").arg(status).arg(rangeStart).arg(totalSize);
+                         });
+        QObject::connect(download, &PackageDownload::redirected, &context,
+                         [this](const QUrl &url) { redirects << url; });
+        QObject::connect(download, &PackageDownload::finished, &context, [this](bool ok, const QString &error) {
+            finishes << (ok && error.isEmpty() ? QStringLiteral("ok")
+                                               : (ok ? QStringLiteral("ok: ") : QStringLiteral("error: ")) + error);
+        });
+    }
+
+    bool done() const { return !finishes.isEmpty(); }
+    // 正文的前 bytes 字节分几次交出。
+    int piecesCovering(qsizetype bytes) const
+    {
+        int pieces = 0;
+        for (qsizetype covered = 0; covered < bytes && pieces < chunkSizes.size(); ++pieces)
+            covered += chunkSizes.at(pieces);
+        return pieces;
+    }
+    bool failedWithText() const
+    {
+        return finishes.size() == 1 && finishes.first().startsWith(QLatin1String("error: "))
+            && finishes.first().size() > 7;
+    }
+};
+
+PackageDownload::Request loopbackRequest(const QUrl &url)
+{
+    PackageDownload::Request request;
+    request.url = url;
+    request.userAgent = QByteArrayLiteral("QQCom-plus-test/1.0");
+    request.proxyFor = [](const QUrl &) { return QNetworkProxy(QNetworkProxy::NoProxy); };
+    request.urlAllowed = [](const QUrl &) { return true; };
+    return request;
+}
+
+// 仅测试用的回环 HTTP 代理：只认 CONNECT，记下每个请求头，回 200 后转接到 127.0.0.1:<targetPort>
+// （不管 CONNECT 写的是哪个地址）。200 的应答头分两次写，第二段和目标已经发来的数据一起写，
+// 客户端得按应答头结尾切分。
+class FakeConnectProxy final : public QObject
+{
+public:
+    explicit FakeConnectProxy(quint16 targetPort) : m_targetPort(targetPort)
+    {
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) serve(socket);
+        });
+        m_listening = m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    bool isListening() const { return m_listening; }
+    quint16 port() const { return m_server.serverPort(); }
+    QList<QByteArray> requestLines() const
+    {
+        QList<QByteArray> lines;
+        for (const QByteArray &request : m_requests) lines << request.left(request.indexOf("\r\n"));
+        return lines;
+    }
+
+private:
+    void serve(QTcpSocket *client)
+    {
+        connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
+        connect(client, &QTcpSocket::readyRead, client, [this, client] {
+            if (client->property("answered").toBool()) return; // 转接以后由 tunnel() 里的连接搬数据
+            const QByteArray head = client->property("head").toByteArray() + client->readAll();
+            const qsizetype end = head.indexOf("\r\n\r\n");
+            if (end < 0) {
+                client->setProperty("head", head);
+                return;
+            }
+            client->setProperty("answered", true);
+            m_requests << head.left(end + 4);
+            tunnel(client, head.mid(end + 4));
+        });
+    }
+
+    void tunnel(QTcpSocket *client, const QByteArray &early)
+    {
+        auto *target = new QTcpSocket(client);
+        target->setProxy(QNetworkProxy::NoProxy);
+        const auto piping = [client] { return client->property("piping").toBool(); };
+        connect(target, &QTcpSocket::connected, client, [client, target, early] {
+            client->write("HTTP/1.1 200 Conn");
+            QTimer::singleShot(20, client, [client, target, early] {
+                client->write("ection established\r\nProxy-Agent: fake\r\n\r\n" + target->readAll());
+                client->setProperty("piping", true);
+                const QByteArray pending = early + client->readAll();
+                if (target->state() != QAbstractSocket::ConnectedState) {
+                    client->disconnectFromHost();
+                    return;
+                }
+                if (!pending.isEmpty()) target->write(pending);
+            });
+        });
+        connect(client, &QTcpSocket::readyRead, target, [client, target, piping] {
+            if (piping() && target->state() == QAbstractSocket::ConnectedState) target->write(client->readAll());
+        });
+        connect(target, &QTcpSocket::readyRead, client, [client, target, piping] {
+            if (piping()) client->write(target->readAll());
+        });
+        connect(target, &QTcpSocket::disconnected, client, [client, target, piping] {
+            if (!piping()) return; // 应答头还没写完，留给上面的定时器收尾
+            client->write(target->readAll());
+            client->disconnectFromHost();
+        });
+        target->connectToHost(QHostAddress::LocalHost, m_targetPort);
+    }
+
+    quint16 m_targetPort;
+    bool m_listening = false;
+    QList<QByteArray> m_requests;
+    QTcpServer m_server; // 放最后、最先销毁，见 ScriptedServer
+};
+
+// 仅测试用的回环 SOCKS5 代理：只认「无认证」和 CONNECT，按请求里的地址连目标后双向转接，
+// 记下每个 CONNECT 的目标 "<地址>:<端口>"。
+class FakeSocks5Proxy final : public QObject
+{
+public:
+    FakeSocks5Proxy()
+    {
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) serve(socket);
+        });
+        m_listening = m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    bool isListening() const { return m_listening; }
+    quint16 port() const { return m_server.serverPort(); }
+    QStringList targets() const { return m_targets; }
+
+private:
+    enum class Stage { Greeting, Request, Connecting, Piping };
+    struct Session {
+        QByteArray pending;
+        Stage stage = Stage::Greeting;
+    };
+
+    void serve(QTcpSocket *client)
+    {
+        auto session = std::make_shared<Session>();
+        auto *target = new QTcpSocket(client);
+        target->setProxy(QNetworkProxy::NoProxy);
+        connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
+        connect(client, &QTcpSocket::readyRead, client, [this, client, target, session] {
+            session->pending += client->readAll();
+            const QByteArray &in = session->pending;
+            if (session->stage == Stage::Piping) {
+                target->write(std::exchange(session->pending, {}));
+                return;
+            }
+            if (session->stage == Stage::Greeting) {
+                if (in.size() < 2 || in.size() < 2 + quint8(in.at(1))) return;
+                if (in.at(0) != 5 || !in.mid(2, quint8(in.at(1))).contains('\0')) {
+                    client->abort();
+                    return;
+                }
+                session->pending.remove(0, 2 + quint8(in.at(1)));
+                client->write(QByteArray::fromHex("0500"));
+                session->stage = Stage::Request;
+            }
+            if (session->stage != Stage::Request || in.size() < 5) return;
+            if (in.at(0) != 5 || in.at(1) != 1 || (in.at(3) != 1 && in.at(3) != 3)) {
+                client->abort();
+                return;
+            }
+            const qsizetype portAt = in.at(3) == 1 ? 8 : 5 + quint8(in.at(4));
+            if (in.size() < portAt + 2) return;
+            const QString host = in.at(3) == 1 ? QHostAddress(qFromBigEndian<quint32>(in.constData() + 4)).toString()
+                                               : QString::fromLatin1(in.mid(5, quint8(in.at(4))));
+            const quint16 port = qFromBigEndian<quint16>(in.constData() + portAt);
+            session->pending.remove(0, portAt + 2);
+            session->stage = Stage::Connecting;
+            m_targets << QStringLiteral("%1:%2").arg(host).arg(port);
+            target->connectToHost(host, port);
+        });
+        connect(target, &QTcpSocket::connected, client, [client, target, session] {
+            client->write(QByteArray::fromHex("05000001000000000000"));
+            session->stage = Stage::Piping;
+            if (!session->pending.isEmpty()) target->write(std::exchange(session->pending, {}));
+        });
+        connect(target, &QTcpSocket::errorOccurred, client, [client, session] {
+            if (session->stage != Stage::Connecting) return;
+            client->write(QByteArray::fromHex("05050001000000000000")); // 目标拒绝连接
+            client->disconnectFromHost();
+        });
+        connect(target, &QTcpSocket::readyRead, client, [client, target] { client->write(target->readAll()); });
+        connect(target, &QTcpSocket::disconnected, client, [client, target] {
+            client->write(target->readAll());
+            client->disconnectFromHost();
+        });
+    }
+
+    bool m_listening = false;
+    QStringList m_targets;
+    QTcpServer m_server; // 放最后、最先销毁，见 ScriptedServer
+};
+
+} // namespace
+
+void UpdateManifestTest::packageDownloadFetchesBody()
+{
+    const QByteArray body = randomBytes(1024 * 1024, 20261127);
+    const QByteArray head = responseHead("HTTP/1.1 200 OK", {"Content-Length: 1048576", "Connection: close"});
+    // 一次整块写出；一次把应答头和正文开头逐字节写出，客户端分很多次收到。两次写完都不断开：收够长度就该结束。
+    for (const bool bytewise : {false, true}) {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        ScriptedServer::Script script;
+        script.segments = {{head, bytewise}, {body.left(64), bytewise}, {body.mid(64), false}};
+        script.closeAfter = false;
+        server.setScripts({script});
+        const QUrl url = server.url(QStringLiteral("/p.zip"));
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        QCOMPARE(download.httpStatus(), 0);
+        download.start(loopbackRequest(url));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.started, QStringList{QStringLiteral("200 0 1048576")});
+        QCOMPARE(record.body.size(), body.size());
+        QVERIFY(record.body == body);
+        // 逐字节写出时，正文开头的 64 字节确实分了很多次才到（应答头在它们之前，同样是逐字节到的）。
+        if (bytewise) QVERIFY2(record.piecesCovering(64) > 8, qPrintable(QString::number(record.piecesCovering(64))));
+        QCOMPARE(download.httpStatus(), 200);
+        QCOMPARE(download.url(), url);
+        QCOMPARE(server.requestHeads().size(), 1);
+        const QByteArray expected = "GET /p.zip HTTP/1.1\r\nHost: 127.0.0.1:" + QByteArray::number(server.port())
+                                    + "\r\nUser-Agent: QQCom-plus-test/1.0\r\nAccept: */*\r\n"
+                                      "Accept-Encoding: identity\r\nConnection: close\r\n\r\n";
+        QCOMPARE(requestLines(server.requestHeads().first()), requestLines(expected));
+        // 收完就断开，不等服务器先关。
+        QTRY_COMPARE_WITH_TIMEOUT(server.closedCount(), 1, 10000);
+        QCOMPARE(record.finishes.size(), 1);
+    }
+
+    // 续传：请求带 Range。
+    ScriptedServer server;
+    QVERIFY(server.isListening());
+    server.setScripts({reply(responseHead("HTTP/1.1 206 Partial Content",
+                                          {"Content-Range: bytes 4096-1048575/1048576", "Content-Length: 1044480"})
+                             + body.mid(4096))});
+    PackageDownload download;
+    DownloadRecorder record(&download);
+    PackageDownload::Request request = loopbackRequest(server.url(QStringLiteral("/p.zip")));
+    request.resumeFrom = 4096;
+    download.start(request);
+    QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+    QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+    QVERIFY(record.body == body.mid(4096));
+    QCOMPARE(server.requestHeads().size(), 1);
+    QVERIFY2(requestLines(server.requestHeads().first()).contains("Range: bytes=4096-"),
+             server.requestHeads().first().constData());
+}
+
+void UpdateManifestTest::bodyFramingVariants()
+{
+    const QByteArray body = randomBytes(1024 * 1024, 7);
+
+    // 分块传输：块头分多次到达、带扩展，结尾是空块和尾部头。写完不断开：收到空块和尾部头就该结束。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        ScriptedServer::Script script;
+        script.segments << ScriptedServer::Segment{
+            responseHead("HTTP/1.1 200 OK", {"Transfer-Encoding: chunked", "Connection: close"}), true};
+        script.segments << chunkedSegments(body);
+        script.closeAfter = false;
+        server.setScripts({script});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.started, QStringList{QStringLiteral("200 0 -1")});
+        QCOMPARE(record.body.size(), body.size());
+        QVERIFY(record.body == body);
+        QTRY_COMPARE_WITH_TIMEOUT(server.closedCount(), 1, 10000);
+    }
+
+    // 不给长度：收到对方断开为止。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Connection: close"}) + body)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.started, QStringList{QStringLiteral("200 0 -1")});
+        QVERIFY(record.body == body);
+    }
+
+    // 206：起点和总长取自 Content-Range。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(responseHead("HTTP/1.1 206 Partial Content",
+                                              {"Content-Range: bytes 4096-1048575/1048576", "Content-Length: 1044480"})
+                                 + body.mid(4096))});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(server.url(QStringLiteral("/p.zip")));
+        request.resumeFrom = 4096;
+        download.start(request);
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.started, QStringList{QStringLiteral("206 4096 1048576")});
+        QCOMPARE(download.httpStatus(), 206);
+        QVERIFY(record.body == body.mid(4096));
+    }
+
+    // HTTP/1.0 状态行；超出 Content-Length 的字节不算正文。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts(
+            {reply(responseHead("HTTP/1.0 200 OK", {"Content-Length: 1000"}) + body.left(1000) + "TRAILING GARBAGE",
+                   false)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.started, QStringList{QStringLiteral("200 0 1000")});
+        QCOMPARE(record.body, body.left(1000));
+    }
+}
+
+void UpdateManifestTest::prematureCloseIsAnError()
+{
+    const QByteArray body = randomBytes(300 * 1024, 11);
+
+    // 声明 1 MB、只发 300 KB 就断开：失败，已收到的正文恰好是那 300 KB。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Content-Length: 1048576"}) + body)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes,
+                 QStringList{QStringLiteral("error: connection closed before the body was complete")});
+        QCOMPARE(record.started, QStringList{QStringLiteral("200 0 1048576")});
+        QCOMPARE(record.body.size(), body.size());
+        QVERIFY(record.body == body);
+    }
+
+    // 分块传输在一块的中间断开。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Transfer-Encoding: chunked"}) + "10000\r\n"
+                                 + body.left(1000))});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes,
+                 QStringList{QStringLiteral("error: connection closed before the body was complete")});
+        QCOMPARE(record.body, body.left(1000));
+    }
+
+    // 分块传输在两块之间断开（还没收到结尾的空块）。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Transfer-Encoding: chunked"}) + "3e8\r\n"
+                                 + body.left(1000) + "\r\n")});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QVERIFY2(record.failedWithText(), qPrintable(record.finishes.join(QLatin1Char('|'))));
+        QCOMPARE(record.body, body.left(1000));
+    }
+
+    // 应答头没发完就断开：失败，没有 responseStarted。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply("HTTP/1.1 200 OK\r\nContent-Len")});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QVERIFY2(record.failedWithText(), qPrintable(record.finishes.join(QLatin1Char('|'))));
+        QVERIFY(record.started.isEmpty());
+        QVERIFY(record.chunkSizes.isEmpty());
+        QCOMPARE(download.httpStatus(), 0);
+    }
+}
+
+void UpdateManifestTest::redirectsAreFollowedSafely()
+{
+    const QByteArray body = randomBytes(64 * 1024, 5);
+    const QByteArray partial = responseHead("HTTP/1.1 206 Partial Content",
+                                            {"Content-Range: bytes 4096-65535/65536", "Content-Length: 61440"})
+                               + body.mid(4096);
+    const auto redirectTo = [](const QByteArray &location, const QByteArray &status = "HTTP/1.1 302 Found") {
+        // 跳转应答之后不断开：不必等服务器关就去连新地址。
+        return reply(responseHead(status, {"Location: " + location, "Content-Length: 0"}), false);
+    };
+
+    // 跳到另一个回环服务：Location 用绝对地址和省略协议的相对地址；Range 头随跳转保留，每条连接问一次代理。
+    struct Row {
+        const char *name;
+        QByteArray location; // {B} 换成第二个服务的端口
+        QByteArray status;
+    };
+    for (const Row &row : {Row{"absolute", "http://127.0.0.1:{B}/b/p.zip", "HTTP/1.1 302 Found"},
+                           Row{"network-path", "//127.0.0.1:{B}/b/p.zip", "HTTP/1.1 307 Temporary Redirect"}}) {
+        ScriptedServer first;
+        ScriptedServer second;
+        QVERIFY(first.isListening() && second.isListening());
+        first.setScripts({redirectTo(QByteArray(row.location).replace("{B}", QByteArray::number(second.port())),
+                                     row.status)});
+        second.setScripts({reply(partial)});
+        const QUrl start = first.url(QStringLiteral("/a/p.zip"));
+        const QUrl target = second.url(QStringLiteral("/b/p.zip"));
+        QList<QUrl> proxyQueries;
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(start);
+        request.resumeFrom = 4096;
+        request.proxyFor = [&proxyQueries](const QUrl &url) {
+            proxyQueries << url;
+            return QNetworkProxy(QNetworkProxy::NoProxy);
+        };
+        download.start(request);
+        QTRY_VERIFY2_WITH_TIMEOUT(record.done(), row.name, 10000);
+        QVERIFY2(record.finishes == QStringList{QStringLiteral("ok")}, row.name);
+        QCOMPARE(record.redirects, QList<QUrl>{target});
+        QCOMPARE(record.started, QStringList{QStringLiteral("206 4096 65536")});
+        QVERIFY2(record.body == body.mid(4096), row.name);
+        QCOMPARE(download.url(), target);
+        QCOMPARE(proxyQueries, (QList<QUrl>{start, target}));
+        QCOMPARE(first.connectionCount(), 1);
+        QCOMPARE(second.connectionCount(), 1);
+        const QList<QByteArray> lines = requestLines(second.requestHeads().value(0));
+        QCOMPARE(lines.value(0), QByteArray("GET /b/p.zip HTTP/1.1"));
+        QVERIFY2(lines.contains("Range: bytes=4096-"), second.requestHeads().value(0).constData());
+        QVERIFY2(lines.contains("Host: 127.0.0.1:" + QByteArray::number(second.port())),
+                 second.requestHeads().value(0).constData());
+    }
+
+    // 相对路径按当前地址解析。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({redirectTo("../b/p.zip?v=1", "HTTP/1.1 301 Moved Permanently"), reply(partial)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(server.url(QStringLiteral("/a/x/p.zip")));
+        request.resumeFrom = 4096;
+        download.start(request);
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(download.url(), server.url(QStringLiteral("/a/b/p.zip?v=1")));
+        QCOMPARE(requestLines(server.requestHeads().value(1)).value(0), QByteArray("GET /a/b/p.zip?v=1 HTTP/1.1"));
+        QVERIFY(record.body == body.mid(4096));
+    }
+
+    // 跳转目标不被允许：直接失败，目标一次都没被连接。
+    {
+        ScriptedServer first;
+        ScriptedServer second;
+        QVERIFY(first.isListening() && second.isListening());
+        first.setScripts({redirectTo(second.url(QStringLiteral("/b/p.zip")).toEncoded())});
+        second.setScripts({reply(partial)});
+        const QUrl start = first.url(QStringLiteral("/a/p.zip"));
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(start);
+        request.urlAllowed = [start](const QUrl &url) { return url == start; };
+        download.start(request);
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("error: redirect to a disallowed URL")});
+        QVERIFY(record.redirects.isEmpty());
+        QVERIFY(record.started.isEmpty());
+        QCOMPARE(download.url(), start);
+        QCOMPARE(download.httpStatus(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(first.closedCount(), 1, 10000);
+        QCOMPARE(second.connectionCount(), 0);
+    }
+
+    // 最多跟 5 次：5 次之后拿到正文；第 6 次跳转按失败结束。
+    for (const int hops : {5, 6}) {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        QList<ScriptedServer::Script> scripts;
+        for (int i = 0; i < hops; ++i) scripts << redirectTo("/r" + QByteArray::number(i + 1));
+        scripts << reply(partial);
+        server.setScripts(scripts);
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(server.url(QStringLiteral("/r0")));
+        request.resumeFrom = 4096;
+        download.start(request);
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        if (hops == 5) {
+            QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+            QCOMPARE(server.connectionCount(), 6);
+            QCOMPARE(download.url(), server.url(QStringLiteral("/r5")));
+        } else {
+            QCOMPARE(record.finishes, QStringList{QStringLiteral("error: too many redirects")});
+            QCOMPARE(server.connectionCount(), 6);
+            QVERIFY(record.started.isEmpty());
+        }
+        QCOMPARE(record.redirects.size(), 5);
+    }
+
+    // 起始地址不被允许：不问代理、不发起连接。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(partial)});
+        int proxyQueries = 0;
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(server.url(QStringLiteral("/p.zip")));
+        request.urlAllowed = [](const QUrl &) { return false; };
+        request.proxyFor = [&proxyQueries](const QUrl &) {
+            ++proxyQueries;
+            return QNetworkProxy(QNetworkProxy::NoProxy);
+        };
+        download.start(request);
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QVERIFY2(record.failedWithText(), qPrintable(record.finishes.join(QLatin1Char('|'))));
+        QCOMPARE(proxyQueries, 0);
+        QCOMPARE(server.connectionCount(), 0);
+    }
+
+    // https 不得跳到 http；目标还要通过 urlAllowed。
+    const auto always = [](const QUrl &) { return true; };
+    const auto never = [](const QUrl &) { return false; };
+    QVERIFY(!redirectAllowed(QUrl(QStringLiteral("https://a/x")), QUrl(QStringLiteral("http://127.0.0.1:1/y")), always));
+    QVERIFY(redirectAllowed(QUrl(QStringLiteral("https://a/x")), QUrl(QStringLiteral("https://b/y")), always));
+    QVERIFY(redirectAllowed(QUrl(QStringLiteral("http://127.0.0.1:1/x")), QUrl(QStringLiteral("https://b/y")), always));
+    QVERIFY(!redirectAllowed(QUrl(QStringLiteral("https://a/x")), QUrl(QStringLiteral("https://b/y")), never));
+    QVERIFY(!redirectAllowed(QUrl(QStringLiteral("https://a/x")), QUrl(QStringLiteral("https://b/y")), {}));
+}
+
+void UpdateManifestTest::statusAndHeaderErrors()
+{
+    // 不是 200/206 的最终应答：不交正文，按失败结束，状态码照实给出。没有 Location 的 302 也是最终应答。
+    for (const int status : {404, 416, 500, 302}) {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(responseHead("HTTP/1.1 " + QByteArray::number(status) + " X",
+                                              {"Content-Length: 9", "Content-Range: bytes */1048576"})
+                                 + "not found")});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("error: unexpected HTTP status")});
+        QVERIFY(record.chunkSizes.isEmpty());
+        QCOMPARE(record.started, QStringList{QStringLiteral("%1 -1 -1").arg(status)});
+        QCOMPARE(download.httpStatus(), status);
+    }
+
+    // 应答头超过 64 KB 还没结束（连接保持）：不等对方，直接失败。
+    {
+        QByteArray endless = "HTTP/1.1 200 OK\r\n";
+        while (endless.size() <= 80 * 1024) endless += "X-Padding: 0123456789abcdef0123456789abcdef\r\n";
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(endless, false)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("error: response headers too large")});
+        QVERIFY(record.started.isEmpty());
+        QCOMPARE(download.httpStatus(), 0);
+    }
+
+    // 不是 HTTP 的应答、不合格的状态行和头部、1xx、坏的块头：应答有误。连接都保持，不能靠对方断开来结束。
+    const QList<QPair<const char *, QByteArray>> malformed{
+        {"other protocol", "SSH-2.0-OpenSSH_9.6\r\n"},
+        {"status not a number", "HTTP/1.1 2x0 OK\r\n\r\n"},
+        {"unknown version", "HTTP/2 200\r\n\r\n"},
+        {"informational", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx"},
+        {"header without colon", "HTTP/1.1 200 OK\r\nContent-Length 1\r\n\r\nx"},
+        {"conflicting lengths", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nxx"},
+        {"negative length", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\nx"},
+        {"gzip transfer coding", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n"},
+        {"bad chunk size", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nx"},
+        {"missing chunk end", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nxy\r\n0\r\n\r\n"},
+    };
+    for (const auto &[name, response] : malformed) {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(response, false)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY2_WITH_TIMEOUT(record.done(), name, 10000);
+        QVERIFY2(record.finishes == QStringList{QStringLiteral("error: malformed response")},
+                 qPrintable(QString::fromLatin1(name) + QLatin1Char(' ') + record.finishes.join(QLatin1Char('|'))));
+        if (record.started.isEmpty()) QVERIFY2(record.chunkSizes.isEmpty(), name);
+    }
+
+    // https 连到明文服务：握手必然失败。服务收到握手消息就回一段 HTTP 文本、连接保持。
+    {
+        ScriptedServer plain;
+        QVERIFY(plain.isListening());
+        plain.answerFirstBytes();
+        plain.setScripts({reply(responseHead("HTTP/1.1 400 Bad Request", {"Content-Length: 0"}), false)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        const QUrl url(QStringLiteral("https://127.0.0.1:%1/p.zip").arg(plain.port()));
+        download.start(loopbackRequest(url));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 5000);
+        QVERIFY2(record.failedWithText(), qPrintable(record.finishes.join(QLatin1Char('|'))));
+        QVERIFY(record.chunkSizes.isEmpty());
+        QVERIFY(record.started.isEmpty());
+        QCOMPARE(plain.connectionCount(), 1);
+    }
+}
+
+void UpdateManifestTest::abortStopsEverything()
+{
+    const QByteArray body = randomBytes(1024 * 1024, 3);
+    const QByteArray head = responseHead("HTTP/1.1 200 OK", {"Content-Length: 1048576"});
+    const qsizetype half = body.size() / 2;
+
+    // 正文收到一半时 abort()：恰好一次 finished(false, "aborted")，服务器接着发也不再交正文。
+    // 一次由调用方直接调用，一次在 bodyReceived 的槽里调用。
+    for (const bool fromSlot : {false, true}) {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(head + body.left(half), false)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        qsizetype receivedAtAbort = -1;
+        if (fromSlot) {
+            connect(&download, &PackageDownload::bodyReceived, &record.context, [&] {
+                if (receivedAtAbort < 0 && record.body.size() >= half / 2) {
+                    receivedAtAbort = record.body.size();
+                    download.abort();
+                }
+            });
+        }
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        if (fromSlot) {
+            QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(record.body.size(), half, 10000);
+            receivedAtAbort = record.body.size();
+            QVERIFY(!record.done());
+            download.abort();
+        }
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("error: aborted")});
+        server.sendToOpen(body.mid(half));
+        QTRY_COMPARE_WITH_TIMEOUT(server.closedCount(), 1, 10000);
+        QCOMPARE(record.body.size(), receivedAtAbort);
+        QCOMPARE(record.finishes.size(), 1);
+        // 结束之后再 abort()：没有任何信号。
+        const qsizetype chunks = record.chunkSizes.size();
+        download.abort();
+        QCOMPARE(record.finishes.size(), 1);
+        QCOMPARE(record.chunkSizes.size(), chunks);
+    }
+
+    // start() 之前 abort() 不起作用，之后照常下载；正常结束后 abort()、在 finished 的槽里 abort() 都没有信号。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(head + body)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        connect(&download, &PackageDownload::finished, &record.context, [&download] { download.abort(); });
+        download.abort();
+        QVERIFY(!record.done());
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        download.abort();
+        QCOMPARE(record.finishes.size(), 1);
+        QVERIFY(record.body == body);
+    }
+
+    // 在 redirected 的槽里 abort()：不再连跳转目标。
+    {
+        ScriptedServer first;
+        ScriptedServer second;
+        QVERIFY(first.isListening() && second.isListening());
+        first.setScripts({reply(responseHead("HTTP/1.1 302 Found",
+                                             {"Location: " + second.url(QStringLiteral("/p.zip")).toEncoded()}),
+                                false)});
+        second.setScripts({reply(head + body)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        connect(&download, &PackageDownload::redirected, &record.context, [&download] { download.abort(); });
+        download.start(loopbackRequest(first.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("error: aborted")});
+        QCOMPARE(record.redirects.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(first.closedCount(), 1, 10000);
+        QCOMPARE(second.connectionCount(), 0);
+    }
+
+    // 在 finished 或 bodyReceived 的槽里 deleteLater：不崩溃，对象随后被删除。
+    for (const bool inFinished : {true, false}) {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts({reply(head + body)});
+        auto *download = new PackageDownload;
+        QPointer<PackageDownload> guard(download);
+        int finishes = 0;
+        connect(download, &PackageDownload::finished, download, [download, &finishes, inFinished] {
+            ++finishes;
+            if (inFinished) download->deleteLater();
+        });
+        if (!inFinished) {
+            connect(download, &PackageDownload::bodyReceived, download, [download] { download->deleteLater(); });
+        }
+        download->start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(guard.isNull(), 10000);
+        QCOMPARE(finishes, inFinished ? 1 : 0);
+        QTRY_COMPARE_WITH_TIMEOUT(server.closedCount(), 1, 10000);
+    }
+}
+
+void UpdateManifestTest::packageDownloadWorksThroughProxies()
+{
+    const QByteArray body = randomBytes(8 * 1024 * 1024, 8);
+    ScriptedServer target;
+    QVERIFY(target.isListening());
+    target.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Content-Length: 8388608"}) + body)});
+    const QUrl url = target.url(QStringLiteral("/p.zip"));
+    const auto fetch = [&url](PackageDownload &download, const QNetworkProxy &proxy) {
+        PackageDownload::Request request = loopbackRequest(url);
+        request.proxyFor = [proxy](const QUrl &) { return proxy; };
+        download.start(request);
+    };
+
+    // HTTP 代理：套接字经 CONNECT 隧道，明文地址也一样。
+    {
+        FakeConnectProxy proxy(target.port());
+        QVERIFY(proxy.isListening());
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        fetch(download, QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), proxy.port()));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 20000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.body.size(), body.size());
+        QCOMPARE(sha256(record.body), sha256(body));
+        QCOMPARE(proxy.requestLines(),
+                 QList<QByteArray>{"CONNECT 127.0.0.1:" + QByteArray::number(target.port()) + " HTTP/1.1"});
+        QCOMPARE(target.connectionCount(), 1);
+        QCOMPARE(requestLines(target.requestHeads().value(0)).value(0), QByteArray("GET /p.zip HTTP/1.1"));
+    }
+
+    // SOCKS5 代理。
+    {
+        FakeSocks5Proxy proxy;
+        QVERIFY(proxy.isListening());
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        fetch(download, QNetworkProxy(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), proxy.port()));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 20000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.body.size(), body.size());
+        QCOMPARE(sha256(record.body), sha256(body));
+        QCOMPARE(proxy.targets(), QStringList{QStringLiteral("127.0.0.1:%1").arg(target.port())});
+        QCOMPARE(target.connectionCount(), 2);
+    }
+
+    // 代理端口没人监听：失败，绝不改为直连。Windows 上连被拒的回环端口要等几秒，两种代理同时试。
+    const quint16 closedPort = closedLoopbackPort();
+    QVERIFY(closedPort != 0);
+    PackageDownload viaHttp;
+    PackageDownload viaSocks;
+    DownloadRecorder httpRecord(&viaHttp);
+    DownloadRecorder socksRecord(&viaSocks);
+    fetch(viaHttp, QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), closedPort));
+    fetch(viaSocks, QNetworkProxy(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), closedPort));
+    QTRY_VERIFY_WITH_TIMEOUT(httpRecord.done() && socksRecord.done(), 15000);
+    QVERIFY2(httpRecord.failedWithText(), qPrintable(httpRecord.finishes.join(QLatin1Char('|'))));
+    QVERIFY2(socksRecord.failedWithText(), qPrintable(socksRecord.finishes.join(QLatin1Char('|'))));
+    QCOMPARE(target.connectionCount(), 2);
 }
 
 // 下载测试会创建进度框，需要 QApplication。没有指定平台时用 offscreen，不在桌面上弹窗。

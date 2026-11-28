@@ -6,7 +6,9 @@ INCLUDEPATH += $$PWD $$PWD/.. $$PWD/../..
 include($$PWD/updatecore.pri)
 
 SOURCES += \
+    $$PWD/packagedownload.cpp \
     $$PWD/updateservice.cpp
 
 HEADERS += \
+    $$PWD/packagedownload.h \
     $$PWD/updateservice.h
