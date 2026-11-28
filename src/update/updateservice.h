@@ -5,9 +5,13 @@
 #include "updateroute.h"
 
 #include <QElapsedTimer>
+#include <QNetworkProxy>
 #include <QObject>
 #include <QUrl>
 
+#include <functional>
+
+class PackageDownload;
 class QNetworkAccessManager;
 class QNetworkReply;
 class QProgressDialog;
@@ -21,6 +25,14 @@ class QTimer;
 // 调用方保证 manager 上没有未完成的请求。自定义代理没填地址或端口时不动 manager、返回 false，
 // 调用方按失败处理，绝不改为直连。
 bool configureUpdateProxy(QNetworkAccessManager *manager, UpdateProxy *current, const UpdateProxy &wanted);
+
+// 安装包连接用的代理，总是明确的决定（不会是 DefaultProxy）。不使用代理是 NoProxy；自定义代理是明确的
+// HTTP 或 SOCKS5 代理，连不上就失败，不改为直连；使用系统代理按 url 查一次、取第一项：HttpCachingProxy
+// 换成同一地址（含用户名和密码）的 HttpProxy，没有结果或第一项是 DefaultProxy、NoProxy 时直连。
+// systemLookup 为空时用 QNetworkProxyFactory::systemProxyForQuery。
+// 使用系统代理时记一行 "proxy <地址> -> <摘要>"，格式与清单请求的那一行相同。
+QNetworkProxy socketProxyFor(const UpdateProxy &proxy, const QUrl &url,
+                             const std::function<QList<QNetworkProxy>(const QNetworkProxyQuery &)> &systemLookup = {});
 
 class UpdateService final : public QObject
 {
@@ -94,7 +106,8 @@ private:
     void scheduleDownloadRetry(const QString &reason);
     void closeDownloadProgress();
     void updateDownloadProgress(qint64 received, qint64 total);
-    void finishDownload(QNetworkReply *reply);
+    // 一次下载尝试结束（download 是这次尝试的对象，已经安排删除）。
+    void finishDownload(PackageDownload *download, bool ok, const QString &error);
     void discardDownload();
     void noteDownloadBytes(qint64 received, qint64 total);
     void logDownloadWatch();
@@ -108,16 +121,18 @@ private:
     QString formatSize(qint64 size) const;
 
     // Qt 不保证在 get() 返回前就定好代理（跟随重定向时还会再查一次），manager 上还有未完成的
-    // 请求时不能换代理，所以按流程分开：m_network 服务检查流程（清单、回退、下载前测速、安装包），
+    // 请求时不能换代理，所以按流程分开：m_network 服务检查流程（清单、回退、下载前测速），
     // 只在检查开始时（忙碌标记保证没有在途请求）按这次的代理配置；m_probeNetwork 只服务
     // probeSources，在取消上一轮之后配置；probeMirror 用自己的一个，固定使用系统代理。
-    // 各自记下当前配置，没变就不动。
+    // 各自记下当前配置，没变就不动。安装包不经 manager，由 PackageDownload 下载，
+    // 代理按 m_networkProxy 经 socketProxyFor 决定。
     QNetworkAccessManager *m_network;
     QNetworkAccessManager *m_probeNetwork;
     QNetworkAccessManager *m_mirrorProbeNetwork = nullptr; // 第一次 probeMirror 时创建
-    UpdateProxy m_networkProxy;
+    UpdateProxy m_networkProxy; // 这次检查的代理设置（只留起作用的部分）
     UpdateProxy m_probeNetworkProxy;
-    QNetworkReply *m_reply = nullptr;
+    QNetworkReply *m_reply = nullptr;      // 在途的清单请求
+    PackageDownload *m_download = nullptr; // 在途的安装包下载，每次尝试一个，结束时 deleteLater
     QNetworkReply *m_probeReply = nullptr;
     QString m_probePrefix;
     QElapsedTimer m_probeClock;
@@ -150,6 +165,7 @@ private:
     bool m_busy = false;
     bool m_probingForDownload = false;
     bool m_downloadWriteFailed = false;
+    bool m_downloadOversize = false; // 正文超过清单大小，这一次被中断
     bool m_stallAborted = false;
     bool m_userCanceledDownload = false;
     bool m_acceptWithoutPrompt = false;

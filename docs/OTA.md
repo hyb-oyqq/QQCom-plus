@@ -86,6 +86,8 @@ SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装
 4. 校验成功后启动更新器，主程序退出；校验失败删除临时文件并提示用户。
 5. 启动约 3 秒后自动检查。有新版本时询问是否下载；下载过程显示进度，可以取消。状态栏只显示简短状态：「正在检查更新」「已是最新版本」「已改用镜像线路」「正在比较 GitHub 与镜像的速度…」（自动线路下载前测速，最多 3 秒）或「检查更新失败」。不展示 HTTP 码、路径或清单字段。自动检查失败不弹窗。手动检查使用同样的状态文案。自动检查可在设置里关闭，`QQCOM_DISABLE_UPDATE=1` 同样只关闭自动检查，手动检查不受影响。线路与镜像见上文「下载线路与镜像」。
 
+安装包由程序自己下载，不经 Qt 的下载组件（QNetworkAccessManager）：每次尝试用一条加密连接发一个 HTTP/1.1 请求，跟随跳转时每一跳各用一条。原因是 Qt 的下载组件把 HTTPS 连接的读缓冲固定为 64 KB，Qt 6.10.1 的 HTTP 代理和 SOCKS5 通道在这个上限下会丢读通知，经代理下载时会在中途或末尾卡住；程序自己的连接读缓冲不设上限。清单和测速的应答都很小，仍经 Qt 的下载组件。安装包连接的代理按「网络代理」设置决定，使用系统代理时取系统给出的第一项。跳转最多跟 5 次，目标必须是允许的更新地址，且 HTTPS 不能跳到 HTTP；不允许的目标一次都不连，这一次尝试算失败。连接、握手、等应答和收正文时连续 10 秒没有新字节都算卡住，中断后重试。收到的正文超过清单里的大小时，这一次马上中断，超出的部分不写盘，按失败重试。
+
 SHA-256 不是发布者签名，但可以发现 CDN/网络传输损坏。生产环境还应对 `QQCom-plus.exe` 做 Windows Authenticode 签名；如果未来接入独立 CDN 或公开分发，再增加清单签名字段，不改变上述基本流程。
 
 ## 更新流程
@@ -117,7 +119,8 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 - 确认方式，每次检查发现新版本时记一次（同一版本再次被检查到会再记）：`offer <版本> accepted automatically`（自动接受）、`offer <版本> confirmed by user`（用户点了确认）、`offer <版本> declined by user`（用户拒绝，不会开始下载）。
 - 代理方式：选「不使用代理」或「自定义代理」时，每次检查和「一键测速」开始时记 `proxy mode none` 或 `proxy mode custom <http|socks5> <地址>:<端口>`；自定义代理缺地址或端口时记 `proxy mode custom without host or port, request not sent`。使用系统代理时不记这一行，而是每次查询系统代理记 `proxy <地址> -> <结果>`。
 - 校验结果：`package verify size expected <字节> actual <字节> sha256 expected <hex> actual <hex>`，写在 `package ok` 或 `package size or SHA-256 mismatch` 之前，可直接比对期望值与实际值。
-- 连续 10 秒没有新字节被中断的下载记为 `stall abort ...`，随后的错误行带 `stalled` 标记，重试原因为 `retry N/4 after stall`（不是 `error`）。
+- 安装包下载：跟随的跳转记 `redirect <地址>`，最终应答记 `response HTTP <码> <地址>`；只记最终应答的状态码，跳转途中的 3xx 不单独记。一次尝试失败记 `package <错误>`，已经收到最终应答时写成 `package HTTP <码> <错误>`。错误文字是英文，例如 `redirect to a disallowed URL`（跳转目标不被允许）、`body larger than the manifest size`（正文超过清单大小）、`aborted`（被中断）。重试行写作 `retry N/4 after <原因> received <字节>`，原因为 `stall`、`error`、`mismatch`（大小或 SHA-256 不符）或 `disallowed URL`（地址或跳转目标不被允许）。
+- 连续 10 秒没有新字节被中断的下载记为 `stall abort ...`，随后的失败行前面加 `stalled `（例如 `stalled package HTTP 200 aborted`），重试原因为 `retry N/4 after stall`（不是 `error`）。
 
 ### 从 QQCom 迁移
 

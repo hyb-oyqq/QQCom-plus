@@ -1,5 +1,7 @@
 #include "updateservice.h"
 
+#include "packagedownload.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -27,6 +29,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace {
@@ -47,7 +50,7 @@ QNetworkRequest httpsRequest(const QUrl &url, const QString &userAgent, int time
     request.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
-    // VPN 隧道上 Qt 默认的 HTTP/2 容易把流控停住，进度随机卡住。清单和安装包都走 HTTP/1.1。
+    // VPN 隧道上 Qt 默认的 HTTP/2 容易把流控停住，进度随机卡住。经 manager 的清单与测速请求都走 HTTP/1.1。
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     request.setTransferTimeout(timeoutMs);
     return request;
@@ -140,15 +143,31 @@ void logReplyProblem(QNetworkReply *reply, bool stalled)
     logUpdateProblem(parts.join(QLatin1Char(' ')));
 }
 
-// 只给更新用。Qt 默认不读系统代理，VPN 开着时代理会拦住直连，下载停在随机进度。
+// 安装包一次尝试失败的那一行：[stalled ]package [HTTP <码> ]<错误>。收到了最终应答才带状态码，
+// 跳转途中的 3xx 不算。
+void logPackageProblem(int httpStatus, const QString &problem, bool stalled)
+{
+    QString line = stalled ? QStringLiteral("stalled package") : QStringLiteral("package");
+    if (httpStatus > 0) line += QStringLiteral(" HTTP %1").arg(httpStatus);
+    logUpdateProblem(line + QLatin1Char(' ') + problem);
+}
+
+// 查一次系统代理，记一行 "proxy <地址> -> <结果>"。lookup 为空时查 Windows 的系统代理设置。
+QList<QNetworkProxy> lookupSystemProxy(const QNetworkProxyQuery &query,
+                                       const std::function<QList<QNetworkProxy>(const QNetworkProxyQuery &)> &lookup = {})
+{
+    const QList<QNetworkProxy> proxies = lookup ? lookup(query) : QNetworkProxyFactory::systemProxyForQuery(query);
+    logUpdateProblem(QStringLiteral("proxy %1 -> %2").arg(safeUrl(query.url()), proxySummary(proxies)));
+    return proxies;
+}
+
+// 只给更新的 manager 用（安装包连接见 socketProxyFor）。Qt 默认不读系统代理，VPN 开着时代理会拦住直连。
 class SystemProxyFactory final : public QNetworkProxyFactory
 {
 public:
     QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
     {
-        const QList<QNetworkProxy> proxies = QNetworkProxyFactory::systemProxyForQuery(query);
-        logUpdateProblem(QStringLiteral("proxy %1 -> %2")
-                             .arg(safeUrl(query.url()), proxySummary(proxies)));
+        const QList<QNetworkProxy> proxies = lookupSystemProxy(query);
         if (proxies.isEmpty()) return {QNetworkProxy(QNetworkProxy::NoProxy)};
         return proxies;
     }
@@ -214,6 +233,36 @@ bool configureUpdateProxy(QNetworkAccessManager *manager, UpdateProxy *current, 
     }
     *current = proxy;
     return true;
+}
+
+QNetworkProxy socketProxyFor(const UpdateProxy &proxy, const QUrl &url,
+                             const std::function<QList<QNetworkProxy>(const QNetworkProxyQuery &)> &systemLookup)
+{
+    const UpdateProxy effective = effectiveProxy(proxy);
+    switch (effective.mode) {
+    case UpdateProxy::Mode::None:
+        return QNetworkProxy(QNetworkProxy::NoProxy);
+    case UpdateProxy::Mode::Custom:
+        return QNetworkProxy(effective.type == UpdateProxy::Type::Socks5 ? QNetworkProxy::Socks5Proxy
+                                                                         : QNetworkProxy::HttpProxy,
+                             effective.host, quint16(effective.port));
+    case UpdateProxy::Mode::System:
+        break;
+    }
+    const QList<QNetworkProxy> proxies = lookupSystemProxy(QNetworkProxyQuery(url), systemLookup);
+    if (proxies.isEmpty()) return QNetworkProxy(QNetworkProxy::NoProxy);
+    const QNetworkProxy &first = proxies.first();
+    switch (first.type()) {
+    case QNetworkProxy::HttpCachingProxy:
+        // 套接字只能用带隧道能力的代理。新建一个 HttpProxy，能力按 HttpProxy 的默认值，不沿用缓存代理的。
+        return QNetworkProxy(QNetworkProxy::HttpProxy, first.hostName(), first.port(), first.user(),
+                             first.password());
+    case QNetworkProxy::DefaultProxy:
+    case QNetworkProxy::NoProxy:
+        return QNetworkProxy(QNetworkProxy::NoProxy);
+    default:
+        return first;
+    }
 }
 
 UpdateService::UpdateService(QString currentVersion, QObject *parent)
@@ -628,8 +677,9 @@ void UpdateService::startDownload(const UpdateOffer &offer)
             emit advisory(QString(), 1);
         }
         m_stallAborted = false;
-        if (m_reply) {
-            m_reply->abort();
+        if (m_download) {
+            // abort() 同步发出 finished，finishDownload 按用户取消收尾。
+            m_download->abort();
             return;
         }
         closeDownloadProgress();
@@ -656,6 +706,7 @@ void UpdateService::beginDownloadAttempt()
     // 下载前测速时进度框写着比较速度；第一次尝试开始就换回下载文案（重试另有文案）。
     if (m_downloadAttempt == 1) m_progress->setLabelText(tr("正在下载更新"));
     m_downloadWriteFailed = false;
+    m_downloadOversize = false;
     m_stallAborted = false;
     m_bytesReceived = 0;
     m_nextProgressLog = 0;
@@ -698,46 +749,52 @@ void UpdateService::beginDownloadAttempt()
         return;
     }
 
-    // 先接上信号再显示。模态进度框一旦 setValue() 就会 processEvents()，
-    // 不能在下载回调里走那条路径。
-    m_reply = m_network->get(httpsRequest(packageUrl,
-                                          QStringLiteral("QQCom-plus/%1").arg(m_currentVersion),
-                                          DownloadStallMs));
-    armStallTimer(DownloadStallMs);
-    // 信号可能在取消之后才到：此时 m_reply 已是下一次检查的请求，这些回调只认自己的这个 reply。
-    QNetworkReply *const reply = m_reply;
-    connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
-        if (!m_downloadFile || reply != m_reply) return;
-        const QByteArray chunk = reply->readAll();
-        if (!chunk.isEmpty() && m_downloadFile->write(chunk) != chunk.size()) {
-            m_downloadWriteFailed = true;
-            reply->abort();
-        }
-    });
-    connect(m_reply, &QNetworkReply::redirected, this, [](const QUrl &url) {
+    // 每次尝试一个新的 PackageDownload。各个槽只认当前这一个，上一次尝试的对象发来什么都不管。
+    auto *download = new PackageDownload(this);
+    m_download = download;
+    connect(download, &PackageDownload::redirected, this, [this, download](const QUrl &url) {
+        if (download != m_download) return;
         logUpdateProblem(QStringLiteral("redirect %1").arg(safeUrl(url)));
     });
-    connect(reply, &QNetworkReply::metaDataChanged, this, [this, reply] {
-        if (reply != m_reply) return;
-        const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        logUpdateProblem(QStringLiteral("response HTTP %1 %2")
-                             .arg(http)
-                             .arg(safeUrl(reply->url())));
+    connect(download, &PackageDownload::responseStarted, this, [this, download](int httpStatus) {
+        if (download != m_download) return;
+        logUpdateProblem(QStringLiteral("response HTTP %1 %2").arg(httpStatus).arg(safeUrl(download->url())));
     });
-    connect(reply, &QNetworkReply::downloadProgress, this, [this, reply](qint64 received, qint64 total) {
-        if (reply != m_reply) return;
+    connect(download, &PackageDownload::bodyReceived, this, [this, download](const QByteArray &chunk) {
+        if (download != m_download || !m_downloadFile) return;
+        // 正文比清单给的大小还长就不是这个安装包：这一段不写，马上中断，对方再多发也占不了磁盘。
+        const qint64 received = m_bytesReceived + chunk.size();
+        if (received > m_expectedSize) {
+            m_downloadOversize = true;
+            download->abort();
+            return;
+        }
+        if (m_downloadFile->write(chunk) != chunk.size()) {
+            m_downloadWriteFailed = true;
+            download->abort();
+            return;
+        }
         armStallTimer(DownloadStallMs);
-        noteDownloadBytes(received, total);
-        updateDownloadProgress(received, total);
+        noteDownloadBytes(received, m_expectedSize);
+        updateDownloadProgress(received, m_expectedSize);
     });
-    connect(m_reply, &QNetworkReply::finished, this, [this] {
-        QNetworkReply *done = m_reply;
-        m_reply = nullptr;
+    connect(download, &PackageDownload::finished, this, [this, download](bool ok, const QString &error) {
+        // 取消、卡住和超长时由 abort() 同步发出，那时还在发起中断的函数里：先摘掉指针，再收尾。
+        if (download != m_download) return;
+        m_download = nullptr;
         stopStallTimer();
-        if (!done) return;
-        finishDownload(done);
-        done->deleteLater();
+        download->deleteLater();
+        finishDownload(download, ok, error);
     });
+    PackageDownload::Request request;
+    request.url = packageUrl;
+    request.userAgent = QStringLiteral("QQCom-plus/%1").arg(m_currentVersion).toUtf8();
+    // 沿用这次检查开始时的代理设置，每建一条连接（含跳转）决定一次。自定义代理连不上就失败，不改为直连。
+    request.proxyFor = [proxy = m_networkProxy](const QUrl &url) { return socketProxyFor(proxy, url); };
+    request.urlAllowed = isAllowedUpdateUrl;
+    // 连接在回到事件循环后才开始。连接、握手和等应答头时没有任何信号，卡在这几步也由这里开始的计时发现。
+    download->start(request);
+    armStallTimer(DownloadStallMs);
     if (!m_watchTimer) {
         m_watchTimer = new QTimer(this);
         m_watchTimer->setInterval(5 * 1000);
@@ -811,9 +868,9 @@ void UpdateService::updateDownloadProgress(qint64 received, qint64 total)
 {
     if (!m_progress) return;
     const qint64 denominator = total > 0 ? total : m_expectedSize;
-    // QProgressDialog::setValue() 在模态时调用 processEvents()。安装包字节由 Qt 的
-    // HTTP 线程投递到主线程；在这个回调里再进事件循环，会打乱“还有数据待投递”的计数，
-    // HTTP 线程不再往下送，进度就停在随机位置。
+    // 不调用 QProgressDialog::setValue()：它在模态时会 processEvents()。这里通常正处在下载连接的
+    // readyRead 里（bodyReceived 是在其中同步发出的），套接字不会递归发 readyRead，嵌套事件循环期间
+    // 收进缓冲的数据就没有通知，下载会停住。所以直接设进度条的值。
     QProgressBar *bar = m_progress->findChild<QProgressBar *>();
     const QString caption = m_downloadAttempt > 1
                                 ? tr("正在重新下载（第 %1/%2 次）").arg(m_downloadAttempt).arg(DownloadMaxAttempts)
@@ -830,7 +887,7 @@ void UpdateService::updateDownloadProgress(qint64 received, qint64 total)
     m_progress->setLabelText(tr("%1\n已下载 %2").arg(caption, formatSize(received)));
 }
 
-void UpdateService::finishDownload(QNetworkReply *reply)
+void UpdateService::finishDownload(PackageDownload *download, bool ok, const QString &error)
 {
     stopDownloadWatch();
     if (m_userCanceledDownload) {
@@ -845,26 +902,30 @@ void UpdateService::finishDownload(QNetworkReply *reply)
         fail(tr("无法保存更新文件。"));
         return;
     }
-    const bool stalled = m_stallAborted || reply->error() == QNetworkReply::TimeoutError;
-    m_stallAborted = false;
-    if (stalled || reply->error() != QNetworkReply::NoError || !isAllowedUpdateUrl(reply->url())) {
-        logReplyProblem(reply, stalled);
+    // 被中断时 PackageDownload 只说 "aborted"，原因看中断前记下的标记。
+    const bool stalled = std::exchange(m_stallAborted, false);
+    const bool oversize = std::exchange(m_downloadOversize, false);
+    if (!ok || oversize || !isAllowedUpdateUrl(download->url())) {
+        const QString problem = oversize ? QStringLiteral("body larger than the manifest size")
+                                : ok     ? QStringLiteral("final URL is not an allowed update URL")
+                                         : error;
+        logPackageProblem(download->httpStatus(), problem, stalled);
         discardDownload();
         if (m_downloadAttempt < DownloadMaxAttempts) {
-            scheduleDownloadRetry(stalled ? QStringLiteral("stall") : QStringLiteral("error"));
+            // 起始地址或跳转目标不被允许，与接上镜像前缀后的地址不被允许是同一个原因。
+            const bool disallowed = !ok && !oversize
+                                    && (error == QLatin1String("disallowed URL")
+                                        || error == QLatin1String("redirect to a disallowed URL"));
+            scheduleDownloadRetry(stalled      ? QStringLiteral("stall")
+                                  : disallowed ? QStringLiteral("disallowed URL")
+                                               : QStringLiteral("error"));
             return;
         }
         closeDownloadProgress();
         fail(tr("下载失败。"));
         return;
     }
-    if (!m_downloadFile) {
-        closeDownloadProgress();
-        fail(tr("无法保存更新文件。"));
-        return;
-    }
-    const QByteArray rest = reply->readAll();
-    if ((!rest.isEmpty() && m_downloadFile->write(rest) != rest.size()) || !m_downloadFile->commit()) {
+    if (!m_downloadFile || !m_downloadFile->commit()) {
         discardDownload();
         closeDownloadProgress();
         fail(tr("无法保存更新文件。"));
@@ -941,9 +1002,8 @@ void UpdateService::armStallTimer(int milliseconds)
         m_stallTimer->setSingleShot(true);
         connect(m_stallTimer, &QTimer::timeout, this, &UpdateService::abortStalledTransfer);
     }
-    // 已经判定卡住并 abort：abort 时 Qt 交出的缓冲数据会再触发 downloadProgress，
-    // 这里不能重新计时，也不能清掉标记，否则 finishDownload 会把断流当成普通错误。
-    // 标记由下一次请求开始时清除。
+    // 已经判定卡住并中断：之后再有进度也不重新计时，标记留给结束处理按卡住记，
+    // 不会被当成普通错误。标记由结束处理或下一次请求开始时清除。
     if (m_stallAborted) return;
     m_stallTimer->start(milliseconds);
 }
@@ -960,8 +1020,11 @@ void UpdateService::abortStalledTransfer()
                          .arg(m_bytesReceived)
                          .arg(m_bytesTotal)
                          .arg(idleMs));
+    // 先记下原因再中断：两边的 abort() 都同步走到结束处理。检查阶段在途的是清单请求，
+    // 下载阶段是安装包连接，同一时刻只有一个。
     m_stallAborted = true;
     if (m_reply) m_reply->abort();
+    else if (m_download) m_download->abort();
 }
 
 void UpdateService::fail(const QString &message, bool quietOnAutomatic)

@@ -5,9 +5,11 @@
 
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QPointer>
@@ -17,6 +19,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -101,8 +104,27 @@ public:
     {
         m_routes.insert(pathPrefix, {200, body, 0, declaredLength, true});
     }
+    // 不发 Content-Length，发完 body 后保持连接：正文本该收到断开为止，对方却一直不断开。
+    void routeWithoutLength(const QString &pathPrefix, const QByteArray &body)
+    {
+        Response response{200, body, 0, -1, true};
+        response.withLength = false;
+        m_routes.insert(pathPrefix, response);
+    }
+    // 302 跳到 location。
+    void routeRedirect(const QString &pathPrefix, const QByteArray &location)
+    {
+        Response response{302, {}, 0};
+        response.extraHeaders = "Location: " + location + "\r\n";
+        m_routes.insert(pathPrefix, response);
+    }
     QStringList requestedPaths() const { return m_paths; }
-    void clearRequests() { m_paths.clear(); }
+    QList<QByteArray> requestLines() const { return m_lines; }
+    void clearRequests()
+    {
+        m_paths.clear();
+        m_lines.clear();
+    }
 
 private:
     struct Response {
@@ -111,6 +133,8 @@ private:
         int delayMs;
         qint64 declaredLength = -1;
         bool holdOpen = false;
+        bool withLength = true;
+        QByteArray extraHeaders;
     };
 
     void serve(QTcpSocket *socket)
@@ -120,9 +144,11 @@ private:
             socket->setProperty("request", data);
             if (!data.contains("\r\n\r\n") || socket->property("served").toBool()) return;
             socket->setProperty("served", true);
-            const QList<QByteArray> parts = data.left(data.indexOf("\r\n")).split(' ');
+            const QByteArray requestLine = data.left(data.indexOf("\r\n"));
+            const QList<QByteArray> parts = requestLine.split(' ');
             const QString path = parts.size() >= 2 ? QString::fromLatin1(parts.at(1)) : QString();
             m_paths << path;
+            m_lines << requestLine;
             Response response{404, {}, 0};
             int bestLength = -1;
             for (auto it = m_routes.constBegin(); it != m_routes.constEnd(); ++it) {
@@ -132,9 +158,9 @@ private:
                 }
             }
             const qint64 length = response.declaredLength >= 0 ? response.declaredLength : response.body.size();
-            const QByteArray reply = "HTTP/1.1 " + QByteArray::number(response.status) + " X\r\n"
-                                     "Content-Length: " + QByteArray::number(length)
-                                     + "\r\nConnection: close\r\n\r\n" + response.body;
+            QByteArray reply = "HTTP/1.1 " + QByteArray::number(response.status) + " X\r\n";
+            if (response.withLength) reply += "Content-Length: " + QByteArray::number(length) + "\r\n";
+            reply += response.extraHeaders + "Connection: close\r\n\r\n" + response.body;
             if (response.delayMs < 0) return;
             const bool holdOpen = response.holdOpen;
             const auto send = [socket, reply, holdOpen] {
@@ -155,6 +181,7 @@ private:
     bool m_listening = false;
     QHash<QString, Response> m_routes;
     QStringList m_paths;
+    QList<QByteArray> m_lines;
 };
 
 bool adviceContains(const QSignalSpy &advisory, const QString &text)
@@ -224,6 +251,7 @@ private slots:
     void customProxyIsMandatory();
     void noProxyIgnoresSystemProxy();
     void proxyModesConfigureNetworkManager();
+    void socketProxyForMapsModes();
     void packageDownloadFetchesBody();
     void bodyFramingVariants();
     void prematureCloseIsAnError();
@@ -234,6 +262,8 @@ private slots:
     void proxyDecisionIsRequired();
     void partialResponseMustMatchRequest();
     void requestTargetIsEncoded();
+    void packageRedirectMustStayAllowed();
+    void oversizedPackageBodyIsAborted();
 
 private:
     QTemporaryDir m_logDir;
@@ -754,10 +784,11 @@ void UpdateManifestTest::probeSourcesReportsEach()
 
 namespace {
 
-QJsonObject newerManifestOverrides(const QString &packageUrl)
+QJsonObject newerManifestOverrides(const QString &packageUrl, int size = 128)
 {
     return {{QStringLiteral("version"), QStringLiteral("0.3.0")},
-            {QStringLiteral("download"), downloadObject({{QStringLiteral("url"), packageUrl}})}};
+            {QStringLiteral("download"),
+             downloadObject({{QStringLiteral("url"), packageUrl}, {QStringLiteral("size"), size}})}};
 }
 
 QString firstPackagePath(const QStringList &paths)
@@ -1030,6 +1061,48 @@ QString updateLogSince(qint64 offset)
     return QString::fromUtf8(file.readAll());
 }
 
+// 更新服务把每行 update.log 同时打到 qWarning；offscreen 平台对弹出的进度框和提示框另有几条
+// 「不支持 raise()」之类的提示。用这个的用例从 update.log 里读日志行，这两种都不再出现在测试输出里；
+// 别的消息照常交给 QtTest。
+class QuietUpdateOutput final
+{
+public:
+    QuietUpdateOutput() { s_previous = qInstallMessageHandler(&QuietUpdateOutput::handle); }
+    ~QuietUpdateOutput() { qInstallMessageHandler(s_previous); }
+    QuietUpdateOutput(const QuietUpdateOutput &) = delete;
+    QuietUpdateOutput &operator=(const QuietUpdateOutput &) = delete;
+
+private:
+    static void handle(QtMsgType type, const QMessageLogContext &context, const QString &message)
+    {
+        if (type == QtWarningMsg
+            && (message.startsWith(QLatin1String("QQCom-plus update:"))
+                || message.startsWith(QLatin1String("This plugin does not support "))
+                || message.startsWith(QLatin1String("QFontDatabase: Cannot find font directory "))))
+            return;
+        if (s_previous) s_previous(type, context, message);
+    }
+
+    static inline QtMessageHandler s_previous = nullptr;
+};
+
+// 更新服务弹出的提示框（非模态，关闭时删除）里文字相同的那个。
+QMessageBox *updateNotice(const QString &text)
+{
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        auto *box = qobject_cast<QMessageBox *>(widget);
+        if (box && box->isVisible() && box->text() == text) return box;
+    }
+    return nullptr;
+}
+
+void closeUpdateNotices()
+{
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        if (auto *box = qobject_cast<QMessageBox *>(widget); box && box->isVisible()) box->close();
+    }
+}
+
 } // namespace
 
 void UpdateManifestTest::stalledDownloadLogsStall()
@@ -1038,9 +1111,9 @@ void UpdateManifestTest::stalledDownloadLogsStall()
     QVERIFY(server.isListening());
     setLoopbackUpdateOrigin(QUrl(server.origin()));
     const QString origin = server.origin();
+    // 清单与应答都说 1 MB，只发 256 KB 就不再发：10 秒没有新字节会被判为卡住。
     server.route(QStringLiteral("/direct/"), 200,
-                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
-    // 声明 1 MB，只发 256 KB 就不再发：10 秒没有新字节会被判为卡住。
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"), 1024 * 1024)));
     server.routeStall(QStringLiteral("/dl/"), 1024 * 1024, QByteArray(256 * 1024, 'x'));
 
     const qint64 logStart = updateLogSize();
@@ -1056,7 +1129,7 @@ void UpdateManifestTest::stalledDownloadLogsStall()
     QVERIFY2(log.contains(QStringLiteral("stall abort")), qPrintable(log));
     QVERIFY2(log.contains(QStringLiteral("retry 2/4 after stall")), qPrintable(log));
     QVERIFY2(!log.contains(QStringLiteral("retry 2/4 after error")), qPrintable(log));
-    QVERIFY2(log.contains(QStringLiteral("stalled qt")), qPrintable(log));
+    QVERIFY2(log.contains(QStringLiteral("stalled package")), qPrintable(log));
     clearLoopbackUpdateOrigin();
 }
 
@@ -1368,18 +1441,17 @@ void UpdateManifestTest::customProxyIsMandatory()
     QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), p), 1);
     QVERIFY2(targetUntouched().isEmpty(), targetUntouched().constData());
 
-    // 自动线路发现新版本：下载前测速和安装包也都经代理。
+    // 自动线路发现新版本：下载前测速和安装包也都经代理。安装包连接对任何地址都走 CONNECT 隧道。
     proxy.clearRequests();
     done.clear();
     service.checkForUpdates({QUrl(origin + QStringLiteral("newer/stable.json")), false, mirrorManifest, p},
                             UpdateService::CheckMode::Automatic, custom);
     QVERIFY(done.wait(15000));
     QCOMPARE(done.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
-    QTRY_VERIFY_WITH_TIMEOUT(!firstPackagePath(proxy.requestedPaths()).isEmpty(), 10000);
+    const QByteArray tunnel = "CONNECT 127.0.0.1:" + QByteArray::number(target.port()) + " HTTP/1.1";
+    QTRY_VERIFY_WITH_TIMEOUT(proxy.requestLines().contains(tunnel), 10000);
     const qint64 cancelLogStart = updateLogSize();
     cancelDownloadDialog();
-    QVERIFY2(firstPackagePath(proxy.requestedPaths()).startsWith(origin),
-             qPrintable(firstPackagePath(proxy.requestedPaths())));
     QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), origin + QStringLiteral("directraw/")), 1);
     QCOMPARE(countPathsStartingWith(proxy.requestedPaths(), mirrorManifest.toString()), 1);
     QVERIFY2(targetUntouched().isEmpty(), targetUntouched().constData());
@@ -1556,6 +1628,76 @@ void UpdateManifestTest::proxyModesConfigureNetworkManager()
         QVERIFY(manager.proxyFactory() == nullptr);
         QCOMPARE(current.mode, UpdateProxy::Mode::None);
     }
+}
+
+// 安装包连接的代理：三种模式都给出明确的决定。查询系统代理用注入的函数，不读这台机器的设置。
+void UpdateManifestTest::socketProxyForMapsModes()
+{
+    const QuietUpdateOutput quiet;
+    const QUrl url(QStringLiteral("https://github.com/hyb-oyqq/QQCom-plus/releases/download/v0.3.0/"
+                                  "QQCom-plus-0.3.0-win64.zip"));
+    QList<QNetworkProxy> answer;
+    QList<QUrl> queried;
+    const auto lookup = [&answer, &queried](const QNetworkProxyQuery &query) {
+        queried << query.url();
+        return answer;
+    };
+
+    // 不使用代理、自定义代理：不查系统代理，也不记查询行。
+    qint64 logStart = updateLogSize();
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+    QCOMPARE(socketProxyFor(none, url, lookup).type(), QNetworkProxy::NoProxy);
+    for (const UpdateProxy::Type type : {UpdateProxy::Type::Http, UpdateProxy::Type::Socks5}) {
+        UpdateProxy custom = customProxy(7890);
+        custom.type = type;
+        custom.host = QStringLiteral("proxy.lan");
+        const QNetworkProxy proxy = socketProxyFor(custom, url, lookup);
+        QCOMPARE(proxy.type(),
+                 type == UpdateProxy::Type::Socks5 ? QNetworkProxy::Socks5Proxy : QNetworkProxy::HttpProxy);
+        QCOMPARE(proxy.hostName(), QStringLiteral("proxy.lan"));
+        QCOMPARE(proxy.port(), quint16(7890));
+    }
+    QVERIFY(queried.isEmpty());
+    QString log = updateLogSince(logStart);
+    QVERIFY2(!log.contains(systemLookupLine()), qPrintable(log));
+
+    // 使用系统代理：按这个地址查一次，取第一项；HttpCachingProxy 换成同一地址的 HttpProxy，
+    // 没有结果或第一项是 DefaultProxy 时直连。每次查询记一行。
+    const QNetworkProxy caching(QNetworkProxy::HttpCachingProxy, QStringLiteral("a"), 1, QStringLiteral("user"),
+                                QStringLiteral("secret"));
+    const QNetworkProxy socks(QNetworkProxy::Socks5Proxy, QStringLiteral("b"), 2);
+    struct Row {
+        const char *name;
+        QList<QNetworkProxy> answer;
+        QNetworkProxy::ProxyType type;
+        QString host;
+        quint16 port;
+    };
+    const QList<Row> rows{
+        {"caching first", {caching, socks}, QNetworkProxy::HttpProxy, QStringLiteral("a"), 1},
+        {"socks5", {socks}, QNetworkProxy::Socks5Proxy, QStringLiteral("b"), 2},
+        {"empty", {}, QNetworkProxy::NoProxy, QString(), 0},
+        {"default", {QNetworkProxy(QNetworkProxy::DefaultProxy)}, QNetworkProxy::NoProxy, QString(), 0},
+    };
+    for (const Row &row : rows) {
+        answer = row.answer;
+        queried.clear();
+        logStart = updateLogSize();
+        const QNetworkProxy proxy = socketProxyFor(UpdateProxy(), url, lookup);
+        QVERIFY2(queried == QList<QUrl>{url}, row.name);
+        QVERIFY2(proxy.type() == row.type, row.name);
+        QVERIFY2(proxy.hostName() == row.host && proxy.port() == row.port, row.name);
+        log = updateLogSince(logStart);
+        QVERIFY2(log.count(systemLookupLine()) == 1, qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("proxy %1 -> ").arg(url.toString())), qPrintable(log));
+    }
+    // 换来的 HttpProxy 是新建的：带着原来的用户名和密码，能当隧道用。
+    answer = {caching};
+    const QNetworkProxy converted = socketProxyFor(UpdateProxy(), url, lookup);
+    QCOMPARE(converted.user(), QStringLiteral("user"));
+    QCOMPARE(converted.password(), QStringLiteral("secret"));
+    QVERIFY(converted.capabilities() & QNetworkProxy::TunnelingCapability);
 }
 
 namespace {
@@ -2702,6 +2844,110 @@ void UpdateManifestTest::requestTargetIsEncoded()
     }
     QVERIFY2(requestLines(heads.at(2)).value(0).contains("%0D%0AX-Path:%201") && heads.at(2).contains("%0D%0AX-Query:%201"),
              heads.at(2).constData());
+}
+
+namespace {
+
+// 下载目录里还留着的安装包文件（含 QSaveFile 的临时文件）。
+QStringList packageLeftovers(const QString &version)
+{
+    const QDir dir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+                   + QStringLiteral("/QQCom-plus-update/") + version);
+    return dir.entryList({QStringLiteral("QQCom-plus-%1-win64.zip*").arg(version)}, QDir::Files | QDir::Hidden);
+}
+
+} // namespace
+
+// 安装包地址跳到不允许的地址（不是回环更新源的端口）：每次尝试都不连目标，按 disallowed URL 重试，4 次后报下载失败。
+void UpdateManifestTest::packageRedirectMustStayAllowed()
+{
+    const QuietUpdateOutput quiet;
+    closeUpdateNotices();
+    FakeHttpServer server;
+    ScriptedServer elsewhere;
+    QVERIFY(server.isListening() && elsewhere.isListening());
+    elsewhere.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Content-Length: 1"}) + "x")});
+    setLoopbackUpdateOrigin(QUrl(server.origin()));
+    const QString origin = server.origin();
+    const QUrl target = elsewhere.url(QStringLiteral("/pkg.zip"));
+    QVERIFY(!isAllowedUpdateUrl(target));
+    server.route(QStringLiteral("/direct/"), 200,
+                 manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"))));
+    server.routeRedirect(QStringLiteral("/dl/"), target.toEncoded());
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+
+    const qint64 logStart = updateLogSize();
+    UpdateService service(QStringLiteral("0.2.0"));
+    service.setAcceptUpdatesWithoutPrompt(true);
+    QSignalSpy done(&service, &UpdateService::checkCompleted);
+    service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))),
+                            UpdateService::CheckMode::Automatic, none);
+    QVERIFY(done.wait(15000));
+    QCOMPARE(done.first().first().toString(), QStringLiteral("发现新版本 0.3.0"));
+    QTRY_VERIFY_WITH_TIMEOUT(updateNotice(QStringLiteral("下载失败。")), 15000);
+    const QString log = updateLogSince(logStart);
+    QVERIFY2(log.count(QStringLiteral("package redirect to a disallowed URL")) == 4, qPrintable(log));
+    for (int attempt = 2; attempt <= 4; ++attempt) {
+        QVERIFY2(log.contains(QStringLiteral("retry %1/4 after disallowed URL").arg(attempt)), qPrintable(log));
+    }
+    QVERIFY2(!log.contains(QStringLiteral("redirect http")), qPrintable(log));
+    QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/dl/")), 4);
+    QCOMPARE(elsewhere.connectionCount(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(packageLeftovers(QStringLiteral("0.3.0")).isEmpty(), 5000);
+    closeUpdateNotices();
+    clearLoopbackUpdateOrigin();
+}
+
+// 正文比清单给的大小还长（应答声明的长度更大，或者干脆不给长度）：一超过就中断这一次，按 error 重试，
+// 超出的部分不写盘；4 次后报下载失败。服务器发完不断开，这一次只能靠中断马上结束，不是等 10 秒卡住。
+void UpdateManifestTest::oversizedPackageBodyIsAborted()
+{
+    const QuietUpdateOutput quiet;
+    constexpr int manifestSize = 1024 * 1024;
+    const QByteArray body = randomBytes(4 * manifestSize, 11);
+    UpdateProxy none;
+    none.mode = UpdateProxy::Mode::None;
+    for (const bool withLength : {true, false}) {
+        const char *row = withLength ? "larger Content-Length" : "no length";
+        closeUpdateNotices();
+        FakeHttpServer server;
+        QVERIFY(server.isListening());
+        setLoopbackUpdateOrigin(QUrl(server.origin()));
+        const QString origin = server.origin();
+        server.route(QStringLiteral("/direct/"), 200,
+                     manifestJson(newerManifestOverrides(origin + QStringLiteral("dl/pkg.zip"), manifestSize)));
+        if (withLength) server.routeStall(QStringLiteral("/dl/"), body.size(), body);
+        else server.routeWithoutLength(QStringLiteral("/dl/"), body);
+
+        const qint64 logStart = updateLogSize();
+        UpdateService service(QStringLiteral("0.2.0"));
+        service.setAcceptUpdatesWithoutPrompt(true);
+        QSignalSpy done(&service, &UpdateService::checkCompleted);
+        service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))),
+                                UpdateService::CheckMode::Automatic, none);
+        QVERIFY2(done.wait(15000), row);
+        QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("下载失败。")), row, 8000);
+        const QString log = updateLogSince(logStart);
+        const QString context = QString::fromLatin1(row) + QLatin1Char('\n') + log;
+        QVERIFY2(log.count(QStringLiteral("package HTTP 200 body larger than the manifest size")) == 4,
+                 qPrintable(context));
+        QVERIFY2(!log.contains(QStringLiteral("stall abort")), qPrintable(context));
+        // 写盘的字节数（重试行里的 received）不超过清单大小。
+        const QRegularExpression retry(QStringLiteral(R"(retry (\d)/4 after (\S+) received (\d+))"));
+        int retries = 0;
+        for (auto it = retry.globalMatch(log); it.hasNext();) {
+            const QRegularExpressionMatch match = it.next();
+            ++retries;
+            QVERIFY2(match.captured(2) == QLatin1String("error"), qPrintable(context));
+            QVERIFY2(match.captured(3).toLongLong() <= manifestSize, qPrintable(context));
+        }
+        QVERIFY2(retries == 3, qPrintable(context));
+        QCOMPARE(countPathsStartingWith(server.requestedPaths(), QStringLiteral("/dl/")), 4);
+        QTRY_VERIFY2_WITH_TIMEOUT(packageLeftovers(QStringLiteral("0.3.0")).isEmpty(), row, 5000);
+        closeUpdateNotices();
+        clearLoopbackUpdateOrigin();
+    }
 }
 
 // 下载测试会创建进度框，需要 QApplication。没有指定平台时用 offscreen，不在桌面上弹窗。
