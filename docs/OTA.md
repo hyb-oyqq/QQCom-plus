@@ -92,9 +92,9 @@ SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装
 
 - 一次尝试开始时，`.part` 已有 N 字节（0 < N < 清单大小）就在请求里带 `Range: bytes=N-`。不带 `If-Range`，换了线路（直连与镜像之间）也照样续传，最后由大小和 SHA-256 把关。`.part` 正好有清单大小那么多字节时不再请求，直接校验；比清单大小还大时丢掉，这一次从 0 下。
 - 应答 206 且 `Content-Range` 是 `bytes N-<清单大小-1>/<清单大小>`：接着写。应答 200（服务器不支持续传）：清空 `.part`，从头写。206 但范围对不上（起点不是 N、没到结尾或总长不是清单大小），或应答 416：这一次算失败，删掉 `.part`，下一次不带 Range 从头下。是否接受续传在第一段正文到达之前就定下来，不会把整份正文接在旧内容后面。
-- 应答没给长度（或用分块传输）时，收到的累计字节数不够清单大小就按连接中途断开算，这一次失败。带 `Content-Length` 的 200 收够了声明的长度，却比清单小，按校验不符处理。
-- 收全后 `.part` 改名为安装包，再校验大小和 SHA-256；对不上就删掉安装包，下一次从头下。
-- 卡住被中断、连接出错、地址不被允许或正文没收全时，`.part` 留着供下一次续传。用户取消（任何阶段）、4 次都失败、写盘或改名失败、校验不符、正文超过清单大小、启动更新器失败时，都删掉 `.part`；成功时它已改名为安装包。开始一次新的下载时，先删掉以前留下的 `.part` 和安装包；删不掉（被别的程序占着）时不开始下载，提示「无法保存更新文件。」。
+- 一次尝试正常结束（不论按 `Content-Length`、分块传输还是收到对方断开为止），`.part` 就改名为安装包，再校验大小和 SHA-256。比清单小的文件同样按校验不符处理，不当成没收完留着续传。校验不符时删掉安装包（这时已没有 `.part`），下一次不带 Range 从头下。
+- 只有这一次尝试本身失败时，`.part` 才留着供下一次续传：卡住被中断、连接出错（包括按长度或分块收时没收完连接就断了）、地址或跳转目标不被允许。
+- 用户取消（任何阶段）、4 次都失败、文件出错（删不掉、打不开、写不进、改不了名）、校验不符、正文超过清单大小时，都删掉 `.part`；下载进行中程序退出时也删掉。成功改名后就没有 `.part` 了；之后更新器脚本缺失或启动失败时，删掉的是安装包。开始一次新的下载时，先删掉以前留下的 `.part` 和安装包；删不掉（被别的程序占着）时不开始下载，提示「无法保存更新文件。」。
 
 SHA-256 不是发布者签名，但可以发现 CDN/网络传输损坏。生产环境还应对 `QQCom-plus.exe` 做 Windows Authenticode 签名；如果未来接入独立 CDN 或公开分发，再增加清单签名字段，不改变上述基本流程。
 
@@ -130,7 +130,14 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 - 安装包下载：跟随的跳转记 `redirect <地址>`，最终应答记 `response HTTP <码> <地址>`；只记最终应答的状态码，跳转途中的 3xx 不单独记。一次尝试失败记 `package <错误>`，已经收到最终应答时写成 `package HTTP <码> <错误>`。错误文字是英文，例如 `redirect to a disallowed URL`（跳转目标不被允许）、`body larger than the manifest size`（正文超过清单大小）、`connection closed before the body was complete`（正文没收全连接就断了）、`content range total is not the manifest size`（续传应答的总长不是清单大小）、`aborted`（被中断）。重试行写作 `retry N/4 after <原因> received <字节>`，原因为 `stall`、`error`、`mismatch`（大小或 SHA-256 不符）或 `disallowed URL`（地址或跳转目标不被允许）。
 - 断点续传：这次尝试带 Range 时，紧跟在 `download attempt` 那一行后面记 `download resume from <N>`。服务器忽略 Range、回了整份时记 `download resume refused (HTTP <码>), restarting from 0`（码是 200），`.part` 清空后从头收。范围对不上或应答 416 时，在这一次的失败行之后记 `download resume mismatch, restarting from 0`，这时 `.part` 已删，下一次从头下。
 - 字节数：`progress`、`watch`、`stall abort`、`retry … received`、`download canceled received` 和 `download body received` 里的字节数都是整个文件的累计数，含 `.part` 里前几次已收的部分；续传被拒、从头重收时从 0 重新计。`retry … received` 是这一次结束时的累计数。
-- 下载彻底放弃（4 次都失败）时，在给用户的失败提示之前记 `download failed after <次数> attempts (<原因>)`，原因取最后一次尝试的 `stall`、`error`、`mismatch` 或 `disallowed URL`。
+- 下载彻底放弃时，每次都在给用户的失败提示之前记 `download failed after <次数> attempts (<原因>)`。次数是已经开始的尝试数；4 次都失败时，原因取最后一次的 `stall`、`error`、`mismatch` 或 `disallowed URL`。因文件出错放弃时原因是 `write failed`，这时前一行先记出错的原因 `package file <open|write|rename|remove> failed: <错误>`（错误文字来自 Qt 和 Windows，可能是中文），例如：
+
+  ```text
+  package file write failed: <错误>
+  download failed after 2 attempts (write failed)
+  ```
+
+  开始下载时删不掉旧文件记作 `remove failed`，次数是 0；建不了下载目录记作 `open failed: cannot create the folder <目录>`，次数同样是 0。
 - 检查以「检查更新失败」结束时记 `check failed`，写在说明具体原因的那一行之后。
 - 判为卡住（见上文安装包下载一段）而中断的下载记为 `stall abort ...`，随后的失败行前面加 `stalled `（例如 `stalled package HTTP 200 aborted`），重试原因为 `retry N/4 after stall`（不是 `error`）。
 

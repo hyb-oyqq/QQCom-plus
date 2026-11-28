@@ -42,6 +42,8 @@ public:
     enum class CheckMode { Automatic, Manual };
 
     explicit UpdateService(QString currentVersion, QObject *parent = nullptr);
+    // 下载进行中被销毁（程序退出）时删掉 .part。
+    ~UpdateService() override;
 
     // proxy 用于这次检查的全部请求：清单（含回退镜像）、下载前测速和随后的安装包下载。
     // 调用方必须明确给出代理（没有默认值，忘了传不会悄悄走系统代理）。
@@ -108,10 +110,13 @@ private:
     void updateDownloadProgress(qint64 received, qint64 total);
     // 一次下载尝试结束（download 是这次尝试的对象，已经安排删除）。
     void finishDownload(PackageDownload *download, bool ok, const QString &error);
-    // 正文已经收全：.part 改名为安装包，校验大小和 SHA-256，通过就启动更新器。
+    // 这一次的正文正常结束（或 .part 已有清单大小）：改名为安装包，校验大小和 SHA-256，通过就启动更新器。
     void completeDownload();
-    // 4 次尝试都用完：记一行 "download failed after <n> attempts (<reason>)"，删掉已下的内容，提示 message。
+    // 下载就此放弃：记一行 "download failed after <n> attempts (<reason>)"，删掉已下的内容，提示 message。
     void giveUpDownload(const QString &reason, const QString &message);
+    // 安装包文件出错（problem 形如 "write failed: <错误>"）：先记 "package file <problem>"，
+    // 再按 write failed 放弃，提示无法保存。
+    void failOnPackageFile(const QString &problem);
     // 关掉 .part（Windows 上打开着的文件删不掉、也改不了名），删掉 .part 和安装包。
     void discardDownload();
     QString partPath() const;
@@ -166,7 +171,6 @@ private:
     QByteArray m_expectedSha256;
     qint64 m_resumeFrom = 0;        // 这次尝试的 Range 起点（.part 已有的字节数），0 表示没带 Range
     bool m_resumeMismatch = false;  // 206 的总长不是清单大小，这一次被中断
-    bool m_lengthDeclared = false;  // 这次的最终应答是带 Content-Length 的 200
     qint64 m_bytesReceived = 0;     // 整个文件的累计字节数（.part 里已有的加上这次收到的）
     qint64 m_bytesTotal = 0;
     qint64 m_nextProgressLog = 0;
@@ -176,7 +180,7 @@ private:
     bool m_fallbackUsed = false;
     bool m_busy = false;
     bool m_probingForDownload = false;
-    bool m_downloadWriteFailed = false;
+    QString m_fileFailure; // 这一次尝试里 .part 出的错（"open failed: …" / "write failed: …"），空表示没有
     bool m_downloadOversize = false; // 正文超过清单大小，这一次被中断
     bool m_stallAborted = false;
     bool m_userCanceledDownload = false;

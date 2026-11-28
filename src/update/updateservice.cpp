@@ -278,6 +278,14 @@ UpdateService::UpdateService(QString currentVersion, QObject *parent)
     m_downloadProbes.network = m_network;
 }
 
+UpdateService::~UpdateService()
+{
+    // 下载进行中（进度框从开始下载一直开到下载结束，含测速和重试间隔）程序退出：.part 不留在磁盘上。
+    // 只看指针是否为空，不碰进度框本身（它可能已随父窗口销毁）。成功时 .part 早已改名为安装包。
+    m_partFile.close();
+    if (m_progress && !m_downloadPath.isEmpty()) QFile::remove(partPath());
+}
+
 void UpdateService::checkForUpdates(const UpdateSources &sources, CheckMode mode, const UpdateProxy &proxy)
 {
     if (m_busy) {
@@ -637,25 +645,28 @@ void UpdateService::startDownload(const UpdateOffer &offer)
 {
     const QString root = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
                          + QStringLiteral("/QQCom-plus-update/") + offer.version;
-    if (!QDir().mkpath(root)) {
-        fail(tr("无法保存更新文件。"));
-        return;
-    }
-    m_downloadPath = root + QStringLiteral("/QQCom-plus-%1-win64.zip").arg(offer.version);
-    // 以前留下的 .part 和安装包都不沿用，这一次下载从 0 开始。删不掉（被别的程序占着）就没法从 0 开始，
-    // 按无法保存处理，不接着旧内容下。
+    // 新的一次下载：尝试次数和累计数都从 0 算。先定好路径，下面放弃时只清理这一次的文件。
     m_partFile.close();
+    m_downloadPath = root + QStringLiteral("/QQCom-plus-%1-win64.zip").arg(offer.version);
     m_partFile.setFileName(partPath());
-    const auto stuck = [](const QString &path) { return QFile::exists(path) && !QFile::remove(path); };
-    if (stuck(partPath()) || stuck(m_downloadPath)) {
-        fail(tr("无法保存更新文件。"));
+    m_downloadAttempt = 0;
+    m_bytesReceived = 0;
+    if (!QDir().mkpath(root)) {
+        failOnPackageFile(QStringLiteral("open failed: cannot create the folder %1").arg(QDir::toNativeSeparators(root)));
         return;
     }
-    m_bytesReceived = 0;
+    // 以前留下的 .part 和安装包都不沿用，这一次从 0 开始。删不掉（被别的程序占着）就没法从 0 开始，
+    // 就此放弃，不接着旧内容下。
+    for (const QString &path : {partPath(), m_downloadPath}) {
+        QFile stale(path);
+        if (stale.exists() && !stale.remove()) {
+            failOnPackageFile(QStringLiteral("remove failed: ") + stale.errorString());
+            return;
+        }
+    }
     m_expectedSize = offer.size;
     m_expectedSha256 = offer.sha256;
     m_offer = offer;
-    m_downloadAttempt = 0;
     m_lastPackagePrefix.clear();
     m_downloadPrefixes.clear();
     m_userCanceledDownload = false;
@@ -715,11 +726,10 @@ void UpdateService::beginDownloadAttempt()
     ++m_downloadAttempt;
     // 下载前测速时进度框写着比较速度；第一次尝试开始就换回下载文案（重试另有文案）。
     if (m_downloadAttempt == 1) m_progress->setLabelText(tr("正在下载更新"));
-    m_downloadWriteFailed = false;
+    m_fileFailure.clear();
     m_downloadOversize = false;
     m_stallAborted = false;
     m_resumeMismatch = false;
-    m_lengthDeclared = false;
     m_resumeFrom = 0;
     m_nextProgressLog = 0;
     m_lastByteMs = QDateTime::currentMSecsSinceEpoch();
@@ -768,9 +778,7 @@ void UpdateService::beginDownloadAttempt()
     if (resumeFrom > 0)
         logUpdateProblem(QStringLiteral("download resume from %1").arg(resumeFrom));
     if (!openPartFile(resumeFrom > 0)) {
-        discardDownload();
-        closeDownloadProgress();
-        fail(tr("无法保存更新文件。"));
+        failOnPackageFile(QStringLiteral("open failed: ") + m_partFile.errorString());
         return;
     }
     m_resumeFrom = resumeFrom;
@@ -787,8 +795,6 @@ void UpdateService::beginDownloadAttempt()
             [this, download](int httpStatus, qint64, qint64 totalSize) {
         if (download != m_download) return;
         logUpdateProblem(QStringLiteral("response HTTP %1 %2").arg(httpStatus).arg(safeUrl(download->url())));
-        // 200 带了长度时，PackageDownload 收够这么多才报成功：比清单小就是别的文件，交给校验，不当成断开。
-        m_lengthDeclared = httpStatus == 200 && totalSize >= 0;
         if (m_resumeFrom <= 0) return;
         if (httpStatus == 206) {
             // 起点和到结尾 PackageDownload 已经核对过；总长不是清单大小时 .part 对不上这个文件。
@@ -802,7 +808,7 @@ void UpdateService::beginDownloadAttempt()
         // 服务器不支持续传，整份重发：清空 .part 从头写，累计数从 0 算。
         logUpdateProblem(QStringLiteral("download resume refused (HTTP %1), restarting from 0").arg(httpStatus));
         if (!openPartFile(false)) {
-            m_downloadWriteFailed = true;
+            m_fileFailure = QStringLiteral("open failed: ") + m_partFile.errorString();
             download->abort();
             return;
         }
@@ -821,7 +827,7 @@ void UpdateService::beginDownloadAttempt()
             return;
         }
         if (m_partFile.write(chunk) != chunk.size()) {
-            m_downloadWriteFailed = true;
+            m_fileFailure = QStringLiteral("write failed: ") + m_partFile.errorString();
             download->abort();
             return;
         }
@@ -950,10 +956,8 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
         m_busy = false;
         return;
     }
-    if (m_downloadWriteFailed) {
-        discardDownload();
-        closeDownloadProgress();
-        fail(tr("无法保存更新文件。"));
+    if (!m_fileFailure.isEmpty()) {
+        failOnPackageFile(std::exchange(m_fileFailure, {}));
         return;
     }
     // 被中断时 PackageDownload 只说 "aborted"，原因看中断前记下的标记。
@@ -961,21 +965,19 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
     const bool oversize = std::exchange(m_downloadOversize, false);
     const bool rangeTotalWrong = std::exchange(m_resumeMismatch, false);
     const bool finalUrlAllowed = isAllowedUpdateUrl(download->url());
-    // 不给长度（或分块、收到断开为止的 206）的正文提前断开时，PackageDownload 分不出正常结束和断开，
-    // 也报成功：累计数不够清单大小就按断开算。带长度的 200 已经收够声明的长度，比清单小是别的文件，交给校验。
-    const bool cutShort = ok && !m_lengthDeclared && m_bytesReceived < m_expectedSize;
-    if (ok && !oversize && !rangeTotalWrong && finalUrlAllowed && !cutShort) {
+    // 这一次正常结束就去改名、校验，不论按长度、分块还是收到断开为止，也不论收到多少：
+    // 比清单小的文件按校验不符处理（删掉，下一次从 0 下），不当成没收完留着续传。
+    if (ok && finalUrlAllowed) {
         completeDownload();
         return;
     }
     const int httpStatus = download->httpStatus();
-    const QString problem = oversize           ? QStringLiteral("body larger than the manifest size")
-                            : rangeTotalWrong  ? QStringLiteral("content range total is not the manifest size")
-                            : !ok              ? error
-                            : !finalUrlAllowed ? QStringLiteral("final URL is not an allowed update URL")
-                                               : QStringLiteral("connection closed before the body was complete");
+    const QString problem = oversize          ? QStringLiteral("body larger than the manifest size")
+                            : rangeTotalWrong ? QStringLiteral("content range total is not the manifest size")
+                            : !ok             ? error
+                                              : QStringLiteral("final URL is not an allowed update URL");
     logPackageProblem(httpStatus, problem, stalled);
-    // 卡住、连接出错、地址不被允许、正文没收全时 .part 留着，下一次接着下。续传的范围对不上（206 的范围
+    // 这一次尝试本身失败（卡住、连接出错、地址不被允许）时 .part 留着，下一次接着下。续传的范围对不上（206 的范围
     // 不合格或总长不对、416）说明 .part 与服务器上的文件对不上；正文超长或最终地址不被允许说明来源不对，
     // 已收的部分也不可信。这几种都删掉 .part，下一次从 0 下。
     const bool resumeMismatch =
@@ -999,13 +1001,12 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
 
 void UpdateService::completeDownload()
 {
-    // 收全了：.part 改名为安装包再校验。改名不成按写盘失败处理。
+    // 这一次正常结束（或 .part 已有清单大小）：改名为安装包再校验，短了长了都由校验判定。改名不成按文件出错放弃。
     m_partFile.close();
     QFile::remove(m_downloadPath);
-    if (!QFile::rename(partPath(), m_downloadPath)) {
-        discardDownload();
-        closeDownloadProgress();
-        fail(tr("无法保存更新文件。"));
+    QFile part(partPath());
+    if (!part.rename(m_downloadPath)) {
+        failOnPackageFile(QStringLiteral("rename failed: ") + part.errorString());
         return;
     }
 
@@ -1058,6 +1059,12 @@ void UpdateService::completeDownload()
     closeDownloadProgress();
     m_busy = false;
     qApp->quit();
+}
+
+void UpdateService::failOnPackageFile(const QString &problem)
+{
+    logUpdateProblem(QStringLiteral("package file ") + problem);
+    giveUpDownload(QStringLiteral("write failed"), tr("无法保存更新文件。"));
 }
 
 void UpdateService::giveUpDownload(const QString &reason, const QString &message)
