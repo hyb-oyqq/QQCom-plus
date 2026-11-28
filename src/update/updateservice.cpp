@@ -730,6 +730,7 @@ void UpdateService::beginDownloadAttempt()
     m_downloadOversize = false;
     m_stallAborted = false;
     m_resumeMismatch = false;
+    m_resumeWrongLength = false;
     m_resumeFrom = 0;
     m_nextProgressLog = 0;
     m_lastByteMs = QDateTime::currentMSecsSinceEpoch();
@@ -805,7 +806,14 @@ void UpdateService::beginDownloadAttempt()
             return;
         }
         if (httpStatus != 200) return;
-        // 服务器不支持续传，整份重发：清空 .part 从头写，累计数从 0 算。
+        // 带了 Range 却回 200，长度又不是清单大小：多半是镜像的拦截页或别的文件，不能拿它换掉已收的部分。
+        // 不清空 .part，中断这一次（按 error 失败），下一次接着续传。
+        if (totalSize >= 0 && totalSize != m_expectedSize) {
+            m_resumeWrongLength = true;
+            download->abort();
+            return;
+        }
+        // 服务器不支持续传，整份重发（长度等于清单大小，或不知道长度）：清空 .part 从头写，累计数从 0 算。
         logUpdateProblem(QStringLiteral("download resume refused (HTTP %1), restarting from 0").arg(httpStatus));
         if (!openPartFile(false)) {
             m_fileFailure = QStringLiteral("open failed: ") + m_partFile.errorString();
@@ -964,6 +972,7 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
     const bool stalled = std::exchange(m_stallAborted, false);
     const bool oversize = std::exchange(m_downloadOversize, false);
     const bool rangeTotalWrong = std::exchange(m_resumeMismatch, false);
+    const bool wrongLength = std::exchange(m_resumeWrongLength, false);
     const bool finalUrlAllowed = isAllowedUpdateUrl(download->url());
     // 这一次正常结束就去改名、校验，不论按长度、分块还是收到断开为止，也不论收到多少：
     // 比清单小的文件按校验不符处理（删掉，下一次从 0 下），不当成没收完留着续传。
@@ -974,6 +983,7 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
     const int httpStatus = download->httpStatus();
     const QString problem = oversize          ? QStringLiteral("body larger than the manifest size")
                             : rangeTotalWrong ? QStringLiteral("content range total is not the manifest size")
+                            : wrongLength     ? QStringLiteral("content length is not the manifest size")
                             : !ok             ? error
                                               : QStringLiteral("final URL is not an allowed update URL");
     logPackageProblem(httpStatus, problem, stalled);
@@ -994,6 +1004,12 @@ void UpdateService::finishDownload(PackageDownload *download, bool ok, const QSt
                                         : QStringLiteral("error");
     if (m_downloadAttempt < DownloadMaxAttempts) {
         scheduleDownloadRetry(reason);
+        return;
+    }
+    // 最后一次也失败了，可 .part 已经有清单大小那么多字节（例如收完了对方却迟迟不结束，被当成卡住）：
+    // 照样改名并校验，不白白放弃。不被允许的地址那一次一个字节都不收，不在此列。
+    if (!disallowed && QFileInfo(partPath()).size() == m_expectedSize) {
+        completeDownload();
         return;
     }
     giveUpDownload(reason, tr("下载失败。"));
@@ -1063,14 +1079,15 @@ void UpdateService::completeDownload()
 
 void UpdateService::failOnPackageFile(const QString &problem)
 {
-    logUpdateProblem(QStringLiteral("package file ") + problem);
-    giveUpDownload(QStringLiteral("write failed"), tr("无法保存更新文件。"));
+    giveUpDownload(QStringLiteral("write failed"), tr("无法保存更新文件。"), problem);
 }
 
-void UpdateService::giveUpDownload(const QString &reason, const QString &message)
+void UpdateService::giveUpDownload(const QString &reason, const QString &message, const QString &fileProblem)
 {
-    logUpdateProblem(QStringLiteral("download failed after %1 attempts (%2)").arg(m_downloadAttempt).arg(reason));
+    // 先删掉已下的部分再记日志：磁盘满时先腾出地方，下面几行才写得进去。
     discardDownload();
+    if (!fileProblem.isEmpty()) logUpdateProblem(QStringLiteral("package file ") + fileProblem);
+    logUpdateProblem(QStringLiteral("download failed after %1 attempts (%2)").arg(m_downloadAttempt).arg(reason));
     closeDownloadProgress();
     fail(message);
 }

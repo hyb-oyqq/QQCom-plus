@@ -391,6 +391,8 @@ private slots:
     void partialFileNeverOutlivesTheDownload();
     void shortBodyIsAMismatch();
     void fileErrorsEndTheDownload();
+    void wrongPageOnResumeKeepsPartialFile();
+    void completePartIsVerifiedOnLastAttempt();
 
 private:
     QTemporaryDir m_logDir;
@@ -3270,6 +3272,33 @@ FileStep cutAfter(qint64 bytes)
     return step;
 }
 
+// 记下每条 "download failed after" 发出的那一刻 .part 还在不在。服务把每行日志同时打到 qWarning，
+// 消息处理器和写日志在同一时刻被调用，不用给产品代码加钩子。其余消息照常交给原来的处理器。
+class PartAtClosingLine final
+{
+public:
+    PartAtClosingLine()
+    {
+        s_seen.clear();
+        s_previous = qInstallMessageHandler(&PartAtClosingLine::handle);
+    }
+    ~PartAtClosingLine() { qInstallMessageHandler(s_previous); }
+    PartAtClosingLine(const PartAtClosingLine &) = delete;
+    PartAtClosingLine &operator=(const PartAtClosingLine &) = delete;
+    static QList<bool> seen() { return s_seen; }
+
+private:
+    static void handle(QtMsgType type, const QMessageLogContext &context, const QString &message)
+    {
+        if (type == QtWarningMsg && message.startsWith(QLatin1String("QQCom-plus update: download failed after")))
+            s_seen << QFileInfo::exists(packagePath() + QStringLiteral(".part"));
+        if (s_previous) s_previous(type, context, message);
+    }
+
+    static inline QtMessageHandler s_previous = nullptr;
+    static inline QList<bool> s_seen;
+};
+
 } // namespace
 
 // 安装包请求发出后服务器一直不应答：卡住计时从这次尝试开始就在走，不只在两段正文之间。
@@ -3543,8 +3572,10 @@ void UpdateManifestTest::downloadFailureIsLogged()
     const QByteArray file = randomBytes(200 * 1024, 25);
     constexpr qint64 n = 70001;
 
-    // 4 次都在正文中途断开（之后每次续传 1000 字节就断）。
+    // 4 次都在正文中途断开（之后每次续传 1000 字节就断）。记收尾行的那一刻 .part 已经删掉了：
+    // 磁盘满时日志可能写不进去，先腾出地方再记。
     {
+        const PartAtClosingLine watch;
         PackageRun run(file, {cutAfter(n), cutAfter(1000)});
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(updateNotice(QStringLiteral("下载失败。")), qPrintable(run.log()), 10000);
@@ -3552,6 +3583,7 @@ void UpdateManifestTest::downloadFailureIsLogged()
         QVERIFY2(log.contains(QStringLiteral("retry 4/4 after error received %1").arg(n + 2000)), qPrintable(log));
         QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (error)"), qPrintable(log));
         QCOMPARE(log.count(QStringLiteral("download failed after")), 1);
+        QCOMPARE(PartAtClosingLine::seen(), QList<bool>{false});
     }
     // 4 次都校验不过。
     {
@@ -3791,6 +3823,100 @@ void UpdateManifestTest::fileErrorsEndTheDownload()
                  qPrintable(log));
         QVERIFY2(!QFileInfo::exists(packagePath()), qPrintable(log));
     }
+}
+
+// 带 Range 的续传请求收到长度不是清单大小的 200（例如镜像的拦截页）：不清空 .part，这一次按 error 失败，
+// 下一次接着从 N 续传。长度等于清单大小或不知道长度的 200 仍按「不支持续传」清空重下（见 resumeFallsBackToFullDownload）。
+void UpdateManifestTest::wrongPageOnResumeKeepsPartialFile()
+{
+    const QuietUpdateOutput quiet;
+    QVERIFY(noUpdaterBesideTests());
+    const QByteArray file = randomBytes(200 * 1024, 51);
+    constexpr qint64 n = 70001;
+    const QByteArray range = "bytes=" + QByteArray::number(n) + '-';
+    const QByteArray page = QByteArray("<html><body>please wait</body></html>\n").repeated(30);
+    const QString wrongLength = QStringLiteral("package HTTP 200 content length is not the manifest size");
+
+    // 只连 GitHub：第 2 次（带 Range）回了一个短网页，第 3 次正常续传。
+    {
+        FileStep wrongPage;
+        wrongPage.resume = FakeHttpServer::Resume::Ignore;
+        wrongPage.content = page;
+        PackageRun run(file, {cutAfter(n), wrongPage, FileStep()});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 3/4 after error")), qPrintable(run.log()),
+                                  10000);
+        QCOMPARE(partSize(), n); // 网页一个字节都没写进去，前面收到的也没丢
+        QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        QCOMPARE(run.ranges(), (QList<QByteArray>{QByteArray(), range, range}));
+        QVERIFY2(logContents(log).contains(wrongLength), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("download resume refused")), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("retry 3/4 after error received %1").arg(n)), qPrintable(log));
+        QVERIFY2(lineAfter(log, QStringLiteral("download attempt 3/4 ")) == QStringLiteral("download resume from %1").arg(n),
+                 qPrintable(log));
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+    }
+    // 自动线路，直连先：直连收到一半断了，镜像对续传请求回短网页，再回到直连续传成功。
+    {
+        PackageRun run(file, {cutAfter(n), FileStep()});
+        FileStep pageStep;
+        pageStep.resume = FakeHttpServer::Resume::Ignore;
+        run.server().routeFile(QStringLiteral("/mirror/http://"), page, {pageStep});
+        run.server().route(QStringLiteral("/mirror/https://"), 200, manifestJson(), 300); // 镜像慢，直连先
+        run.server().route(QStringLiteral("/directraw/"), 200, manifestJson());
+        QVERIFY(run.startAuto());
+        QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 15000);
+        const QString log = run.log();
+        QCOMPARE(run.ranges(), (QList<QByteArray>{QByteArray(), range}));
+        QCOMPARE(run.server().rangesFor(QStringLiteral("/mirror/http://")), QList<QByteArray>{range});
+        QVERIFY2(logContents(log).contains(wrongLength), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("download resume refused")), qPrintable(log));
+        QCOMPARE(log.count(QStringLiteral("download resume from %1").arg(n)), 2);
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("SHA-256 mismatch")), qPrintable(log));
+    }
+}
+
+// 最后一次尝试失败了，但 .part 已经收全：不放弃，照样改名校验，走到更新器那一步。
+void UpdateManifestTest::completePartIsVerifiedOnLastAttempt()
+{
+    const QuietUpdateOutput quiet;
+    QVERIFY(noUpdaterBesideTests());
+    const QByteArray file = randomBytes(200 * 1024, 52);
+    ScriptedServer elsewhere;
+    QVERIFY(elsewhere.isListening());
+    FileStep away; // 前 3 次都跳到不允许的地址，很快失败，一个字节都不收
+    away.redirect = elsewhere.url(QStringLiteral("/pkg.zip")).toEncoded();
+
+    struct Row {
+        const char *name;
+        FileStep last;
+        QString failure; // 第 4 次的失败行
+        int timeoutMs;
+    };
+    FileStep held; // 不给长度，整个文件发完却一直不断开：10 秒后被当成卡住中断
+    held.withLength = false;
+    held.holdOpen = true;
+    FileStep longer; // 声明的长度更长，发完整个文件就断开：按连接出错失败
+    longer.extraLength = 100;
+    const QList<Row> rows{
+        {"stalled", held, QStringLiteral("stalled package HTTP 200 aborted"), 25000},
+        {"closed", longer, QStringLiteral("package HTTP 200 connection closed before the body was complete"), 10000},
+    };
+    for (const Row &row : rows) {
+        PackageRun run(file, {away, away, away, row.last});
+        QVERIFY2(run.start(), row.name);
+        QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), row.timeoutMs);
+        const QString log = QString::fromLatin1(row.name) + QLatin1Char('\n') + run.log();
+        QVERIFY2(log.contains(QStringLiteral("retry 4/4 after disallowed URL")), qPrintable(log));
+        QVERIFY2(logContents(log).contains(row.failure), qPrintable(log));
+        QVERIFY2(log.contains(verifiedLine(file)), qPrintable(log));
+        QVERIFY2(log.contains(QStringLiteral("updater script missing")), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("download failed after")), qPrintable(log));
+        QCOMPARE(run.ranges().size(), 4);
+    }
+    QCOMPARE(elsewhere.connectionCount(), 0);
 }
 
 // 下载测试会创建进度框，需要 QApplication。没有指定平台时用 offscreen，不在桌面上弹窗。

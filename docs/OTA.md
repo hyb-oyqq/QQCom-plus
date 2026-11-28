@@ -91,9 +91,10 @@ SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装
 安装包支持断点续传。下载时先写到 `<安装包路径>.part`，同一次下载的 4 次尝试共用这个文件：
 
 - 一次尝试开始时，`.part` 已有 N 字节（0 < N < 清单大小）就在请求里带 `Range: bytes=N-`。不带 `If-Range`，换了线路（直连与镜像之间）也照样续传，最后由大小和 SHA-256 把关。`.part` 正好有清单大小那么多字节时不再请求，直接校验；比清单大小还大时丢掉，这一次从 0 下。
-- 应答 206 且 `Content-Range` 是 `bytes N-<清单大小-1>/<清单大小>`：接着写。应答 200（服务器不支持续传）：清空 `.part`，从头写。206 但范围对不上（起点不是 N、没到结尾或总长不是清单大小），或应答 416：这一次算失败，删掉 `.part`，下一次不带 Range 从头下。是否接受续传在第一段正文到达之前就定下来，不会把整份正文接在旧内容后面。
+- 应答 206 且 `Content-Range` 是 `bytes N-<清单大小-1>/<清单大小>`：接着写。应答 200 且长度等于清单大小或不知道长度（服务器不支持续传）：清空 `.part`，从头写。应答 200 但 `Content-Length` 不是清单大小（多半是镜像的拦截页或别的文件）：不清空 `.part`，这一次中断、按失败（`error`）算，下一次接着续传。206 但范围对不上（起点不是 N、没到结尾或总长不是清单大小），或应答 416：这一次算失败，删掉 `.part`，下一次不带 Range 从头下。是否接受续传在第一段正文到达之前就定下来，不会把整份正文接在旧内容后面。
 - 一次尝试正常结束（不论按 `Content-Length`、分块传输还是收到对方断开为止），`.part` 就改名为安装包，再校验大小和 SHA-256。比清单小的文件同样按校验不符处理，不当成没收完留着续传。校验不符时删掉安装包（这时已没有 `.part`），下一次不带 Range 从头下。
-- 只有这一次尝试本身失败时，`.part` 才留着供下一次续传：卡住被中断、连接出错（包括按长度或分块收时没收完连接就断了）、地址或跳转目标不被允许。
+- 只有这一次尝试本身失败时，`.part` 才留着供下一次续传：卡住被中断；连接出错（包括按长度或分块收时没收完连接就断了）；地址或跳转目标不被允许；应答是 HTTP 错误状态码（如 403、404、5xx）；应答格式有误（206 范围对不上的除外，见上一条）；以及上面带 Range 却收到长度不对的 200。
+- 最后一次尝试失败时，如果 `.part` 已经有清单大小那么多字节（例如整个文件收完了对方却迟迟不结束，被当成卡住中断），不放弃，照样改名并校验，通过就照常安装。
 - 用户取消（任何阶段）、4 次都失败、文件出错（删不掉、打不开、写不进、改不了名）、校验不符、正文超过清单大小时，都删掉 `.part`；下载进行中程序退出时也删掉。成功改名后就没有 `.part` 了；之后更新器脚本缺失或启动失败时，删掉的是安装包。开始一次新的下载时，先删掉以前留下的 `.part` 和安装包；删不掉（被别的程序占着）时不开始下载，提示「无法保存更新文件。」。
 
 SHA-256 不是发布者签名，但可以发现 CDN/网络传输损坏。生产环境还应对 `QQCom-plus.exe` 做 Windows Authenticode 签名；如果未来接入独立 CDN 或公开分发，再增加清单签名字段，不改变上述基本流程。
@@ -127,7 +128,7 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 - 确认方式，每次检查发现新版本时记一次（同一版本再次被检查到会再记）：`offer <版本> accepted automatically`（自动接受）、`offer <版本> confirmed by user`（用户点了确认）、`offer <版本> declined by user`（用户拒绝，不会开始下载）。
 - 代理方式：选「不使用代理」或「自定义代理」时，每次检查和「一键测速」开始时记 `proxy mode none` 或 `proxy mode custom <http|socks5> <地址>:<端口>`；自定义代理缺地址或端口时记 `proxy mode custom without host or port, request not sent`。使用系统代理时不记这一行，而是每次查询系统代理记 `proxy <地址> -> <结果>`。
 - 校验结果：`package verify size expected <字节> actual <字节> sha256 expected <hex> actual <hex>`，写在 `package ok` 或 `package size or SHA-256 mismatch` 之前，可直接比对期望值与实际值。
-- 安装包下载：跟随的跳转记 `redirect <地址>`，最终应答记 `response HTTP <码> <地址>`；只记最终应答的状态码，跳转途中的 3xx 不单独记。一次尝试失败记 `package <错误>`，已经收到最终应答时写成 `package HTTP <码> <错误>`。错误文字是英文，例如 `redirect to a disallowed URL`（跳转目标不被允许）、`body larger than the manifest size`（正文超过清单大小）、`connection closed before the body was complete`（正文没收全连接就断了）、`content range total is not the manifest size`（续传应答的总长不是清单大小）、`aborted`（被中断）。重试行写作 `retry N/4 after <原因> received <字节>`，原因为 `stall`、`error`、`mismatch`（大小或 SHA-256 不符）或 `disallowed URL`（地址或跳转目标不被允许）。
+- 安装包下载：跟随的跳转记 `redirect <地址>`，最终应答记 `response HTTP <码> <地址>`；只记最终应答的状态码，跳转途中的 3xx 不单独记。应答格式有误（状态行、头部、正文的收法或 206 的范围不合格）时没有 `response HTTP` 这一行，收到了状态码的话写在失败行 `package HTTP <码> …` 里。一次尝试失败记 `package <错误>`，已经收到最终应答时写成 `package HTTP <码> <错误>`。错误文字是英文，例如 `redirect to a disallowed URL`（跳转目标不被允许）、`body larger than the manifest size`（正文超过清单大小）、`connection closed before the body was complete`（正文没收全连接就断了）、`content range total is not the manifest size`（续传应答的总长不是清单大小）、`content length is not the manifest size`（续传请求收到的 200 长度不是清单大小）、`aborted`（被中断）。重试行写作 `retry N/4 after <原因> received <字节>`，原因为 `stall`、`error`、`mismatch`（大小或 SHA-256 不符）或 `disallowed URL`（地址或跳转目标不被允许）。
 - 断点续传：这次尝试带 Range 时，紧跟在 `download attempt` 那一行后面记 `download resume from <N>`。服务器忽略 Range、回了整份时记 `download resume refused (HTTP <码>), restarting from 0`（码是 200），`.part` 清空后从头收。范围对不上或应答 416 时，在这一次的失败行之后记 `download resume mismatch, restarting from 0`，这时 `.part` 已删，下一次从头下。
 - 字节数：`progress`、`watch`、`stall abort`、`retry … received`、`download canceled received` 和 `download body received` 里的字节数都是整个文件的累计数，含 `.part` 里前几次已收的部分；续传被拒、从头重收时从 0 重新计。`retry … received` 是这一次结束时的累计数。
 - 下载彻底放弃时，每次都在给用户的失败提示之前记 `download failed after <次数> attempts (<原因>)`。次数是已经开始的尝试数；4 次都失败时，原因取最后一次的 `stall`、`error`、`mismatch` 或 `disallowed URL`。因文件出错放弃时原因是 `write failed`，这时前一行先记出错的原因 `package file <open|write|rename|remove> failed: <错误>`（错误文字来自 Qt 和 Windows，可能是中文），例如：

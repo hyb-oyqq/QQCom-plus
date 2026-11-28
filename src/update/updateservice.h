@@ -112,10 +112,10 @@ private:
     void finishDownload(PackageDownload *download, bool ok, const QString &error);
     // 这一次的正文正常结束（或 .part 已有清单大小）：改名为安装包，校验大小和 SHA-256，通过就启动更新器。
     void completeDownload();
-    // 下载就此放弃：记一行 "download failed after <n> attempts (<reason>)"，删掉已下的内容，提示 message。
-    void giveUpDownload(const QString &reason, const QString &message);
-    // 安装包文件出错（problem 形如 "write failed: <错误>"）：先记 "package file <problem>"，
-    // 再按 write failed 放弃，提示无法保存。
+    // 下载就此放弃：先删掉已下的内容，再记日志（fileProblem 不为空时先记 "package file <fileProblem>"），
+    // 然后记 "download failed after <n> attempts (<reason>)"，最后提示 message。
+    void giveUpDownload(const QString &reason, const QString &message, const QString &fileProblem = {});
+    // 安装包文件出错（problem 形如 "write failed: <错误>"）：按 write failed 放弃，提示无法保存。
     void failOnPackageFile(const QString &problem);
     // 关掉 .part（Windows 上打开着的文件删不掉、也改不了名），删掉 .part 和安装包。
     void discardDownload();
@@ -171,6 +171,7 @@ private:
     QByteArray m_expectedSha256;
     qint64 m_resumeFrom = 0;        // 这次尝试的 Range 起点（.part 已有的字节数），0 表示没带 Range
     bool m_resumeMismatch = false;  // 206 的总长不是清单大小，这一次被中断
+    bool m_resumeWrongLength = false; // 带 Range 的请求收到长度不是清单大小的 200，这一次被中断，.part 留着
     qint64 m_bytesReceived = 0;     // 整个文件的累计字节数（.part 里已有的加上这次收到的）
     qint64 m_bytesTotal = 0;
     qint64 m_nextProgressLog = 0;
