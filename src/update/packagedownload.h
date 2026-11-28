@@ -35,17 +35,21 @@ public:
     explicit PackageDownload(QObject *parent = nullptr);
 
     // 每个对象只用一次，再次调用不起作用。连接在回到事件循环后才开始，finished 不会在 start() 里发出。
-    // proxyFor 为空或给出 DefaultProxy 时直连（明确的 NoProxy，不用应用级默认代理）。
+    // proxyFor 为空时直连（明确的 NoProxy）。proxyFor 给出 DefaultProxy（含默认构造的 QNetworkProxy()）时
+    // 不连接，按 finished(false, "no proxy decision") 结束，绝不落到应用级默认代理上。
     void start(const Request &request);
     // 还没结束时：断开，并发 finished(false, "aborted")。start() 之前或已经结束时不起作用。
     void abort();
-    QUrl url() const;       // 当前（最终）地址
-    int httpStatus() const; // 最终应答的状态码，还没收到时为 0
+    QUrl url() const; // 当前（最终）地址
+    // 最终应答的状态码，还没收到（或应答头本身不合格）时为 0。正文的收法或 206 的范围不合格时
+    // 照样给出状态码，结束原因是 "malformed response"。
+    int httpStatus() const;
 
 signals:
     void redirected(const QUrl &url);
-    // 最终应答（不是跳转）的应答头收完时恰好发一次。200：rangeStart 为 0，totalSize 取 Content-Length；
-    // 206：两者取自 Content-Range。不知道时为 -1；别的状态码两者都是 -1。
+    // 最终应答（不是跳转）的应答头收完且合格时恰好发一次。200：rangeStart 为 0，totalSize 取 Content-Length
+    // （不知道时为 -1）；206：两者取自 Content-Range，这时范围已经核对过（起点等于 resumeFrom，一直到结尾）；
+    // 别的状态码两者都是 -1。
     void responseStarted(int httpStatus, qint64 rangeStart, qint64 totalSize);
     void bodyReceived(const QByteArray &chunk);   // 只在状态码是 200 或 206 时发，按顺序、不重复
     void finished(bool ok, const QString &error); // 恰好一次；ok 时 error 为空。之后不再发任何信号
@@ -65,8 +69,9 @@ private:
     void peerClosed();
     void readHead(const QByteArray &data);
     void handleHead(const ResponseHead &head, const QByteArray &rest);
-    void followRedirect(const QByteArray &location);
+    void followRedirect(const QUrl &target);
     bool chooseFraming(const ResponseHead &head);
+    bool checkPartial(const ResponseHead &head, qint64 *first, qint64 *total) const;
     void readBody(const QByteArray &data);
     void readChunked(const QByteArray &data);
     bool takeChunkLine(const QByteArray &line);

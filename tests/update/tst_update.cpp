@@ -231,6 +231,9 @@ private slots:
     void statusAndHeaderErrors();
     void abortStopsEverything();
     void packageDownloadWorksThroughProxies();
+    void proxyDecisionIsRequired();
+    void partialResponseMustMatchRequest();
+    void requestTargetIsEncoded();
 
 private:
     QTemporaryDir m_logDir;
@@ -1605,17 +1608,19 @@ public:
         bool closeAfter = true;
     };
 
-    ScriptedServer()
+    explicit ScriptedServer(const QHostAddress &address = QHostAddress::LocalHost)
     {
         connect(&m_server, &QTcpServer::newConnection, this, [this] {
             while (QTcpSocket *socket = m_server.nextPendingConnection()) serve(socket);
         });
-        m_listening = m_server.listen(QHostAddress::LocalHost, 0);
+        m_listening = m_server.listen(address, 0);
+        m_host = address.protocol() == QAbstractSocket::IPv6Protocol ? QLatin1Char('[') + address.toString() + QLatin1Char(']')
+                                                                      : address.toString();
     }
 
     bool isListening() const { return m_listening; }
     quint16 port() const { return m_server.serverPort(); }
-    QUrl url(const QString &path) const { return QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(port()).arg(path)); }
+    QUrl url(const QString &path) const { return QUrl(QStringLiteral("http://%1:%2%3").arg(m_host).arg(port()).arg(path)); }
     void setScripts(const QList<Script> &scripts) { m_scripts = scripts; }
     // 不等请求头，收到第一批字节就应答：TLS 握手的第一条消息不是 HTTP 请求。
     void answerFirstBytes() { m_answerFirstBytes = true; }
@@ -1676,6 +1681,7 @@ private:
     QList<Script> m_scripts;
     QList<QPointer<QTcpSocket>> m_open;
     QList<QByteArray> m_heads;
+    QString m_host;
     int m_connections = 0;
     int m_closed = 0;
     bool m_answerFirstBytes = false;
@@ -1984,6 +1990,21 @@ void UpdateManifestTest::packageDownloadFetchesBody()
     QCOMPARE(server.requestHeads().size(), 1);
     QVERIFY2(requestLines(server.requestHeads().first()).contains("Range: bytes=4096-"),
              server.requestHeads().first().constData());
+
+    // IPv6 回环：Host 头里的地址带方括号。
+    ScriptedServer v6(QHostAddress::LocalHostIPv6);
+    QVERIFY(v6.isListening());
+    v6.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Content-Length: 1"}) + "x")});
+    const QUrl v6Url = v6.url(QStringLiteral("/p.zip"));
+    QCOMPARE(v6Url.host(), QStringLiteral("::1"));
+    PackageDownload v6Download;
+    DownloadRecorder v6Record(&v6Download);
+    v6Download.start(loopbackRequest(v6Url));
+    QTRY_VERIFY_WITH_TIMEOUT(v6Record.done(), 10000);
+    QCOMPARE(v6Record.finishes, QStringList{QStringLiteral("ok")});
+    QCOMPARE(v6.requestHeads().size(), 1);
+    QVERIFY2(requestLines(v6.requestHeads().first()).contains("Host: [::1]:" + QByteArray::number(v6.port())),
+             v6.requestHeads().first().constData());
 }
 
 void UpdateManifestTest::bodyFramingVariants()
@@ -2009,6 +2030,26 @@ void UpdateManifestTest::bodyFramingVariants()
         QCOMPARE(record.body.size(), body.size());
         QVERIFY(record.body == body);
         QTRY_COMPARE_WITH_TIMEOUT(server.closedCount(), 1, 10000);
+    }
+
+    // Transfer-Encoding: chunked 与 Content-Length 同时出现：按分块收，不看 Content-Length。
+    {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        ScriptedServer::Script script;
+        script.segments << ScriptedServer::Segment{
+            responseHead("HTTP/1.1 200 OK", {"Content-Length: 5", "Transfer-Encoding: chunked"}), false};
+        script.segments << chunkedSegments(body.left(200000));
+        script.closeAfter = false;
+        server.setScripts({script});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+        QCOMPARE(record.started, QStringList{QStringLiteral("200 0 -1")});
+        QCOMPARE(record.body.size(), qsizetype(200000));
+        QVERIFY(record.body == body.left(200000));
     }
 
     // 不给长度：收到对方断开为止。
@@ -2278,21 +2319,34 @@ void UpdateManifestTest::redirectsAreFollowedSafely()
 
 void UpdateManifestTest::statusAndHeaderErrors()
 {
-    // 不是 200/206 的最终应答：不交正文，按失败结束，状态码照实给出。没有 Location 的 302 也是最终应答。
-    for (const int status : {404, 416, 500, 302}) {
+    // 不是 200/206 的最终应答：不交正文，按失败结束，状态码照实给出。跳转状态码没有 Location、Location 为空
+    // 或指回当前地址（片段不算）时也是最终应答，不再连同一个地址。{SELF} 换成当前地址。
+    struct StatusRow {
+        int status;
+        QByteArray location; // 空：不发 Location 头
+    };
+    for (const StatusRow &row : {StatusRow{404, {}}, StatusRow{416, {}}, StatusRow{500, {}}, StatusRow{302, {}},
+                                 StatusRow{302, "Location: "}, StatusRow{301, "Location: {SELF}"},
+                                 StatusRow{307, "Location: p.zip"}, StatusRow{308, "Location: /p.zip#part"}}) {
         ScriptedServer server;
         QVERIFY(server.isListening());
-        server.setScripts({reply(responseHead("HTTP/1.1 " + QByteArray::number(status) + " X",
-                                              {"Content-Length: 9", "Content-Range: bytes */1048576"})
+        const QUrl url = server.url(QStringLiteral("/p.zip"));
+        QList<QByteArray> fields{"Content-Length: 9", "Content-Range: bytes */1048576"};
+        if (!row.location.isEmpty()) fields << QByteArray(row.location).replace("{SELF}", url.toEncoded());
+        server.setScripts({reply(responseHead("HTTP/1.1 " + QByteArray::number(row.status) + " X", fields)
                                  + "not found")});
         PackageDownload download;
         DownloadRecorder record(&download);
-        download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
-        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
-        QCOMPARE(record.finishes, QStringList{QStringLiteral("error: unexpected HTTP status")});
+        download.start(loopbackRequest(url));
+        const QByteArray name = QByteArray::number(row.status) + ' ' + row.location;
+        QTRY_VERIFY2_WITH_TIMEOUT(record.done(), name.constData(), 10000);
+        QVERIFY2(record.finishes == QStringList{QStringLiteral("error: unexpected HTTP status")},
+                 qPrintable(QString::fromLatin1(name) + QLatin1Char(' ') + record.finishes.join(QLatin1Char('|'))));
         QVERIFY(record.chunkSizes.isEmpty());
-        QCOMPARE(record.started, QStringList{QStringLiteral("%1 -1 -1").arg(status)});
-        QCOMPARE(download.httpStatus(), status);
+        QCOMPARE(record.started, QStringList{QStringLiteral("%1 -1 -1").arg(row.status)});
+        QCOMPARE(download.httpStatus(), row.status);
+        QVERIFY(record.redirects.isEmpty());
+        QCOMPARE(server.connectionCount(), 1);
     }
 
     // 应答头超过 64 KB 还没结束（连接保持）：不等对方，直接失败。
@@ -2311,30 +2365,47 @@ void UpdateManifestTest::statusAndHeaderErrors()
         QCOMPARE(download.httpStatus(), 0);
     }
 
-    // 不是 HTTP 的应答、不合格的状态行和头部、1xx、坏的块头：应答有误。连接都保持，不能靠对方断开来结束。
-    const QList<QPair<const char *, QByteArray>> malformed{
-        {"other protocol", "SSH-2.0-OpenSSH_9.6\r\n"},
-        {"status not a number", "HTTP/1.1 2x0 OK\r\n\r\n"},
-        {"unknown version", "HTTP/2 200\r\n\r\n"},
-        {"informational", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx"},
-        {"header without colon", "HTTP/1.1 200 OK\r\nContent-Length 1\r\n\r\nx"},
-        {"conflicting lengths", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nxx"},
-        {"negative length", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\nx"},
-        {"gzip transfer coding", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n"},
-        {"bad chunk size", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nx"},
-        {"missing chunk end", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nxy\r\n0\r\n\r\n"},
+    // 不是 HTTP 的应答、不合格的状态行和头部、1xx、坏的块头、过长的数字与行：应答有误；
+    // 分块编码的尾部头超过 64 KB 由应答头的上限拦下。连接都保持，不能靠对方断开来结束。
+    const QByteArray chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    QByteArray longTrailer = chunked + "1\r\nx\r\n0\r\n";
+    while (longTrailer.size() <= 80 * 1024) longTrailer += "X-Trailer-Padding: 0123456789abcdef0123456789\r\n";
+    const QString malformedText = QStringLiteral("error: malformed response");
+    struct MalformedRow {
+        const char *name;
+        QByteArray response;
+        QString finish;
     };
-    for (const auto &[name, response] : malformed) {
+    const QList<MalformedRow> malformed{
+        {"other protocol", "SSH-2.0-OpenSSH_9.6\r\n", malformedText},
+        {"status not a number", "HTTP/1.1 2x0 OK\r\n\r\n", malformedText},
+        {"unknown version", "HTTP/2 200\r\n\r\n", malformedText},
+        {"informational", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx", malformedText},
+        {"header without colon", "HTTP/1.1 200 OK\r\nContent-Length 1\r\n\r\nx", malformedText},
+        {"space before colon", "HTTP/1.1 200 OK\r\nContent-Length : 1\r\n\r\nx", malformedText},
+        {"folded header line", "HTTP/1.1 200 OK\r\nX-Note: a\r\n folded: b\r\nContent-Length: 1\r\n\r\nx", malformedText},
+        {"conflicting lengths", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nxx", malformedText},
+        {"negative length", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\nx", malformedText},
+        {"19-digit length", "HTTP/1.1 200 OK\r\nContent-Length: 9999999999999999999\r\n\r\nx", malformedText},
+        {"gzip transfer coding", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n",
+         malformedText},
+        {"bad chunk size", chunked + "zz\r\nx", malformedText},
+        {"16-digit chunk size", chunked + "1000000000000000\r\nx", malformedText},
+        {"chunk size line over 4 KB", chunked + "1;" + QByteArray(5000, 'a'), malformedText},
+        {"missing chunk end", chunked + "1\r\nxy\r\n0\r\n\r\n", malformedText},
+        {"trailer over 64 KB", longTrailer, QStringLiteral("error: response headers too large")},
+    };
+    for (const MalformedRow &row : malformed) {
         ScriptedServer server;
         QVERIFY(server.isListening());
-        server.setScripts({reply(response, false)});
+        server.setScripts({reply(row.response, false)});
         PackageDownload download;
         DownloadRecorder record(&download);
         download.start(loopbackRequest(server.url(QStringLiteral("/p.zip"))));
-        QTRY_VERIFY2_WITH_TIMEOUT(record.done(), name, 10000);
-        QVERIFY2(record.finishes == QStringList{QStringLiteral("error: malformed response")},
-                 qPrintable(QString::fromLatin1(name) + QLatin1Char(' ') + record.finishes.join(QLatin1Char('|'))));
-        if (record.started.isEmpty()) QVERIFY2(record.chunkSizes.isEmpty(), name);
+        QTRY_VERIFY2_WITH_TIMEOUT(record.done(), row.name, 10000);
+        QVERIFY2(record.finishes == QStringList{row.finish},
+                 qPrintable(QString::fromLatin1(row.name) + QLatin1Char(' ') + record.finishes.join(QLatin1Char('|'))));
+        if (record.started.isEmpty()) QVERIFY2(record.chunkSizes.isEmpty(), row.name);
     }
 
     // https 连到明文服务：握手必然失败。服务收到握手消息就回一段 HTTP 文本、连接保持。
@@ -2517,6 +2588,120 @@ void UpdateManifestTest::packageDownloadWorksThroughProxies()
     QVERIFY2(httpRecord.failedWithText(), qPrintable(httpRecord.finishes.join(QLatin1Char('|'))));
     QVERIFY2(socksRecord.failedWithText(), qPrintable(socksRecord.finishes.join(QLatin1Char('|'))));
     QCOMPARE(target.connectionCount(), 2);
+}
+
+void UpdateManifestTest::proxyDecisionIsRequired()
+{
+    ScriptedServer server;
+    QVERIFY(server.isListening());
+    server.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Content-Length: 1"}) + "x")});
+    const QUrl url = server.url(QStringLiteral("/p.zip"));
+
+    // proxyFor 给出 DefaultProxy（含默认构造的 QNetworkProxy()）等于没有决定，会落到应用级默认代理上：
+    // 不连接，按失败结束。
+    for (const QNetworkProxy &proxy :
+         {QNetworkProxy(), QNetworkProxy(QNetworkProxy::DefaultProxy, QStringLiteral("127.0.0.1"), server.port())}) {
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(url);
+        request.proxyFor = [proxy](const QUrl &) { return proxy; };
+        download.start(request);
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("error: no proxy decision")});
+        QVERIFY(record.started.isEmpty());
+    }
+
+    // proxyFor 为空：明确直连。这一次是服务收到的第一条连接，上面两次都没有连。
+    PackageDownload download;
+    DownloadRecorder record(&download);
+    PackageDownload::Request request = loopbackRequest(url);
+    request.proxyFor = {};
+    download.start(request);
+    QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+    QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+    QCOMPARE(record.body, QByteArray("x"));
+    QCOMPARE(server.connectionCount(), 1);
+}
+
+void UpdateManifestTest::partialResponseMustMatchRequest()
+{
+    // 206 必须与请求对得上，否则应答有误：不发 responseStarted、不交正文，状态码照实给出。
+    // 写完都不断开：失败不能是靠对方断开才发现的。
+    struct Row {
+        const char *name;
+        qint64 resumeFrom;
+        QList<QByteArray> fields;
+    };
+    const QList<Row> rows{
+        {"no Content-Range", 4096, {"Content-Length: 1044480"}},
+        {"open last byte", 4096, {"Content-Range: bytes 4096-/1048576", "Content-Length: 1044480"}},
+        {"unknown total", 4096, {"Content-Range: bytes 4096-1048575/*", "Content-Length: 1044480"}},
+        {"first after last", 4096, {"Content-Range: bytes 4096-4095/1048576", "Content-Length: 0"}},
+        {"last beyond total", 4096, {"Content-Range: bytes 4096-1048576/1048576", "Content-Length: 1044481"}},
+        {"not to the end", 4096, {"Content-Range: bytes 4096-8191/1048576", "Content-Length: 4096"}},
+        {"length mismatch", 4096, {"Content-Range: bytes 4096-1048575/1048576", "Content-Length: 1000"}},
+        {"other start", 4096, {"Content-Range: bytes 0-1048575/1048576", "Content-Length: 1048576"}},
+        {"no Range sent", 0, {"Content-Range: bytes 0-1048575/1048576", "Content-Length: 1048576"}},
+        {"two ranges", 4096,
+         {"Content-Range: bytes 4096-1048575/1048576", "Content-Range: bytes 8192-1048575/1048576",
+          "Content-Length: 1044480"}},
+    };
+    for (const Row &row : rows) {
+        ScriptedServer server;
+        QVERIFY(server.isListening());
+        server.setScripts(
+            {reply(responseHead("HTTP/1.1 206 Partial Content", row.fields) + QByteArray(1000, 'x'), false)});
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        PackageDownload::Request request = loopbackRequest(server.url(QStringLiteral("/p.zip")));
+        request.resumeFrom = row.resumeFrom;
+        download.start(request);
+        QTRY_VERIFY2_WITH_TIMEOUT(record.done(), row.name, 10000);
+        QVERIFY2(record.finishes == QStringList{QStringLiteral("error: malformed response")},
+                 qPrintable(QString::fromLatin1(row.name) + QLatin1Char(' ') + record.finishes.join(QLatin1Char('|'))));
+        QVERIFY2(record.started.isEmpty(), row.name);
+        QVERIFY2(record.chunkSizes.isEmpty(), row.name);
+        QCOMPARE(download.httpStatus(), 206);
+    }
+}
+
+void UpdateManifestTest::requestTargetIsEncoded()
+{
+    ScriptedServer server;
+    QVERIFY(server.isListening());
+    server.setScripts({reply(responseHead("HTTP/1.1 200 OK", {"Content-Length: 1"}) + "x")});
+    // 地址里的空格和 CR LF，不管是原文里的 %0D%0A，还是经 DecodedMode 设进去的原始字符，都编码进请求行：
+    // 请求行只有一行，头部行数与普通地址一样，地址加不出头部。
+    const QUrl plain = server.url(QStringLiteral("/p.zip"));
+    const QUrl escaped(QStringLiteral("http://127.0.0.1:") + QString::number(server.port())
+                       + QStringLiteral("/a b/p.zip?x=%0D%0AX-Injected:%201"));
+    QUrl raw = plain;
+    raw.setPath(QStringLiteral("/a\r\nX-Path: 1/p.zip"), QUrl::DecodedMode);
+    raw.setQuery(QStringLiteral("x=\r\nX-Query: 1"), QUrl::DecodedMode);
+    QVERIFY2(escaped.isValid(), qPrintable(escaped.errorString()));
+    QVERIFY2(raw.isValid(), qPrintable(raw.errorString()));
+    for (const QUrl &url : {plain, escaped, raw}) {
+        PackageDownload download;
+        DownloadRecorder record(&download);
+        download.start(loopbackRequest(url));
+        QTRY_VERIFY_WITH_TIMEOUT(record.done(), 10000);
+        QCOMPARE(record.finishes, QStringList{QStringLiteral("ok")});
+    }
+    const QList<QByteArray> heads = server.requestHeads();
+    QCOMPARE(heads.size(), 3);
+    const QList<QByteArray> plainLines = requestLines(heads.at(0));
+    QCOMPARE(plainLines.size(), 6); // 请求行加 Host、User-Agent、Accept、Accept-Encoding、Connection
+    QCOMPARE(requestLines(heads.at(1)).value(0), QByteArray("GET /a%20b/p.zip?x=%0D%0AX-Injected:%201 HTTP/1.1"));
+    for (const QByteArray &head : heads) {
+        const QList<QByteArray> lines = requestLines(head);
+        QVERIFY2(lines.size() == plainLines.size(), head.constData());
+        QVERIFY2(lines.first().split(' ').size() == 3 && lines.first().startsWith("GET /")
+                     && lines.first().endsWith(" HTTP/1.1"),
+                 head.constData());
+        QCOMPARE(lines.mid(1), plainLines.mid(1));
+    }
+    QVERIFY2(requestLines(heads.at(2)).value(0).contains("%0D%0AX-Path:%201") && heads.at(2).contains("%0D%0AX-Query:%201"),
+             heads.at(2).constData());
 }
 
 // 下载测试会创建进度框，需要 QApplication。没有指定平台时用 offscreen，不在桌面上弹窗。

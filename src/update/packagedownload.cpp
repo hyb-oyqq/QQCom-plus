@@ -51,26 +51,17 @@ bool parseHex(QByteArrayView text, qint64 *value)
     return true;
 }
 
-// "bytes <首>-<尾>/<总长>"，总长可以是 "*"（取 -1）。格式不对或范围不成立时两者都是 -1。
-void parseContentRange(const QByteArray &value, qint64 *first, qint64 *total)
+// "bytes <首>-<尾>/<总长>"，要求首 <= 尾 < 总长；总长是 "*" 不算合格。
+bool parseContentRange(const QByteArray &value, qint64 *first, qint64 *last, qint64 *total)
 {
-    *first = -1;
-    *total = -1;
-    if (!value.toLower().startsWith("bytes ")) return;
+    if (!value.toLower().startsWith("bytes ")) return false;
     const QByteArray spec = value.mid(6).trimmed();
     const qsizetype dash = spec.indexOf('-');
     const qsizetype slash = spec.indexOf('/');
-    qint64 start = 0;
-    qint64 last = 0;
-    qint64 size = -1;
-    if (dash <= 0 || slash <= dash + 1) return;
-    if (!parseDecimal(QByteArrayView(spec).first(dash), &start)
-        || !parseDecimal(QByteArrayView(spec).sliced(dash + 1, slash - dash - 1), &last) || last < start)
-        return;
-    const QByteArray complete = spec.mid(slash + 1);
-    if (complete != "*" && (!parseDecimal(complete, &size) || last >= size)) return;
-    *first = start;
-    *total = size;
+    if (dash <= 0 || slash <= dash + 1) return false;
+    return parseDecimal(QByteArrayView(spec).first(dash), first)
+        && parseDecimal(QByteArrayView(spec).sliced(dash + 1, slash - dash - 1), last)
+        && parseDecimal(QByteArrayView(spec).sliced(slash + 1), total) && *first <= *last && *last < *total;
 }
 
 // 应答头结尾（空行之后）的位置，还没收到空行时为 -1。行尾可以是 CRLF 或单独的 LF。
@@ -179,8 +170,13 @@ void PackageDownload::openConnection()
 {
     m_stage = Stage::Head;
     m_buffer.clear();
-    QNetworkProxy proxy = m_request.proxyFor ? m_request.proxyFor(m_url) : QNetworkProxy(QNetworkProxy::NoProxy);
-    if (proxy.type() == QNetworkProxy::DefaultProxy) proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    const QNetworkProxy proxy =
+        m_request.proxyFor ? m_request.proxyFor(m_url) : QNetworkProxy(QNetworkProxy::NoProxy);
+    // DefaultProxy（含默认构造的 QNetworkProxy()）会让套接字落到应用级默认代理上，等于调用方没有决定：不连接。
+    if (proxy.type() == QNetworkProxy::DefaultProxy) {
+        finish(false, QStringLiteral("no proxy decision"));
+        return;
+    }
 
     auto *socket = new QSslSocket(this);
     m_socket = socket;
@@ -289,28 +285,27 @@ void PackageDownload::handleHead(const ResponseHead &head, const QByteArray &res
 {
     const int status = head.status;
     if (isRedirectStatus(status)) {
-        const QList<QByteArray> locations = head.values("location");
-        if (!locations.isEmpty()) {
-            followRedirect(locations.first());
+        // 相对地址按当前地址解析。Location 为空或指回当前地址（片段不算）时不跟，免得同一个地址连上 5 次。
+        const QByteArray location = head.values("location").value(0);
+        const QUrl target = m_url.resolved(QUrl::fromEncoded(location));
+        if (!location.isEmpty() && target.adjusted(QUrl::RemoveFragment) != m_url.adjusted(QUrl::RemoveFragment)) {
+            followRedirect(target);
             return;
         }
     }
-    // 最终应答。没有 Location 的跳转状态码也算，按意外的状态码失败。
+    // 最终应答，状态码照实记下。没有可跟的 Location 的跳转状态码也算，按意外的状态码失败。
+    m_status = status;
     const bool success = status == 200 || status == 206;
-    if (success && !chooseFraming(head)) {
+    qint64 rangeStart = -1;
+    qint64 totalSize = -1;
+    if (success && (!chooseFraming(head) || (status == 206 && !checkPartial(head, &rangeStart, &totalSize)))) {
         finish(false, MalformedResponse);
         return;
     }
-    qint64 rangeStart = -1;
-    qint64 totalSize = -1;
     if (status == 200) {
         rangeStart = 0;
         if (m_framing == Framing::Length) totalSize = m_remaining;
-    } else if (status == 206) {
-        const QList<QByteArray> ranges = head.values("content-range");
-        parseContentRange(ranges.value(0), &rangeStart, &totalSize);
     }
-    m_status = status;
     emit responseStarted(status, rangeStart, totalSize);
     if (m_finished) return;
     if (!success) {
@@ -325,14 +320,30 @@ void PackageDownload::handleHead(const ResponseHead &head, const QByteArray &res
     if (!rest.isEmpty()) readBody(rest);
 }
 
-void PackageDownload::followRedirect(const QByteArray &location)
+// 206 必须与请求对得上：只有一个 Content-Range，"bytes <首>-<尾>/<总长>" 合格；首等于请求的 resumeFrom
+// （没带 Range 的请求不该收到 206）；尾是总长减一（请求的是到结尾的范围）；按长度收时
+// Content-Length 等于尾减首加一。分块传输时 Content-Length 本来就不算，不比较。
+bool PackageDownload::checkPartial(const ResponseHead &head, qint64 *first, qint64 *total) const
+{
+    const QList<QByteArray> ranges = head.values("content-range");
+    qint64 start = 0;
+    qint64 last = 0;
+    qint64 size = 0;
+    if (ranges.size() != 1 || !parseContentRange(ranges.first(), &start, &last, &size)) return false;
+    if (m_request.resumeFrom <= 0 || start != m_request.resumeFrom || last != size - 1) return false;
+    if (m_framing == Framing::Length && m_remaining != last - start + 1) return false;
+    *first = start;
+    *total = size;
+    return true;
+}
+
+void PackageDownload::followRedirect(const QUrl &target)
 {
     if (++m_redirects > MaxRedirects) {
         finish(false, QStringLiteral("too many redirects"));
         return;
     }
-    // 相对地址按当前地址解析。先判定再断开旧连接，不允许的目标一次都不连。
-    const QUrl target = m_url.resolved(QUrl::fromEncoded(location));
+    // 先判定再断开旧连接，不允许的目标一次都不连。
     if (!isHttpUrl(target) || !redirectAllowed(m_url, target, m_request.urlAllowed)) {
         finish(false, QStringLiteral("redirect to a disallowed URL"));
         return;
