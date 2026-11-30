@@ -86,10 +86,12 @@ ManifestStatus evaluate(const QByteArray &json, const QString &current, UpdateOf
 }
 
 // 下载用的时间参数（经 UpdateService::setDownloadTimingsForTest）。大多数用例只需要「卡住发生了」或「4 次都失败了」，
-// 用短的卡住时长和重试间隔跑得快；要在重试间隔里动手的用例把那一段放长到 ActingPauseMs，不和短间隔赛跑；
-// 要趁连接停着（发了一部分就不再发，或一直不应答）动手的用例把卡住时长放长到 ActingStallMs，不和 1 秒的卡住计时赛跑。
+// 用短的卡住时长和重试间隔跑得快。卡住时长取 3 秒：等卡住真的发生的用例，以及收正文时不该卡住的用例，
+// 都要求两段正文之间事件循环停顿不超过它，1 秒在很忙的机器上余量不够；只有故意卡住的几行要多等这点时间。
+// 要在重试间隔里动手的用例把那一段放长到 ActingPauseMs，不和短间隔赛跑；
+// 要趁连接停着（发了一部分就不再发，或一直不应答）动手的用例把卡住时长放长到 ActingStallMs，不和卡住计时赛跑。
 // 产品默认值（10 秒、400/3000/8000 ms）由 stalledDownloadLogsStall 和 defaultRetryPauses 按真实时间固定住。
-constexpr int FastStallMs = 1000;
+constexpr int FastStallMs = 3000;
 constexpr int FastPauseMs = 30;
 constexpr int ActingPauseMs = 2000;
 constexpr int ActingStallMs = 5000;
@@ -4120,6 +4122,7 @@ void UpdateManifestTest::downloadTimingsAreClamped()
     constexpr qint64 n = 70001;
     // 第 1 次发到 N 就断开，第 2 次续传 1000 字节就断开，第 3 次续传到结尾：两段间隔分别是 -5 和 0。
     PackageRun run(file, {cutAfter(n), cutAfter(1000), FileStep()});
+    run.setTimings(ActingStallMs, fastPausesMs()); // 先定一个宽裕的卡住时长，下面的 0 应当不改它
     run.setTimings(0, {-5, 0});
     QVERIFY(run.start());
     QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 10000);
