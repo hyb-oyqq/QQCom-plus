@@ -1,4 +1,4 @@
-# QQCom-plus AI / CLI 接入（第一阶段）
+# QQCom-plus AI / CLI 接入
 
 QQCom-plus 提供原生 JSON CLI，能执行本机终端命令的 AI 可操作窗口中的 A/B 端点，读取真实状态、监视记录和界面文本，并编辑快捷指令分组。CLI 随程序发布，无须额外安装 Python、Node.js 或其他服务。
 
@@ -119,7 +119,7 @@ CLI 在两种模式下都可用。专家模式下窗口右下角有「CLI」入�
 ## 数据与结果约定
 
 - 开关端口和发送返回 `submitted`，表示操作提交给 I/O 线程。连接结果查看端点状态，发送结果查看 TX。`LocalCompleted` 仅表示本地接受写入，不能证明远端收到或执行。响应需按端点、会话、来源和协议判断。
-- TCP 服务器发送广播到全部客户端，第一阶段不支持指定 peer。
+- TCP 服务器发送广播到全部客户端，不支持指定 peer。
 - 历史单条预览最多 4096 字节，明确返回 `rawLength`、`previewLength` 和 `truncated`。
 - 历史查询默认从最早保留记录开始，每次最多 200 条、64 KiB 原始预览和 10000 条扫描。使用 `nextCursor` 继续直到 `hasMore=false`；未命中筛选时也应推进游标。淘汰造成跳段返回 `gap=true`；清空/载入示例使旧游标失效。
 - 查询报告 `pendingRows`；界面文本还报告 `projectionInProgress`，不将尚在批次队列或重绘中的数据当作显示完成。

@@ -24,8 +24,8 @@ https://github.com/hyb-oyqq/QQCom-plus/releases/download/v<version>/QQCom-plus-<
 | 线路 | 行为 |
 | --- | --- |
 | 自动（默认，设置里显示为「自动：自动优选线路」） | 先直连 GitHub 读清单，首个请求只等 5 秒。拿不到 GitHub 的更新信息时（网络错误、HTTP 错误含限流返回的 403、返回内容不是合法清单）改用所选镜像再读一次，状态栏提示「已改用镜像线路」。镜像也失败只报一次「检查更新失败」，不在两条线路间来回重试。镜像前缀有效时，安装包下载前先测速，从快的一边下载，见下文 |
-| 镜像 | 清单和安装包都经所选镜像，不先试直连 |
-| 直连 | 只访问 GitHub，不使用镜像 |
+| 镜像（设置里显示为「总是用镜像」） | 清单和安装包都经所选镜像，不先试直连 |
+| 直连（设置里显示为「只连 GitHub」） | 只访问 GitHub，不使用镜像 |
 
 镜像的用法是把原始地址整个接在镜像前缀后面。经镜像读取清单时，地址由 raw 清单地址和前缀拼成：
 
@@ -73,6 +73,8 @@ SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装
 | `channel` | `stable` 或 `beta` |
 | `version` | 目标版本，使用 `主.次.修订` |
 | `mandatory` | 是否强制升级；默认 `false` |
+| `releaseDate` | 发布时间（UTC，ISO 8601），仅供记录，客户端不使用 |
+| `download.type` | 必须为 `zip` |
 | `download.url` | Release zip 的 HTTPS 地址 |
 | `download.size` | zip 字节数 |
 | `download.sha256` | zip 的 SHA-256，用于发现下载损坏 |
@@ -163,7 +165,7 @@ build/releases/
 发布校验报告、线上清单/Release 快照及测试日志统一保存到 `build/release-verification/<version>/`，测试截图放在其中的 `screenshots/`。确认线上与最终 ZIP 一致后，可删除重复下载包、打包暂存和旧版本运行库；清理前检查正在运行的 QQCom-plus 程序路径。
 
 1. 版本号直接改 `version/version.h` 里的主/次/修订号，构建只刷新时间戳。本版更新记录标题用 `# QQCom-plus-<version>-win64`，最新记录置顶，保留原有历史标题和 `1.内容`、条目间空行的格式。
-2. 使用固定 Qt Kit 构建 Release，并运行 core/UI 测试。检查工作区并 `git fetch origin master` 核对分支差异，提交源码、规则、文档和更新记录，创建并推送 `v<version>` 标签及 `master`。不提交构建产物，不强制推送，不移动已有发布标签。
+2. 使用固定 Qt Kit 构建 Release，并运行 core、update、UI 测试（命令见 [开发与验证](DEVELOPMENT.md)）。检查工作区并 `git fetch origin master` 核对分支差异，提交源码、规则、文档和更新记录，创建并推送 `v<version>` 标签及 `master`。不提交构建产物，不强制推送，不移动已有发布标签。
 3. 推送标签后，GitHub Actions 构建 Release 并运行核心、升级和 UI 测试，整理仅含运行文件的目录（程序、Qt/MSVC 运行库、插件、更新器及 CLI 入口和说明），用 `scripts/package_release.ps1` 打包并校验，再创建同名 Release `QQCom-plus-<version>-win64` 并上传 ZIP。包内说明来自根目录 `更新记录.md`，Release 说明取其中本版一节。工作流失败时不生成 Release；修复后发新的修订版本，不移动标签。工作流细节见 [开发与验证](DEVELOPMENT.md#github-actions-自动构建与发布)。
 4. 从 Release 附件链接重新下载 ZIP，检查完整性，核对大小和 SHA-256 与 Release 说明一致；需要本地留档时把 ZIP 和 `固件更新记录.md` 复制到 `build/releases/`。清单数据以验证后的线上附件为准。
 5. 在干净机器安装旧版本，验证清单检查、下载、文件覆盖、配置保留和重新启动。
@@ -195,6 +197,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local_update_test.ps
   -BinaryDir build/release-runtime/<version>
 ```
 
-## 还没做的部分
+## 尚未实现
 
-检查、下载、校验、覆盖和重启已经接入。更新请求默认使用系统代理，也可在设置里改为不使用代理或自定义代理；下载连续 10 秒没有新字节会中断重试，重试时从已收到的位置续传，过程写在本机 update.log。还没做的是代码签名、清单签名和错误日志上传。更新仍由用户确认，不做后台静默强制升级。错误日志不上传用户通信数据。
+尚未实现的是代码签名、清单签名和错误日志上传。更新仍由用户确认，不做后台静默强制升级。错误日志不上传用户通信数据。

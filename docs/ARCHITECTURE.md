@@ -12,13 +12,13 @@
 | `src/discovery` | 在线程池枚举串口，合并重叠请求，发布变化快照 | 不操作界面；网卡枚举目前仍由端口控件完成 |
 | `src/persistence` | QSettings 偏好、地址历史及旧产品配置迁移 | 显示偏好延迟落盘，地址历史显式同步 |
 | `src/automation` | 原生 CLI、同用户命名管道、能力 Schema 和参数校验 | CLI 自动发现实例；不持有控件或通信实例 |
-| `src/update` | OTA 清单解析、下载和校验、更新器启动；更新线路与镜像推导 | 稳定清单来自 GitHub；覆盖与重启由独立更新器执行。`updatecore.pri`（updatemanifest + updateroute，只依赖 QtCore）由更新服务和设置窗口共用 |
-| `src/ui/common` | 编码、格式化、图标、尺寸与公共对话框 | 不重复实现业务文件格式 |
+| `src/update` | OTA 清单解析、检查与测速编排、安装包下载和校验、更新器启动；更新线路、镜像推导与更新专用代理 | 稳定清单来自 GitHub；`UpdateService` 用 Qt 下载组件取清单和测速，重试等待 0.4/3/8 秒并管理 `.part` 续传；安装包由 `PackageDownload` 自建 TLS 连接下载，原因见 [OTA](OTA.md)；覆盖与重启由独立更新器执行。`updatecore.pri`（updatemanifest + updateroute，含 `UpdateProxy`，只依赖 QtCore）由更新服务和设置窗口共用 |
+| `src/ui/common` | 编码、格式化、图标、尺寸、公共对话框与 `AppTheme`；`uimode` 管精简/专家模式的偏好键与首次启动判定 | 不重复实现业务文件格式；界面切换和「停止并切换」拦截在主窗口 `applyExpertMode` |
 | `src/ui/panels` | 端口、监视、发送、快捷指令、A/B 桥接 | 面板各自管理交互，主窗口接线 |
-| `src/ui/appearance` | 外观设置模型与偏好读写、主色派生配色、背景图的读取/导入/铺放/模糊、窗口背景运行时状态（`Backdrop`） | `resources/styles` 里的两份 QSS 是带 `@token@` 的模板，`AppTheme` 按明暗、主色和是否显示背景图填好整份再套用；默认外观的填充结果与原 QSS 逐字一致。无图时不缓存、不装事件过滤器 |
+| `src/ui/appearance` | 外观设置模型与偏好读写、主色派生配色、背景图的读取/导入/铺放/模糊、窗口背景运行时状态（`Backdrop`） | `resources/styles` 里的两份 QSS 是带 `@token@` 的模板，`AppTheme`（在 `src/ui/common`）按明暗、主色和是否显示背景图填好整份再套用；默认外观的填充结果与原 QSS 逐字一致。无图时不缓存、不装事件过滤器 |
 | `src/ui/settings` | 设置窗口及常规、外观、数据显示、发送、日志、更新各页 | 各页绑定面板已有的命令和偏好，不另存一份状态；更新页的即时动作经主窗口转给更新服务 |
 | `resources` | QSS、图标和 Qt 资源 | 图标随资源一起提交 |
-| `tests` | core、ui、perf、stress | 与产品共享实际模块源码 |
+| `tests` | core、update、ui、perf、stress | 与产品共享实际模块源码 |
 
 `QQCom.pro` 聚合 `src/ui/ui.pri`、`src/services.pri` 和 `src/update/update.pri`；服务层引入 domain/transport/app/discovery/persistence/automation 的 `.pri`。`ui.pri` 与 `update.pri` 都引入 `src/update/updatecore.pri`，靠 `QQCOM_PRI` 防止重复加入。核心测试只引入服务层。根目录主窗口作为组合入口保留，无需为目录对称而搬动或创建空模块。
 
@@ -56,7 +56,7 @@ UDP 来源展示集合与有缓冲的组帧会话各有每端 256 个上限。�
 
 - 单条历史载荷预览最多 4 KiB，同时保留原始长度与截断标记。
 - 模型最多 512 MiB 预览载荷 / 2,000 万条记录，超限释放最旧记录，单批本身超限也受约束。
-- 文本视图另有 400 万块 / 5.12 亿字符上限。模型和视图释放都必须提示，不能静默丢弃。
+- 文本视图另有 400 万块 / 512 Mi（约 5.4 亿）字符上限。模型和视图释放都必须提示，不能静默丢弃。
 - 消息元数据、QString、文本布局和跨线程待处理事件另占内存。历史重建已分批，但清空旧文档和单批布局仍是同步 Qt 操作；日志仍在 GUI 写盘。
 
 ## 指令与持久化
@@ -76,16 +76,6 @@ RAW 发送每次只保留一块待提交数据，以 UUID 关联 I/O 线程的�
 `PreferencesStore` 默认采用 QStandardPaths 的应用配置目录；显式传入文件路径时不自动迁移。QQCom-plus 默认配置不存在时才复制旧配置（依次查找原 QQCom 和更早的 easyDebug 配置，只复制不移动），目标存在时优先保留新配置，迁移失败通过 `saveFailed` 上报。测试使用临时路径和独立应用身份。
 
 ## 当前边界
-
-设计参考采用分层、协议状态机和验证方法，不引入外部项目框架。2026-11-19 核对的项目及具体参考如下；仅按公开接口与行为独立实现，未复制外部实现代码。
-
-| 项目与参考入口 | 参考点及本项目决策 |
-| --- | --- |
-| [Qt SerialPort 官方终端](https://github.com/qt/qtserialport/tree/v6.10.1/examples/serialport/terminal) | 异步读写、错误处理、写出进度；区分提交、本地接受与实际写出，RAW 不再按排队动作计完成 |
-| [pySerial Windows 后端](https://github.com/pyserial/pyserial/blob/master/serial/serialwin32.py) | 显式初始化 DTR/RTS、DSR 握手；本项目清除 Qt 未覆盖的 DSR 残留标志 |
-| [Espressif IDF Monitor 串口读取](https://github.com/espressif/esp-idf-monitor/blob/master/esp_idf_monitor/base/serial_reader.py) | DTR/RTS 顺序影响自动复位；Windows 一次 DCB 更新控制线，其他平台先 RTS 后 DTR，实机仍需检查打开瞬间跳变 |
-| [tio](https://github.com/tio/tio) | 连接恢复、控制线与收发统计；保持异常、用户停止和本地接受结果分别可观察 |
-| [Serial Studio UART](https://github.com/Serial-Studio/Serial-Studio/blob/master/core/Devices/IO/Drivers/UART.cpp) | 多通信后端、显式控制线与数据处理分层；保留当前轻量分层，不引入其仪表盘或商业模块 |
 
 图标主要使用 Material Design Icons（Apache-2.0），保留资源文件中的来源与许可注释；引入外部代码前另行核对许可。
 

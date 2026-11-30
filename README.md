@@ -17,9 +17,12 @@ QQCom-plus 是一个基于 Qt Widgets 的 Windows 通信调试工作台，支持
 - 手动/定时发送、快捷指令分组、勾选/选中指令跨组移动、拖动排序和 QQCom/JCom/BLE 文件导入导出。
 - 原生 JSON CLI AI 接入：可自动发现/启动 QQCom-plus，查询能力，配置和开关端口、发送数据、读取状态与历史/界面文本，以及编辑快捷指令分组和指令；见 [接入说明](docs/CLI.md)。
 - 文件收发面板：RAW 直接字节流收发，兼容 CRC 与经典校验和的 XMODEM 单文件收发，以及兼容常见 BLE 调试助手的 YMODEM 文件收发。
+- 精简模式与专家模式：全新安装默认精简，只留 A 端、看数据、发数据，可一键切到完整的专家界面，详见 [使用约定](docs/UI_DESIGN.md)。
+- 设置窗口：不常改的选项集中在状态栏的「设置」，改动即时预览，点「确定」后保留；外观页可选主色、背景图和半透明/毛玻璃面板。
+- 自动更新：可选 GitHub 镜像线路、一键测速和单独的更新代理，安装包下载支持断点续传。
 - Windows x64 发布目录自动部署 Qt DLL 和插件，版本在 `version/version.h` 里改。
 
-A/B 桥接把一端收到的字节原样写到另一端。后台日志轮转仍在演进中；Windows 自动升级已经接入第一版检查、下载和覆盖流程。启动后会检查清单，设置 → 更新 →「立即检查」可以手动再查。协议和发布流程见 [OTA 方案](docs/OTA.md)。
+A/B 桥接把一端收到的字节原样写到另一端。目前没有日志轮转。Windows 自动升级支持检查、断点续传下载、校验、覆盖和重启，可选 GitHub 镜像线路，并可单独设置更新用的网络代理。启动约 3 秒后自动检查，设置 → 更新 →「立即检查」可手动检查。协议和发布流程见 [OTA 方案](docs/OTA.md)。
 
 ## 快速开始
 
@@ -28,7 +31,7 @@ A/B 桥接把一端收到的字节原样写到另一端。后台日志轮转仍�
 ### 开发环境
 
 - Windows x64
-- Qt 6.10.1 MSVC 2022（Widgets、Network、SerialPort、Concurrent、Core5Compat、Test）
+- Qt 6.10.1 MSVC 2022（Widgets、Network、SerialPort、Concurrent、Core5Compat、ImageFormats、Test）
 - Visual Studio 2022 C++ 工具链
 - PowerShell 5.1 或更高版本
 
@@ -49,7 +52,7 @@ $env:VCVARS64 = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxi
 
 ### 测试
 
-核心、UI 和性能测试的完整命令见 [开发与验证](docs/DEVELOPMENT.md)。提交前至少执行：
+核心、升级、UI 和性能测试的完整命令见 [开发与验证](docs/DEVELOPMENT.md)。提交前至少执行：
 
 ```powershell
 git diff --check
@@ -62,7 +65,7 @@ git diff --check
 | --- | --- |
 | `src/` | domain、transport、app、discovery、persistence、automation、ui、update；职责见 [架构](docs/ARCHITECTURE.md) |
 | `resources/` | 图标、样式和 Qt 资源 |
-| `tests` | 核心、UI、性能和压力测试 |
+| `tests` | 核心、升级、UI、性能和压力测试 |
 | `scripts` | Qt 部署、CLI 入口、OTA 打包、校验与演练工具 |
 | `docs` | 架构、使用、开发与贡献、CLI、OTA 说明 |
 | `ota/` | 客户端读取的稳定清单与清单模板，需提交 Git |
@@ -75,7 +78,7 @@ git diff --check
 
 版本号在 `version/version.h` 里手动修改，构建只刷新时间戳。版本记录维护在根目录 [更新记录](更新记录.md)，最终交付为 `build/releases/QQCom-plus-<version>-win64.zip` 和同目录的 `固件更新记录.md`。完整打包、附件校验及稳定版发布流程见 [OTA 方案](docs/OTA.md)，约定见 [项目规则](AGENTS.md)。
 
-GitHub Actions 会在每次推送和 PR 时构建 Release、运行核心测试并上传 ZIP 构建产物；推送与 `version/version.h` 一致的 `v<version>` 标签后，自动创建同名 GitHub Release 并附上 ZIP。触发条件和补发方式见 [开发与验证](docs/DEVELOPMENT.md#github-actions-自动构建与发布)。
+GitHub Actions 会在每次推送和 PR 时构建 Release、运行核心、升级和 UI 测试，打包并做更新器校验与升级演练，上传 ZIP 构建产物；推送与 `version/version.h` 一致的 `v<version>` 标签后，自动创建同名 GitHub Release 并附上 ZIP。触发条件和补发方式见 [开发与验证](docs/DEVELOPMENT.md#github-actions-自动构建与发布)。
 
 ## AI 直接操作
 

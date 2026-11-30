@@ -2,11 +2,11 @@
 
 ## 工具链与构建
 
-主要验证环境为 Windows x64、Qt 6.10.1 MSVC 2022、C++17 和 qmake。Qt 需安装 Widgets、Network、SerialPort、Concurrent、Core5Compat 和 Test。其他平台/MinGW 尚未完成发布验证。
+主要验证环境为 Windows x64、Qt 6.10.1 MSVC 2022、C++17 和 qmake。Qt 需安装 Widgets、Network、SerialPort、Concurrent、Core5Compat、Test 和 ImageFormats（背景图的 webp 格式依赖它，发布包也带这组图片插件）。其他平台/MinGW 尚未完成发布验证。
 
 仓库根目录执行 `build.bat`，或用 Qt Creator 打开 `QQCom.pro`。脚本默认使用当前开发机路径，可通过环境变量 `QT_BIN` 和 `VCVARS64` 指定其他匹配的 Kit。构建结果在 `build/release/release/QQCom-plus.exe`，生成物不会进入 Git。
 
-统一使用 `build/` 下的独立构建目录，不在源码根目录执行 qmake。Qt Creator 的构建目录也应设在 `build/` 下；`.qtcreator/QQCom.pro.user` 是本机 Kit 和运行配置，不提交。根目录不需要 `debug/`、`release/` 或 `.qmake.stash`，它们是早期在源码目录配置工程留下的产物，可以删除。
+统一使用 `build/` 下的独立构建目录，不在源码根目录执行 qmake。Qt Creator 的构建目录也应设在 `build/` 下；`.qtcreator/QQCom.pro.user` 是本机 Kit 和运行配置，不提交。根目录不需要 `debug/`、`release/` 或 `.qmake.stash`。
 
 | 路径 | 内容与清理方式 |
 | --- | --- |
@@ -36,6 +36,13 @@ nmake release
 set QT_QPA_PLATFORM=windows
 release\QQCom_ui_tests.exe -o ui-results.txt,txt
 cd ..\..
+
+mkdir build\update-tests
+cd build\update-tests
+qmake ..\..\tests\update\update_tests.pro -spec win32-msvc "CONFIG+=release" "CONFIG-=debug"
+nmake release
+release\QQCom_update_tests.exe -o update-results.txt,txt
+cd ..\..
 ```
 
 UI/traffic 性能工程引用主窗口版本头 `version/version.h`。qmake 后再 nmake，避免运行旧目标。测试返回非零或报告中出现 FAIL 都视为失败。无桌面环境可使用 `offscreen` 平台；字体、DPI、原生窗口布局问题仍需 Windows 平台验证。
@@ -49,12 +56,12 @@ Windows 串口控制线回归默认跳过。可在上述 cmd 环境中执行 `se
 | 测试 | 覆盖内容 |
 | --- | --- |
 | `tests/core` | TCP/UDP 回环收发、peer 来源、打开失败、组帧边界/兜底、按 peer 隔离、空闲重计时、关闭排空、指令格式往返、旧配置迁移 |
-| `tests/update` | OTA 清单协议、版本比较和发布包大小/SHA-256；镜像线路推导、回退与测速（本地回环服务）。更新器覆盖、配置保留和失败日志由 `scripts/test_ota.ps1` 覆盖。真实程序的检查、下载、覆盖和重启由 `scripts/local_update_test.ps1` 覆盖 |
-| `tests/ui` | 16 种端口类型组合、完整网卡地址/波特率显示、高级行布局、发送编码、过滤和重绘、历史容量、日志会话/退出、指令编辑与导入导出、设置窗口预览/取消/确定、外观（主色、背景图与面板效果的预览、确定、取消和恢复默认，保存的图丢失时按无图启动）、精简/专家模式（布局切换、切换拦截、B 端自动切回） |
+| `tests/update` | OTA 清单协议、版本比较和发布包大小/SHA-256；镜像线路推导、回退与测速；`PackageDownload` 的定长/分块/跳转/代理处理，断点续传、`.part` 清理、重试等待与失败日志，网络代理模式和 `update.log` 记录（均用本地回环服务）。更新器覆盖、配置保留和失败日志由 `scripts/test_ota.ps1` 覆盖。真实程序的检查、下载、覆盖和重启由 `scripts/local_update_test.ps1` 覆盖 |
+| `tests/ui` | 16 种端口类型组合、完整网卡地址/波特率显示、高级行布局、发送编码、过滤和重绘、历史容量、日志会话/退出、指令编辑与导入导出、设置窗口预览/取消/确定（含更新页的线路、镜像、测速和网络代理）、外观（主色、背景图与面板效果的预览、确定、取消和恢复默认，保存的图丢失时按无图启动）、精简/专家模式（布局切换、切换拦截、B 端自动切回） |
 | `tests/perf` | 实际组帧器、监视面板、指令表格探针；见 [性能说明](../tests/PERFORMANCE_TEST.md) |
 | `tests/stress` | TCP/UDP 发压、事件循环延迟分析、占用端口辅助工具 |
 
-修改共享运行时、消息或持久化时执行核心和 UI 全套；窄范围布局修改执行对应 UI 用例并检查实际文本绘制区域。测试数量随用例增长，以当前执行报告为准，历史计数只保留在归档记录。
+修改共享运行时、消息或持久化时执行核心和 UI 全套；修改 `src/update` 或设置「更新」页时执行 `tests/update`；窄范围布局修改执行对应 UI 用例并检查实际文本绘制区域。测试数量随用例增长，以当前执行报告为准，历史计数只保留在归档记录。
 
 没有 `window/expertMode` 的新配置会按内容判定为精简或专家，所以 `UiSmokeTest::init()` 在每个用例开始前把它写成专家模式，既有用例照旧按专家布局断言；`cleanup()` 清掉这个键。需要精简模式的用例自己调用 `applyExpertMode(false)`，或在建窗口前写入该键。切到精简的确认框是模态的，用例不能让它弹出：用 `MainWindow::setLeaveExpertConfirmation` 装上钩子，并在用例结束前清掉。
 
@@ -70,7 +77,7 @@ RAW 回归覆盖未打开端点、部分写入、停止后迟到的旧接受结�
 
 快捷指令 CLI 用例验证分组/指令增删改、稳定 UUID、只更新指定字段、排序、无效修改的原子性、完整内容分页、界面同步和重新加载后的持久化。GUI 编辑器与待发送快捷指令的忙碌保护也有用例覆盖；编辑操作不应触发发送信号。
 
-快捷面板重构用例覆盖编辑后复制/删除/拖动的数据保留、结尾符显示与值对应、元数据更新时保留编辑器和选中范围、切组后延迟动作失效，以及跨组移动和序列化缓存失效。发送调度器在核心测试中覆盖顺序、停止、循环、回调内重启和大批次单定时器约束。快捷发送链路使用真实 UDP 回环验收字节，不以未连接端点的错误记录代替发送成功。
+快捷面板用例覆盖编辑后复制/删除/拖动的数据保留、结尾符显示与值对应、元数据更新时保留编辑器和选中范围、切组后延迟动作失效，以及跨组移动和序列化缓存失效。发送调度器在核心测试中覆盖顺序、停止、循环、回调内重启和大批次单定时器约束。快捷发送链路使用真实 UDP 回环验收字节，不以未连接端点的错误记录代替发送成功。
 
 ## 版本与发布
 
@@ -101,6 +108,6 @@ powershell -NoProfile -File scripts/deploy_qt_windows.ps1 -Binary build/ui-tests
 
 从 `master` 创建短期分支，提交标题使用 Conventional Commits，例如 `fix: 修复 TCP 服务器关闭时的尾帧处理`。一次提交围绕一个主题，不混入生成物、个人配置或无关格式化。C++ 风格由根目录 `.clang-format` 和 `.editorconfig` 约束；历史文件不做无关的整篇重排。
 
-提交前执行 `git diff --check`、Release 构建及与改动有关的测试。修改服务层或公共控件执行对应 core/UI 回归；修改发布脚本执行 OTA 校验及更新演练。用 `git status --short` 检查完整文件列表，根目录的主窗口文件也要纳入检查。旧配置迁移路径和历史说明中的旧名称是兼容依据。
+提交前执行 `git diff --check`、Release 构建及与改动有关的测试。修改服务层或公共控件执行对应 core/UI 回归；修改发布脚本或 `src/update` 执行 `tests/update`、OTA 校验及更新演练。用 `git status --short` 检查完整文件列表，根目录的主窗口文件也要纳入检查。旧配置迁移路径和历史说明中的旧名称是兼容依据。
 
 源码、规则、文档、根目录更新记录、版本头和 `ota/stable.json` 入 Git；构建生成的头文件、二进制、日志、截图及本机配置不入 Git。`version/version.h` 是源码文件，不能随生成头一起删除。版本号使用 `主.次.修订`：破坏兼容性递增主版本，向后兼容的新能力递增次版本，问题修复递增修订版本。发布标签固定构建源码，后续维护提交到 `master`，不移动已有标签。
