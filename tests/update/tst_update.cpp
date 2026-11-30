@@ -86,11 +86,13 @@ ManifestStatus evaluate(const QByteArray &json, const QString &current, UpdateOf
 }
 
 // 下载用的时间参数（经 UpdateService::setDownloadTimingsForTest）。大多数用例只需要「卡住发生了」或「4 次都失败了」，
-// 用短的卡住时长和重试间隔跑得快；要在重试间隔里动手的用例把那一段放长到 ActingPauseMs，不和短间隔赛跑。
+// 用短的卡住时长和重试间隔跑得快；要在重试间隔里动手的用例把那一段放长到 ActingPauseMs，不和短间隔赛跑；
+// 要趁连接停着（发了一部分就不再发，或一直不应答）动手的用例把卡住时长放长到 ActingStallMs，不和 1 秒的卡住计时赛跑。
 // 产品默认值（10 秒、400/3000/8000 ms）由 stalledDownloadLogsStall 和 defaultRetryPauses 按真实时间固定住。
 constexpr int FastStallMs = 1000;
 constexpr int FastPauseMs = 30;
 constexpr int ActingPauseMs = 2000;
+constexpr int ActingStallMs = 5000;
 
 QList<int> fastPausesMs()
 {
@@ -416,6 +418,7 @@ private slots:
     void completePartIsVerifiedOnLastAttempt();
     void retryPausesGrow();
     void defaultRetryPauses();
+    void downloadTimingsAreClamped();
 
 private:
     QTemporaryDir m_logDir;
@@ -426,6 +429,14 @@ void UpdateManifestTest::initTestCase()
     // 更新日志写到临时目录，不污染 %TEMP%\QQCom-plus-update。
     QVERIFY(m_logDir.isValid());
     qputenv("QQCOM_UPDATE_LOG", m_logDir.filePath(QStringLiteral("update.log")).toUtf8());
+    // 进程里第一次显示进度框要加载样式、字体等，冷启动时实测一秒多，这段时间事件循环停着；更新服务在显示进度框之前
+    // 已经开始卡住计时。先在这里显示并画一次，免得哪个用例的短卡住时长（FastStallMs）被它拖过。offscreen 下不上桌面。
+    QProgressDialog warmUp(QStringLiteral("正在下载更新"), QStringLiteral("取消"), 0, 100);
+    warmUp.setMinimumDuration(0);
+    warmUp.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&warmUp));
+    warmUp.grab();
+    warmUp.close();
 }
 
 void UpdateManifestTest::acceptsNewerStableRelease()
@@ -1303,7 +1314,12 @@ void UpdateManifestTest::stalledDownloadLogsStall()
     QTRY_VERIFY_WITH_TIMEOUT(updateLogSince(logStart).contains(QStringLiteral("retry 2/4 after")), 25000);
     cancelDownloadDialog();
     const QString log = updateLogSince(logStart);
-    QVERIFY2(log.contains(QStringLiteral("stall abort")), qPrintable(log));
+    // 卡住时长是产品默认的 10 秒：中断那一刻已经这么久没有新字节。定时器可能早到约 5%，机器忙时会晚到。
+    const QRegularExpressionMatch stall =
+        QRegularExpression(QStringLiteral(R"(stall abort received \d+/\d+ idle (\d+) ms)")).match(log);
+    QVERIFY2(stall.hasMatch(), qPrintable(log));
+    const qint64 idleMs = stall.captured(1).toLongLong();
+    QVERIFY2(idleMs >= 9000 && idleMs <= 14000, qPrintable(QStringLiteral("idle %1 ms\n").arg(idleMs) + log));
     QVERIFY2(log.contains(QStringLiteral("retry 2/4 after stall")), qPrintable(log));
     QVERIFY2(!log.contains(QStringLiteral("retry 2/4 after error")), qPrintable(log));
     QVERIFY2(logContents(log).contains(QStringLiteral("stalled package HTTP 200 aborted")), qPrintable(log));
@@ -3079,7 +3095,7 @@ void UpdateManifestTest::packageRedirectMustStayAllowed()
 }
 
 // 正文比清单给的大小还长（应答声明的长度更大，或者干脆不给长度）：一超过就中断这一次，按 error 重试，
-// 超出的部分不写盘；4 次后报下载失败。服务器发完不断开，这一次只能靠中断马上结束，不是等 10 秒卡住。
+// 超出的部分不写盘；4 次后报下载失败。服务器发完不断开，这一次只能靠中断马上结束，不是等卡住计时到了才结束。
 void UpdateManifestTest::oversizedPackageBodyIsAborted()
 {
     const QuietUpdateOutput quiet;
@@ -3705,6 +3721,7 @@ void UpdateManifestTest::partialFileNeverOutlivesTheDownload()
         FileStep hold = cutAfter(n);
         hold.holdOpen = true;
         PackageRun run(file, {hold});
+        run.setTimings(ActingStallMs, fastPausesMs()); // 收到 N 之后连接停着，要在卡住计时到之前取消
         QVERIFY(run.start());
         QTRY_COMPARE_WITH_TIMEOUT(partSize(), n, 10000);
         cancelDownloadDialog();
@@ -3741,6 +3758,7 @@ void UpdateManifestTest::partialFileNeverOutlivesTheDownload()
         FileStep silent;
         silent.silent = true;
         PackageRun run(file, {cutAfter(n), silent});
+        run.setTimings(ActingStallMs, fastPausesMs()); // 第 2 次一直没有应答，要在卡住计时到之前取消
         QVERIFY(run.start());
         QTRY_COMPARE_WITH_TIMEOUT(run.ranges().size(), 2, 10000);
         QCOMPARE(partSize(), n);
@@ -3772,6 +3790,7 @@ void UpdateManifestTest::partialFileNeverOutlivesTheDownload()
         FileStep hold = cutAfter(n);
         hold.holdOpen = true;
         PackageRun run(file, {hold});
+        run.setTimings(ActingStallMs, fastPausesMs()); // 收到 N 之后连接停着，要在卡住计时到之前销毁
         QVERIFY(run.start());
         QTRY_COMPARE_WITH_TIMEOUT(partSize(), n, 10000);
         run.destroyService();
@@ -3934,7 +3953,7 @@ void UpdateManifestTest::completePartIsVerifiedOnLastAttempt()
         QString failure; // 第 4 次的失败行
         int timeoutMs;
     };
-    FileStep held; // 不给长度，整个文件发完却一直不断开：10 秒后被当成卡住中断
+    FileStep held; // 不给长度，整个文件发完却一直不断开：FastStallMs 后被当成卡住中断
     held.withLength = false;
     held.holdOpen = true;
     FileStep longer; // 声明的长度更长，发完整个文件就断开：按连接出错失败
@@ -3994,6 +4013,15 @@ bool gapMatches(qint64 gapMs, int pauseMs, int lateSlackMs)
     return gapMs >= pauseMs * 94 / 100 - 20 && gapMs <= pauseMs + lateSlackMs;
 }
 
+// 依次变长的各段间隔，按 gapMatches 允许的范围两两不重叠：哪一段用错了设定值都对不上。
+bool gapWindowsApart(const QList<int> &pausesMs, int lateSlackMs)
+{
+    for (qsizetype i = 0; i + 1 < pausesMs.size(); ++i) {
+        if (pausesMs.at(i) + lateSlackMs >= pausesMs.at(i + 1) * 94 / 100 - 20) return false;
+    }
+    return true;
+}
+
 QString gapsText(const QList<qint64> &gaps)
 {
     QStringList parts;
@@ -4019,23 +4047,27 @@ void UpdateManifestTest::retryPausesGrow()
     const QByteArray file = randomBytes(200 * 1024, 61);
     constexpr qint64 n = 70001;
 
-    // 4 次都在正文中途断开（之后每次续传 1000 字节就断），三段间隔依次是 100、400、900 ms。
+    // 三段间隔依次是 200、1000、2200 ms。每段允许晚到 700 ms（机器忙时），三段允许的范围仍互不重叠。
+    const QList<int> pauses{200, 1000, 2200};
+    constexpr int lateSlackMs = 700;
+    QVERIFY(gapWindowsApart(pauses, lateSlackMs));
+
+    // 4 次都在正文中途断开（之后每次续传 1000 字节就断）。
     {
-        const QList<int> pauses{100, 400, 900};
         PackageRun run(file, {cutAfter(n), cutAfter(1000)});
         run.setTimings(FastStallMs, pauses);
         QVERIFY(run.start());
-        QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 15000);
         const QString log = run.log();
         const QList<qint64> gaps = retryGaps(log);
         const QString context = gapsText(gaps) + QLatin1Char('\n') + log;
-        for (int i = 0; i < 3; ++i) QVERIFY2(gapMatches(gaps.at(i), pauses.at(i), 250), qPrintable(context));
+        for (int i = 0; i < 3; ++i) QVERIFY2(gapMatches(gaps.at(i), pauses.at(i), lateSlackMs), qPrintable(context));
         QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (error)"), qPrintable(context));
     }
-    // 最长的一段（第 4 次之前）里取消。
+    // 最长的一段（第 4 次之前，2200 ms）里取消：看到 retry 4/4 就动手，离这段间隔结束还有 2 秒左右。
     {
         PackageRun run(file, {cutAfter(n), cutAfter(1000)});
-        run.setTimings(FastStallMs, {100, 400, 1500});
+        run.setTimings(FastStallMs, pauses);
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 4/4 after error")), qPrintable(run.log()),
                                   10000);
@@ -4045,7 +4077,7 @@ void UpdateManifestTest::retryPausesGrow()
         QVERIFY2(packageLeftovers(QStringLiteral("0.3.0")).isEmpty(),
                  qPrintable(packageLeftovers(QStringLiteral("0.3.0")).join(QLatin1Char(' '))));
         QVERIFY2(run.log().contains(QStringLiteral("download canceled received %1").arg(n + 2000)), qPrintable(run.log()));
-        QTest::qWait(1800); // 越过原本 1500 ms 的间隔
+        QTest::qWait(pauses.last() + 300); // 越过原本的那段间隔
         const QString log = run.log();
         QCOMPARE(run.ranges().size(), 3);
         QVERIFY2(!log.contains(QStringLiteral("download attempt 4/4")), qPrintable(log));
@@ -4069,9 +4101,40 @@ void UpdateManifestTest::defaultRetryPauses()
     const QList<qint64> gaps = retryGaps(log);
     const QString context = gapsText(gaps) + QLatin1Char('\n') + log;
     const QList<int> defaults{400, 3000, 8000};
-    for (int i = 0; i < 3; ++i) QVERIFY2(gapMatches(gaps.at(i), defaults.at(i), 1500), qPrintable(context));
+    constexpr int lateSlackMs = 1500;
+    QVERIFY(gapWindowsApart(defaults, lateSlackMs));
+    for (int i = 0; i < 3; ++i) QVERIFY2(gapMatches(gaps.at(i), defaults.at(i), lateSlackMs), qPrintable(context));
     QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (disallowed URL)"), qPrintable(context));
     QCOMPARE(elsewhere.connectionCount(), 0);
+}
+
+// 仅测试用的时间参数取值不当：卡住时长 0 不采用（仍是原来的值，不会一开始就判成卡住），
+// 重试间隔里的负数和 0 都按 0。正常的小包照样续传下完、校验通过，两次重试之前几乎不等。
+void UpdateManifestTest::downloadTimingsAreClamped()
+{
+    const QuietUpdateOutput quiet;
+    // 负的间隔原样交给 QTimer 时 Qt 会警告并改用 1 ms：出现这条警告就说明负数没有按 0 处理。
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("negative interval")));
+    QVERIFY(noUpdaterBesideTests());
+    const QByteArray file = randomBytes(200 * 1024, 63);
+    constexpr qint64 n = 70001;
+    // 第 1 次发到 N 就断开，第 2 次续传 1000 字节就断开，第 3 次续传到结尾：两段间隔分别是 -5 和 0。
+    PackageRun run(file, {cutAfter(n), cutAfter(1000), FileStep()});
+    run.setTimings(0, {-5, 0});
+    QVERIFY(run.start());
+    QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 10000);
+    const QString log = run.log();
+    const QList<qint64> gaps = retryGaps(log);
+    const QString context = gapsText(gaps) + QLatin1Char('\n') + log;
+    QVERIFY2(!log.contains(QStringLiteral("stall abort")), qPrintable(context));
+    QVERIFY2(!log.contains(QStringLiteral("stalled package")), qPrintable(context));
+    QVERIFY2(log.contains(QStringLiteral("retry 2/4 after error received %1").arg(n)), qPrintable(context));
+    QVERIFY2(log.contains(QStringLiteral("retry 3/4 after error received %1").arg(n + 1000)), qPrintable(context));
+    QCOMPARE(run.ranges(), (QList<QByteArray>{QByteArray(), "bytes=" + QByteArray::number(n) + '-',
+                                              "bytes=" + QByteArray::number(n + 1000) + '-'}));
+    QVERIFY2(log.contains(verifiedLine(file)), qPrintable(context));
+    QVERIFY2(log.contains(QStringLiteral("updater script missing")), qPrintable(context));
+    for (int i = 0; i < 2; ++i) QVERIFY2(gaps.at(i) >= 0 && gaps.at(i) < 300, qPrintable(context));
 }
 
 // 下载测试会创建进度框，需要 QApplication。没有指定平台时用 offscreen，不在桌面上弹窗。

@@ -649,8 +649,10 @@ void UpdateService::setAcceptUpdatesWithoutPrompt(bool accept)
 
 void UpdateService::setDownloadTimingsForTest(int stallMs, const QList<int> &retryPausesMs)
 {
-    m_downloadStallMs = stallMs;
-    m_retryPausesMs = retryPausesMs;
+    // 卡住时长不到 1 ms 时不改：0 会让计时器一开始就触发。重试间隔里的负数按 0。
+    if (stallMs >= 1) m_downloadStallMs = stallMs;
+    m_retryPausesMs.clear();
+    for (const int pause : retryPausesMs) m_retryPausesMs << qMax(0, pause);
 }
 
 void UpdateService::startDownload(const UpdateOffer &offer)
