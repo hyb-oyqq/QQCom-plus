@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QJsonDocument>
@@ -82,6 +83,26 @@ ManifestStatus evaluate(const QByteArray &json, const QString &current, UpdateOf
                         QString *reason = nullptr)
 {
     return evaluateUpdateManifest(json, current, offer, reason);
+}
+
+// 下载用的时间参数（经 UpdateService::setDownloadTimingsForTest）。大多数用例只需要「卡住发生了」或「4 次都失败了」，
+// 用短的卡住时长和重试间隔跑得快；要在重试间隔里动手的用例把那一段放长到 ActingPauseMs，不和短间隔赛跑。
+// 产品默认值（10 秒、400/3000/8000 ms）由 stalledDownloadLogsStall 和 defaultRetryPauses 按真实时间固定住。
+constexpr int FastStallMs = 1000;
+constexpr int FastPauseMs = 30;
+constexpr int ActingPauseMs = 2000;
+
+QList<int> fastPausesMs()
+{
+    return {FastPauseMs, FastPauseMs, FastPauseMs};
+}
+
+// 第 attempt 次（2..4）之前那段间隔放长到 ActingPauseMs，其余仍是短间隔。
+QList<int> actingPauseBefore(int attempt)
+{
+    QList<int> pauses = fastPausesMs();
+    pauses[attempt - 2] = ActingPauseMs;
+    return pauses;
 }
 
 // 仅测试用的本地 HTTP 服务：按请求行里的路径做最长前缀匹配，回一个固定响应后关连接。
@@ -393,6 +414,8 @@ private slots:
     void fileErrorsEndTheDownload();
     void wrongPageOnResumeKeepsPartialFile();
     void completePartIsVerifiedOnLastAttempt();
+    void retryPausesGrow();
+    void defaultRetryPauses();
 
 private:
     QTemporaryDir m_logDir;
@@ -3035,6 +3058,7 @@ void UpdateManifestTest::packageRedirectMustStayAllowed()
     const qint64 logStart = updateLogSize();
     UpdateService service(QStringLiteral("0.2.0"));
     service.setAcceptUpdatesWithoutPrompt(true);
+    service.setDownloadTimingsForTest(FastStallMs, fastPausesMs());
     QSignalSpy done(&service, &UpdateService::checkCompleted);
     service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))),
                             UpdateService::CheckMode::Automatic, none);
@@ -3078,6 +3102,7 @@ void UpdateManifestTest::oversizedPackageBodyIsAborted()
         const qint64 logStart = updateLogSize();
         UpdateService service(QStringLiteral("0.2.0"));
         service.setAcceptUpdatesWithoutPrompt(true);
+        service.setDownloadTimingsForTest(FastStallMs, fastPausesMs());
         QSignalSpy done(&service, &UpdateService::checkCompleted);
         service.checkForUpdates(UpdateSources::direct(QUrl(origin + QStringLiteral("direct/stable.json"))),
                                 UpdateService::CheckMode::Automatic, none);
@@ -3143,12 +3168,16 @@ QString verifiedLine(const QByteArray &file)
 
 // 一次检查加下载，不经代理：清单给出 file 的大小和 SHA-256，安装包按 steps 应答（steps 为空时由调用方配 /dl/）。
 // 结束时点取消、关掉提示框，并删掉还留着的安装包文件，不在 %TEMP% 留痕迹。
+// Fast：短的卡住时长和重试间隔（见 FastStallMs）；Real：不调时间参数，用产品的默认值。
+enum class Timings { Fast, Real };
+
 class PackageRun final
 {
 public:
-    PackageRun(const QByteArray &file, const QList<FileStep> &steps)
+    PackageRun(const QByteArray &file, const QList<FileStep> &steps, Timings timings = Timings::Fast)
         : m_service(std::make_unique<UpdateService>(QStringLiteral("0.2.0")))
     {
+        if (timings == Timings::Fast) m_service->setDownloadTimingsForTest(FastStallMs, fastPausesMs());
         closeUpdateNotices();
         setLoopbackUpdateOrigin(QUrl(m_server.origin()));
         const QString origin = m_server.origin();
@@ -3187,6 +3216,8 @@ public:
         return check({QUrl(origin + QStringLiteral("direct/stable.json")), false,
                       applyMirror(prefix, QUrl(QString::fromLatin1(RawManifestUrl))), prefix});
     }
+    // 改这一次下载的卡住时长和重试间隔（要在 start() 之前调用）。
+    void setTimings(int stallMs, const QList<int> &pausesMs) { m_service->setDownloadTimingsForTest(stallMs, pausesMs); }
     // 程序退出时那样销毁服务。
     void destroyService() { m_service.reset(); }
     QString log() const { return updateLogSince(m_logStart); }
@@ -3377,6 +3408,7 @@ void UpdateManifestTest::interruptedDownloadResumesFromOffset()
     // .part 比清单大小还大（只可能是别处写的）：丢掉，这一次从 0 开始，不带 Range。
     {
         PackageRun run(file, {cutAfter(n), FileStep()});
+        run.setTimings(FastStallMs, actingPauseBefore(2)); // 要在第 2 次之前的间隔里动手
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
                                   10000);
@@ -3551,6 +3583,7 @@ void UpdateManifestTest::mismatchAfterResumeRestartsFromZero()
     FileStep foreign; // 范围对得上，内容却是另一个文件的
     foreign.content = randomBytes(file.size(), 24);
     PackageRun run(file, {cutAfter(n), foreign, FileStep()});
+    run.setTimings(FastStallMs, actingPauseBefore(3)); // 在第 3 次之前的间隔里检查残留
     QVERIFY(run.start());
     QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 3/4 after mismatch")), qPrintable(run.log()),
                               10000);
@@ -3681,13 +3714,14 @@ void UpdateManifestTest::partialFileNeverOutlivesTheDownload()
     // 连接出错后 .part 留着；在重试间隔里取消就删掉，也不再发下一次请求。
     {
         PackageRun run(file, {cutAfter(n), FileStep()});
+        run.setTimings(FastStallMs, actingPauseBefore(2)); // 要在第 2 次之前的间隔里动手
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
                                   10000);
         QCOMPARE(partSize(), n);
         cancelDownloadDialog();
         QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
-        QTest::qWait(800); // 越过 400 ms 的重试间隔
+        QTest::qWait(ActingPauseMs + 300); // 越过这段重试间隔
         QCOMPARE(run.ranges().size(), 1);
         QVERIFY2(packageLeftovers(version).isEmpty(), qPrintable(packageLeftovers(version).join(QLatin1Char(' '))));
     }
@@ -3696,6 +3730,7 @@ void UpdateManifestTest::partialFileNeverOutlivesTheDownload()
         FileStep foreign;
         foreign.content = randomBytes(file.size(), 28);
         PackageRun run(file, {foreign});
+        run.setTimings(FastStallMs, actingPauseBefore(2)); // 在第 2 次之前的间隔里检查残留
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after mismatch")), qPrintable(run.log()),
                                   10000);
@@ -3776,6 +3811,7 @@ void UpdateManifestTest::fileErrorsEndTheDownload()
     // 续传前 .part 变成只读：打不开。
     {
         PackageRun run(file, {cutAfter(n), FileStep()});
+        run.setTimings(FastStallMs, actingPauseBefore(2)); // 要在第 2 次之前的间隔里动手
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
                                   10000);
@@ -3790,6 +3826,7 @@ void UpdateManifestTest::fileErrorsEndTheDownload()
     // 续传时要写的那段被另一个句柄锁住：写不进。
     {
         PackageRun run(file, {cutAfter(n), FileStep()});
+        run.setTimings(FastStallMs, actingPauseBefore(2)); // 要在第 2 次之前的间隔里动手
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
                                   10000);
@@ -3810,6 +3847,7 @@ void UpdateManifestTest::fileErrorsEndTheDownload()
         FileStep longer; // 声明的长度更长：收完文件连接就断，下一次 .part 已经收全，直接改名
         longer.extraLength = 100;
         PackageRun run(file, {longer});
+        run.setTimings(FastStallMs, actingPauseBefore(2)); // 要在第 2 次之前的间隔里占住 .part
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 2/4 after error")), qPrintable(run.log()),
                                   10000);
@@ -3843,6 +3881,7 @@ void UpdateManifestTest::wrongPageOnResumeKeepsPartialFile()
         wrongPage.resume = FakeHttpServer::Resume::Ignore;
         wrongPage.content = page;
         PackageRun run(file, {cutAfter(n), wrongPage, FileStep()});
+        run.setTimings(FastStallMs, actingPauseBefore(3)); // 在第 3 次之前的间隔里量 .part
         QVERIFY(run.start());
         QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 3/4 after error")), qPrintable(run.log()),
                                   10000);
@@ -3916,6 +3955,122 @@ void UpdateManifestTest::completePartIsVerifiedOnLastAttempt()
         QVERIFY2(!log.contains(QStringLiteral("download failed after")), qPrintable(log));
         QCOMPARE(run.ranges().size(), 4);
     }
+    QCOMPARE(elsewhere.connectionCount(), 0);
+}
+
+namespace {
+
+// 日志里内容以 from 开头的第一行，到它之后内容以 to 开头的第一行，相隔多少毫秒（按行首的时间戳）；找不到时为 -1。
+qint64 logGapMs(const QString &log, const QString &from, const QString &to)
+{
+    QDateTime start;
+    for (const QString &raw : log.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QString line = raw.trimmed();
+        const QString content = line.section(QLatin1Char(' '), 1);
+        const QDateTime stamp = QDateTime::fromString(line.section(QLatin1Char(' '), 0, 0), Qt::ISODateWithMs);
+        if (!start.isValid()) {
+            if (content.startsWith(from)) start = stamp;
+            continue;
+        }
+        if (content.startsWith(to)) return stamp.isValid() ? start.msecsTo(stamp) : -1;
+    }
+    return -1;
+}
+
+// 第 2、3、4 次尝试之前各等了多久：从 "retry k/4 after" 那一行（排好下一次）到 "download attempt k/4" 那一行（开始下一次）。
+QList<qint64> retryGaps(const QString &log)
+{
+    QList<qint64> gaps;
+    for (int attempt = 2; attempt <= 4; ++attempt) {
+        gaps << logGapMs(log, QStringLiteral("retry %1/4 after").arg(attempt),
+                         QStringLiteral("download attempt %1/4 ").arg(attempt));
+    }
+    return gaps;
+}
+
+// 实际间隔与设定的对得上：Qt 的粗粒度定时器最多可能提前约 5%，机器忙时会晚一些。
+bool gapMatches(qint64 gapMs, int pauseMs, int lateSlackMs)
+{
+    return gapMs >= pauseMs * 94 / 100 - 20 && gapMs <= pauseMs + lateSlackMs;
+}
+
+QString gapsText(const QList<qint64> &gaps)
+{
+    QStringList parts;
+    for (const qint64 gap : gaps) parts << QString::number(gap);
+    return QStringLiteral("gaps ms: ") + parts.join(QLatin1Char(' '));
+}
+
+int visibleProgressDialogs()
+{
+    int count = 0;
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        if (qobject_cast<QProgressDialog *>(widget) && widget->isVisible()) ++count;
+    }
+    return count;
+}
+
+} // namespace
+
+// 重试间隔一次比一次长，按设定的顺序等；在最长的那段里取消，下载马上结束，.part 删掉，不会再开始下一次。
+void UpdateManifestTest::retryPausesGrow()
+{
+    const QuietUpdateOutput quiet;
+    const QByteArray file = randomBytes(200 * 1024, 61);
+    constexpr qint64 n = 70001;
+
+    // 4 次都在正文中途断开（之后每次续传 1000 字节就断），三段间隔依次是 100、400、900 ms。
+    {
+        const QList<int> pauses{100, 400, 900};
+        PackageRun run(file, {cutAfter(n), cutAfter(1000)});
+        run.setTimings(FastStallMs, pauses);
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 10000);
+        const QString log = run.log();
+        const QList<qint64> gaps = retryGaps(log);
+        const QString context = gapsText(gaps) + QLatin1Char('\n') + log;
+        for (int i = 0; i < 3; ++i) QVERIFY2(gapMatches(gaps.at(i), pauses.at(i), 250), qPrintable(context));
+        QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (error)"), qPrintable(context));
+    }
+    // 最长的一段（第 4 次之前）里取消。
+    {
+        PackageRun run(file, {cutAfter(n), cutAfter(1000)});
+        run.setTimings(FastStallMs, {100, 400, 1500});
+        QVERIFY(run.start());
+        QTRY_VERIFY2_WITH_TIMEOUT(run.log().contains(QStringLiteral("retry 4/4 after error")), qPrintable(run.log()),
+                                  10000);
+        QCOMPARE(partSize(), n + 2000);
+        cancelDownloadDialog();
+        QCOMPARE(visibleProgressDialogs(), 0);
+        QVERIFY2(packageLeftovers(QStringLiteral("0.3.0")).isEmpty(),
+                 qPrintable(packageLeftovers(QStringLiteral("0.3.0")).join(QLatin1Char(' '))));
+        QVERIFY2(run.log().contains(QStringLiteral("download canceled received %1").arg(n + 2000)), qPrintable(run.log()));
+        QTest::qWait(1800); // 越过原本 1500 ms 的间隔
+        const QString log = run.log();
+        QCOMPARE(run.ranges().size(), 3);
+        QVERIFY2(!log.contains(QStringLiteral("download attempt 4/4")), qPrintable(log));
+        QVERIFY2(!log.contains(QStringLiteral("download failed after")), qPrintable(log));
+        QVERIFY2(packageLeftovers(QStringLiteral("0.3.0")).isEmpty(), qPrintable(log));
+    }
+}
+
+// 不调时间参数时，三段重试间隔是 400、3000、8000 ms。每次都很快失败（跳到不允许的地址），按真实时间量。
+void UpdateManifestTest::defaultRetryPauses()
+{
+    const QuietUpdateOutput quiet;
+    ScriptedServer elsewhere;
+    QVERIFY(elsewhere.isListening());
+    FileStep away;
+    away.redirect = elsewhere.url(QStringLiteral("/pkg.zip")).toEncoded();
+    PackageRun run(randomBytes(4096, 62), {away}, Timings::Real);
+    QVERIFY(run.start());
+    QTRY_VERIFY2_WITH_TIMEOUT(downloadEnded(run.log()), qPrintable(run.log()), 20000);
+    const QString log = run.log();
+    const QList<qint64> gaps = retryGaps(log);
+    const QString context = gapsText(gaps) + QLatin1Char('\n') + log;
+    const QList<int> defaults{400, 3000, 8000};
+    for (int i = 0; i < 3; ++i) QVERIFY2(gapMatches(gaps.at(i), defaults.at(i), 1500), qPrintable(context));
+    QVERIFY2(lastLine(log) == QStringLiteral("download failed after 4 attempts (disallowed URL)"), qPrintable(context));
     QCOMPARE(elsewhere.connectionCount(), 0);
 }
 

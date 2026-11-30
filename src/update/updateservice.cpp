@@ -29,17 +29,21 @@
 
 #include <algorithm>
 #include <functional>
+#include <iterator>
 #include <utility>
 
 namespace {
 
 // 清单检查必须很快结束。下载连续 10 秒没有新字节就视为断流，中断这一次再试：已收到的部分留在 .part 里，
 // 下一次带 Range 接着下，服务器不支持续传时从头下。次数用尽才向用户报失败。
+// 两次尝试之间的间隔一次比一次长：网络瞬间就失败时（Wi-Fi 断开、代理切换节点），4 次机会不会在一秒内用光，
+// 短暂的中断能等过去，.part 也就能接着续传。
 constexpr int ManifestTimeoutMs = 10 * 1000;
 constexpr int AutoDirectManifestTimeoutMs = 5 * 1000;
 constexpr int DownloadStallMs = 10 * 1000;
 constexpr int DownloadMaxAttempts = 4;
-constexpr int DownloadRetryPauseMs = 400;
+// 第 2、3、4 次尝试之前各等多久。
+constexpr int DownloadRetryPausesMs[] = {400, 3000, 8000};
 constexpr int DownloadProbeTimeoutMs = 3 * 1000;
 constexpr int StatusNoteMs = 8 * 1000;
 
@@ -269,6 +273,8 @@ UpdateService::UpdateService(QString currentVersion, QObject *parent)
     , m_network(new QNetworkAccessManager(this))
     , m_probeNetwork(new QNetworkAccessManager(this))
     , m_directProbeUrl(QString::fromLatin1(RawManifestUrl))
+    , m_downloadStallMs(DownloadStallMs)
+    , m_retryPausesMs(std::begin(DownloadRetryPausesMs), std::end(DownloadRetryPausesMs))
     , m_currentVersion(std::move(currentVersion))
 {
     // 两个 manager 起初都使用系统代理，与 m_networkProxy、m_probeNetworkProxy 的默认值一致。
@@ -641,6 +647,12 @@ void UpdateService::setAcceptUpdatesWithoutPrompt(bool accept)
     m_acceptWithoutPrompt = accept;
 }
 
+void UpdateService::setDownloadTimingsForTest(int stallMs, const QList<int> &retryPausesMs)
+{
+    m_downloadStallMs = stallMs;
+    m_retryPausesMs = retryPausesMs;
+}
+
 void UpdateService::startDownload(const UpdateOffer &offer)
 {
     const QString root = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
@@ -839,7 +851,7 @@ void UpdateService::beginDownloadAttempt()
             download->abort();
             return;
         }
-        armStallTimer(DownloadStallMs);
+        armStallTimer(m_downloadStallMs);
         noteDownloadBytes(received, m_expectedSize);
         updateDownloadProgress(received, m_expectedSize);
     });
@@ -860,7 +872,7 @@ void UpdateService::beginDownloadAttempt()
     request.urlAllowed = isAllowedUpdateUrl;
     // 连接在回到事件循环后才开始。连接、握手和等应答头时没有任何信号，卡在这几步也由这里开始的计时发现。
     download->start(request);
-    armStallTimer(DownloadStallMs);
+    armStallTimer(m_downloadStallMs);
     if (!m_watchTimer) {
         m_watchTimer = new QTimer(this);
         m_watchTimer->setInterval(5 * 1000);
@@ -891,7 +903,9 @@ void UpdateService::scheduleDownloadRetry(const QString &reason)
         m_retryTimer->setSingleShot(true);
         connect(m_retryTimer, &QTimer::timeout, this, &UpdateService::beginDownloadAttempt);
     }
-    m_retryTimer->start(DownloadRetryPauseMs);
+    // 第 k 次之前等 m_retryPausesMs[k - 2]，列表不够长时沿用最后一项。
+    const qsizetype index = qMin<qsizetype>(m_downloadAttempt - 1, m_retryPausesMs.size() - 1);
+    m_retryTimer->start(index >= 0 ? m_retryPausesMs.at(index) : 0);
 }
 
 void UpdateService::closeDownloadProgress()

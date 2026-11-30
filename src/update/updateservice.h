@@ -65,6 +65,9 @@ public:
     bool lastManifestViaMirror() const { return m_manifestViaMirror; }
     // 本地自测用：发现新版本时不再询问，直接下载。正式启动不调用。
     void setAcceptUpdatesWithoutPrompt(bool accept);
+    // 仅测试用：安装包下载的卡住时长，和第 2、3、4 次尝试之前各等多久（不够三项时后面沿用最后一项）。
+    // 正式启动不调用，默认 10 秒和 400、3000、8000 ms。清单请求的超时不受影响。
+    void setDownloadTimingsForTest(int stallMs, const QList<int> &retryPausesMs);
 
 signals:
     // 不打断当前操作的提示。空文本表示清掉状态栏上的“正在检查”。
@@ -160,6 +163,8 @@ private:
     QTimer *m_stallTimer = nullptr;
     QTimer *m_watchTimer = nullptr;
     QTimer *m_retryTimer = nullptr;
+    int m_downloadStallMs;      // 安装包下载连续这么久没有新正文就算卡住
+    QList<int> m_retryPausesMs; // 第 2、3、4 次尝试之前各等多久
     UpdateOffer m_offer;
     QString m_currentVersion;
     CheckMode m_mode = CheckMode::Automatic;
