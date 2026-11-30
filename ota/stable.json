@@ -2,14 +2,14 @@
   "schema": 1,
   "product": "QQCom-plus",
   "channel": "stable",
-  "version": "2.0.0",
-  "releaseDate": "2026-11-20T06:31:36Z",
+  "version": "2.1.0",
+  "releaseDate": "2026-11-30T06:41:01Z",
   "mandatory": false,
   "download": {
     "type": "zip",
-    "url": "https://github.com/hyb-oyqq/QQCom-plus/releases/download/v2.0.0/QQCom-plus-2.0.0-win64.zip",
-    "size": 31785713,
-    "sha256": "f113e11dd89d0ffc957c1a1adb0079bfcd3d457c6fa989bee8323238e0503b91"
+    "url": "https://github.com/hyb-oyqq/QQCom-plus/releases/download/v2.1.0/QQCom-plus-2.1.0-win64.zip",
+    "size": 31921537,
+    "sha256": "57f376963e4cb0ffb88f058e9bdda349b13b27b7bd2dc1461b599cff89dcd59b"
   },
-  "notesUrl": "https://github.com/hyb-oyqq/QQCom-plus/releases/tag/v2.0.0"
+  "notesUrl": "https://github.com/hyb-oyqq/QQCom-plus/releases/tag/v2.1.0"
 }
