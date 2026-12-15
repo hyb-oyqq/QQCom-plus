@@ -2,14 +2,14 @@
   "schema": 1,
   "product": "QQCom",
   "channel": "stable",
-  "version": "1.2.4",
-  "releaseDate": "2026-12-15T06:51:45Z",
+  "version": "1.2.5",
+  "releaseDate": "2026-12-15T09:18:57Z",
   "mandatory": false,
   "download": {
     "type": "zip",
-    "url": "https://gitee.com/qinjmin/qqcom/releases/download/v1.2.4/QQCom-1.2.4-win64.zip",
-    "size": 15476479,
-    "sha256": "2732cff1ed8c2a7932955ad96b3047977a7515612be61a84114e76b5f655870f"
+    "url": "https://gitee.com/qinjmin/qqcom/releases/download/v1.2.5/QQCom-1.2.5-win64.zip",
+    "size": 15481872,
+    "sha256": "de5a60ccc818c7b4b4039a4a3775b24ca32d8bdb7c494a72a489f46d8304311e"
   },
-  "notesUrl": "https://gitee.com/qinjmin/qqcom/releases/tag/v1.2.4"
+  "notesUrl": "https://gitee.com/qinjmin/qqcom/releases/tag/v1.2.5"
 }
