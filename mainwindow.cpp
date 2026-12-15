@@ -25,7 +25,9 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QImage>
 #include <QResizeEvent>
 #include <QSplitter>
@@ -193,7 +195,8 @@ MainWindow::MainWindow(QWidget *parent)
     endpointLayout->setSpacing(0);
     barLayout->addWidget(endpointColumn, 1);
 
-    auto *preferences = new PreferencesStore(this);
+    // 本机回环升级演练的首次启动和重启使用相同的独立配置，不能写入用户的日常配置。
+    auto *preferences = new PreferencesStore(this, qEnvironmentVariable("QQCOM_TEST_PREFERENCES"));
     m_preferences = preferences;
     auto *discovery = new PortDiscoveryService(this);
     m_discovery = discovery;
@@ -452,20 +455,35 @@ MainWindow::MainWindow(QWidget *parent)
         label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         return label;
     };
+    const auto prepareCounter = [this](QLabel *label, const QString &counter, const QString &tip) {
+        label->setProperty("resetCounter", counter);
+        label->setCursor(Qt::PointingHandCursor);
+        label->setFocusPolicy(Qt::StrongFocus);
+        label->setToolTip(tip);
+        label->installEventFilter(this);
+    };
 
-    const QString zeroBytes = formatBytes(0);
+    const QString zeroBytes = tr("%1 B").arg(0);
     const QString zeroRate = tr("%1/s").arg(zeroBytes);
-    addCentered(makeKey(QStringLiteral("RX"), QStringLiteral("StatusKeyRx")));
+    auto *rxKey = makeKey(QStringLiteral("RX"), QStringLiteral("StatusKeyRx"));
+    const auto rxTip = tr("接收总字节数，单击清零；获得焦点后也可按空格或回车清零。");
+    prepareCounter(rxKey, QStringLiteral("rx"), rxTip);
+    addCentered(rxKey);
     addGap(8);
     m_rxStatus = makeFigure(zeroBytes, QStringLiteral("RxStatus"));
+    prepareCounter(m_rxStatus, QStringLiteral("rx"), rxTip);
     addCentered(m_rxStatus);
     addGap(10);
     m_rxRate = makeFigure(zeroRate, QStringLiteral("StatusRate"));
     addCentered(m_rxRate);
     addSep();
-    addCentered(makeKey(QStringLiteral("TX"), QStringLiteral("StatusKeyTx")));
+    auto *txKey = makeKey(QStringLiteral("TX"), QStringLiteral("StatusKeyTx"));
+    const auto txTip = tr("本地已接受发送总字节数，单击清零；获得焦点后也可按空格或回车清零。");
+    prepareCounter(txKey, QStringLiteral("tx"), txTip);
+    addCentered(txKey);
     addGap(8);
     m_txStatus = makeFigure(zeroBytes, QStringLiteral("TxStatus"));
+    prepareCounter(m_txStatus, QStringLiteral("tx"), txTip);
     addCentered(m_txStatus);
     addGap(10);
     m_txRate = makeFigure(zeroRate, QStringLiteral("StatusRate"));
@@ -480,10 +498,12 @@ MainWindow::MainWindow(QWidget *parent)
     dropLayout->addWidget(dropSep, 0, Qt::AlignVCenter);
     dropLayout->addSpacing(12);
     auto *dropKey = makeKey(tr("丢弃"), QStringLiteral("StatusKeyDrop"));
-    dropKey->setToolTip(tr("读出失败、写出被拒绝或部分写出时扔掉的字节。为 0 时不显示。"));
+    const auto dropTip = tr("读出失败、写出被拒绝、部分写出或建立桥接时丢弃的字节。单击清零，为 0 时隐藏；获得焦点后也可按空格或回车清零。");
+    prepareCounter(dropKey, QStringLiteral("drop"), dropTip);
     dropLayout->addWidget(dropKey, 0, Qt::AlignVCenter);
     dropLayout->addSpacing(8);
     m_dropStatus = makeFigure(zeroBytes, QStringLiteral("DropStatus"));
+    prepareCounter(m_dropStatus, QStringLiteral("drop"), dropTip);
     dropLayout->addWidget(m_dropStatus, 0, Qt::AlignVCenter);
     m_dropGroup->hide();
     addCentered(m_dropGroup);
@@ -675,8 +695,6 @@ MainWindow::MainWindow(QWidget *parent)
     m_sender->setRuntime(m_runtime);
     connect(m_runtime, &EndpointRuntime::endpointStateChanged, this, &MainWindow::handleEndpointState);
     connect(m_runtime, &EndpointRuntime::endpointPeersChanged, this, &MainWindow::handleEndpointPeers);
-    connect(m_runtime, &EndpointRuntime::rawDataReceived, m_sender,
-        &SendPanel::handleRawDataReceived);
     connect(m_runtime, &EndpointRuntime::messageReceived, this, &MainWindow::handleMessage);
     connect(m_runtime, &EndpointRuntime::endpointIssueReported, this,
         [this](int index, int issue, const QString &reason) {
@@ -711,6 +729,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 速率节拍：与串口扫描一样只在窗口真实显示时运行。
     m_rateTimer = new QTimer(this);
+    m_rateTimer->setObjectName(QStringLiteral("trafficRateTimer"));
     m_rateTimer->setInterval(RateTickMs);
     connect(m_rateTimer, &QTimer::timeout, this, &MainWindow::updateRateLabels);
     refreshEndpoints();
@@ -976,11 +995,7 @@ void MainWindow::handleMessage(const Traffic::Message &message)
     } else if (message.direction == Traffic::Direction::Error && message.rawLength > 0) {
         // 错误行的 rawLength 只在确实扔掉字节时填写。打开失败等没有载荷的错误保持 0。
         m_droppedBytes += message.rawLength;
-        if (m_dropStatus) {
-            m_dropStatus->setText(formatBytes(m_droppedBytes));
-            m_dropStatus->setToolTip(tr("已丢弃 %1").arg(formatBytes(m_droppedBytes)));
-        }
-        if (m_dropGroup) m_dropGroup->setVisible(true);
+        updateByteCounters();
     }
     // 错误播报走状态栏右端的临时提示格（showStatusNote），**不是** showMessage：
     // 后者会隐藏所有 addWidget 挂的普通部件，把 RX/TX/条数统计整行顶掉——而打开失败
@@ -1145,6 +1160,32 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         if (widget && (widget == this || isAncestorOf(widget)))
             acknowledgeEndpointAlerts();
     }
+    const auto counter = watched->property("resetCounter").toString();
+    if (!counter.isEmpty()) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                watched->setProperty("counterPressed", true);
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                const bool pressed = watched->property("counterPressed").toBool();
+                watched->setProperty("counterPressed", false);
+                const auto *widget = qobject_cast<QWidget *>(watched);
+                if (pressed && widget && widget->rect().contains(mouse->position().toPoint()))
+                    resetByteCounter(counter);
+                return true;
+            }
+        } else if (event->type() == QEvent::KeyPress) {
+            const auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_Space || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                if (!key->isAutoRepeat()) resetByteCounter(counter);
+                return true;
+            }
+        }
+    }
     return QMainWindow::eventFilter(watched, event);
 }
 
@@ -1284,10 +1325,25 @@ void MainWindow::updateRateLabels()
     const auto txRate = qMax<qint64>(0, m_txBytes - m_txBytesAtTick);
     m_rxBytesAtTick = m_rxBytes;
     m_txBytesAtTick = m_txBytes;
-    m_rxStatus->setText(formatBytes(m_rxBytes));
-    m_txStatus->setText(formatBytes(m_txBytes));
+    updateByteCounters();
     m_rxRate->setText(tr("%1/s").arg(formatBytes(rxRate)));
     m_txRate->setText(tr("%1/s").arg(formatBytes(txRate)));
+}
+
+void MainWindow::updateByteCounters()
+{
+    m_rxStatus->setText(tr("%1 B").arg(m_rxBytes - m_rxCounterStart));
+    m_txStatus->setText(tr("%1 B").arg(m_txBytes - m_txCounterStart));
+    m_dropStatus->setText(tr("%1 B").arg(m_droppedBytes));
+    m_dropGroup->setVisible(m_droppedBytes > 0);
+}
+
+void MainWindow::resetByteCounter(const QString &counter)
+{
+    if (counter == QLatin1String("rx")) m_rxCounterStart = m_rxBytes;
+    else if (counter == QLatin1String("tx")) m_txCounterStart = m_txBytes;
+    else if (counter == QLatin1String("drop")) m_droppedBytes = 0;
+    updateByteCounters();
 }
 
 void MainWindow::fitSendPane(int height)

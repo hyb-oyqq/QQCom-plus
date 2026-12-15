@@ -21,7 +21,7 @@ cd ..\..
 | --- | --- | --- |
 | `perf/receive_framer_perf.pro` | `QQCom_framer_perf.exe` | 分片结束符扫描及完整帧批处理，7 次中位数，验证输出长度/帧数 |
 | `perf/traffic_perf.pro` | `QQCom_traffic_perf.exe 1024 20 200 1 0` | 实际主窗口/监视面板，载荷/批条数/批次数/拖动开关/投影行数 |
-| `perf/traffic_load_perf.pro` | `QQCom_traffic_load_perf.exe 1000000 10000 10 64 1 plain HEX` | 百万条历史、跨线程逐条投递、继续刷新与日志；参数为历史条数/每秒速率/秒数/载荷字节/日志开关/场景/格式 |
+| `perf/traffic_load_perf.pro` | `QQCom_traffic_load_perf.exe 1000000 10000 10 64 1 plain HEX` | 百万条历史、跨线程逐条投递、继续刷新与日志；参数为历史条数/每秒速率/秒数/载荷字节/日志开关/场景/格式/可选 RX 预览 TSV |
 | `perf/command_table_perf.pro` | `QQCom_command_perf.exe 250 500` | 指令表删除条数/总行数 |
 | `perf/command_refresh_perf.pro` | `QQCom_command_refresh_perf.exe 2000` | 指令表建行、布局、整表刷新及控件数量 |
 | `perf/command_panel_perf.pro` | `QQCom_command_panel_perf.exe 500` | 4 组各 500 条指令，60 次勾选编辑、100 次数据快照、5 次无关组改名 |
@@ -32,15 +32,27 @@ cd ..\..
 
 监视探针需同时看总周期、等待和长尾。所谓“净工作”是总周期减人为等待，等待期间也可能处理插入，不能单看该差值比较不同实现。历史重投影随条数增长；不要由小批次结果推断百万行仍不卡顿。批量文本编辑块应保留，逐字段单独插入会放大文档布局开销。
 
-`traffic_load_perf` 使用独立临时配置、真实面板、带换行载荷和 10 ms 心跳；`lag_*` 是心跳超出预期间隔的延迟，不是每条消息的端到端耗时。`max_backlog` 在心跳采样时比较已投递条数与已入模条数，包含排队信号和攒批，不能视作理论最大队列容量。预填历史直接进入真实模型，随后触发真实「应用过滤」；重建耗时包含尾部 40 ms 等待。场景 `changes` 在接收期间连续改变显示设置并两次应用过滤，检查旧任务取消、相同请求不重启且最终视图一致。场景 `transfer` 使用实际 FileTransferService / EndpointRuntime，把 32 MiB 文件经 TCP 发给独立线程，按字节数和 SHA-256 验收；日志开、关需交错重复比较。本地磁盘结果不能代表网络目录或慢盘。
+`traffic_load_perf` 使用独立临时配置、真实面板和 10 ms 心跳，默认合成带换行的载荷；`lag_*` 是心跳超出预期间隔的延迟，不是每条消息的端到端耗时。`max_backlog` 在心跳采样时比较已投递条数与已入模条数，包含排队信号和攒批，不能视作理论最大队列容量。预填历史直接进入真实模型，随后触发真实「应用过滤」；重建耗时包含尾部 40 ms 等待。场景 `changes` 在接收期间连续改变显示设置并两次应用过滤，检查旧任务取消、相同请求不重启且最终视图一致。场景 `transfer` 使用实际 FileTransferService / EndpointRuntime，把 32 MiB 文件经 TCP 发给独立线程，按字节数和 SHA-256 验收；日志开、关需交错重复比较。本地磁盘结果不能代表网络目录或慢盘。
 
 验证 RAW 本地接受反馈链路时，可在该探针构建目录运行 `release\QQCom_traffic_load_perf.exe 0 0 1 64 0 transfer`，日志开启版本将倒数第二个参数改为 `1`。场景固定使用 16 KiB 块、零额外间隔，验收 `bytes=33554432`、`expected=33554432` 和 `sha256_ok=1`；它覆盖真实跨线程提交与对端接收，单次运行仅用于完整性验证，不作为优化前后的吞吐对比结论。
 
+### 高频连续流与预览回放
+
+在 `build/traffic-load-perf/` 中执行。`pure` 关闭前缀和颜色，`pure-nowrap` 还关闭自动换行，`hidden` 再关闭 RX 显示；这三种场景的合成载荷不带换行。`plain` 保持默认显示。比较时使用同一平台插件、窗口大小和数据源。
+
+```bat
+release\QQCom_traffic_load_perf.exe 0 2000 30 17 0 pure-nowrap HEX
+release\QQCom_traffic_load_perf.exe 0 0 0 0 0 pure-nowrap HEX "QQCom-preview.tsv"
+```
+
+传入单端点的 QQCom 预览 TSV 时，历史条数必须为 0，速率、秒数和字节数由文件替代。只取未截断、时间非递减的 RX 记录，按相对毫秒时间和原始分块跨线程投递到面板，不打开串口、不发送数据。`replay_ok=1` 表示记录数及逐条原始字节核对通过；纯数据 HEX 回放还要检查 `display_ok=1`，对照每条 HEX 渲染结果拼接的完整文本。`lines` 是排版块数，不是协议帧数。此测试定位 GUI 开销，不能代替硬件接收、丢帧及转发验证。
+
 ## 真实链路与事件延迟
 
-以测试配置运行程序，不要用含定时发送、自动记录等设置的日常工作配置做吞吐比较。探针只在显式传参时启用，每轮使用新的输出文件：
+用 `QQCOM_TEST_PREFERENCES` 指向独立的测试 INI 文件，不要用含定时发送、自动记录等设置的日常工作配置做吞吐比较。探针只在显式传参时启用，每轮使用新的输出文件：
 
 ```powershell
+$env:QQCOM_TEST_PREFERENCES = Join-Path $PWD 'build/stress-prefs.ini'
 .\build\release\release\QQCom.exe --auto-open tcp-server:9000 --latency-probe build/probe.txt
 python tests/stress/traffic_stress.py --proto tcp --host 127.0.0.1 --port 9000 --rate 500 --size 256 --duration 30
 python tests/stress/analyze_probe.py build/probe.txt

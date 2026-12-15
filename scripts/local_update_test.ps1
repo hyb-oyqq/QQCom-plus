@@ -67,7 +67,11 @@ try {
 
     $env:QQCOM_UPDATE_LOG = $logPath
     $env:QQCOM_UPDATE_USER_DATA = $userData
-    $env:QQCOM_DISABLE_UPDATE = $null
+    # The updater's data guard does not redirect the application's QSettings.
+    # Isolate both runs, including the post-update restart with no command line arguments.
+    $env:QQCOM_TEST_PREFERENCES = Join-Path $userData 'fixture.ini'
+    $env:QQCOM_CONTROL_DIR = Join-Path $work 'control'
+    $env:QQCOM_DISABLE_UPDATE = '1'
     $app = Start-Process -FilePath (Join-Path $install 'QQCom.exe') -ArgumentList @(
         '--local-update-source', $origin,
         '--local-update-current-version', $CurrentVersion,
@@ -99,6 +103,9 @@ try {
     if ((Get-Content -LiteralPath $oldMarker -Raw) -ne 'OLD') { throw 'A file outside the package was removed.' }
     if ((Get-Content -LiteralPath (Join-Path $userData 'preferences.ini') -Raw) -ne 'ota-test=kept') {
         throw 'User preferences were modified.'
+    }
+    if (-not (Test-Path -LiteralPath $env:QQCOM_TEST_PREFERENCES -PathType Leaf)) {
+        throw 'The test application did not use its isolated configuration.'
     }
     if (-not (Test-Path -LiteralPath (Join-Path $install 'qqcom-updater.ps1'))) {
         throw 'Updater script was not installed.'
@@ -135,7 +142,7 @@ try {
     Stop-Tree $app
     Stop-Tree $server
     Remove-Item Env:QQCOM_UPDATE_LOG -ErrorAction SilentlyContinue
-    Remove-Item Env:QQCOM_UPDATE_USER_DATA -ErrorAction SilentlyContinue
+    Remove-Item Env:QQCOM_UPDATE_USER_DATA, Env:QQCOM_TEST_PREFERENCES, Env:QQCOM_CONTROL_DIR, Env:QQCOM_DISABLE_UPDATE -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath (Join-Path $work 'verification.json')) {
         Write-Host "VERIFICATION $(Join-Path $work 'verification.json')"
     } else {

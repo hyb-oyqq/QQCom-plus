@@ -4,7 +4,6 @@
 #include <QWidget>
 #include <QJsonObject>
 #include "domain/portdraft.h"
-#include "domain/trafficmessage.h"
 
 class QCheckBox;
 class QComboBox;
@@ -38,7 +37,6 @@ public:
     void setPreferences(PreferencesStore *store);
     ~SendPanel() override;
     void setRuntime(EndpointRuntime *runtime);
-    void handleRawDataReceived(int index, const Traffic::Source &source, const QByteArray &payload);
     // 三个标签页里最高的那一页。高度不跟当前页走，切换时分栏不用重分配。
     int preferredHeight() const;
 

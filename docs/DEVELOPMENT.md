@@ -62,7 +62,7 @@ AI 接入测试包含核心 CLI 参数/JSON 输入校验，以及 UI 中的命�
 
 RAW 回归覆盖未打开端点、部分写入、停止后迟到的旧接受结果、分块和间隔，进度只计本地已接受字节。UDP 容量回归直接驱动真实传输对象的接收信号，注入 1024 个唯一来源，核对列表/定时器上限、提示次数与按来源完整的字节输出；实际 UDP 回环用例继续验证套接字和桥接。32 MiB RAW 跨线程 TCP 发送与 SHA-256 验收入口见 [性能说明](../tests/PERFORMANCE_TEST.md)，不以本地提交成功代替对端校验。
 
-`scripts/local_update_test.ps1` 使用仓库内的 `local_update_server.py`（需 Python 3），不依赖临时目录里预先准备的脚本。它在独立目录以本次构建模拟旧版本号，验证下载、覆盖、配置保留和重启，不修改用户现有实例。
+`scripts/local_update_test.ps1` 为主程序及重启进程指定独立的 `QQCOM_TEST_PREFERENCES` 文件和 `QQCOM_CONTROL_DIR` 目录，使用仓库内的 `local_update_server.py`（需 Python 3），不依赖临时目录里预先准备的脚本。它在独立目录以本次构建模拟旧版本号，验证下载、覆盖、配置保留和重启，不修改用户现有实例。
 
 快捷指令 CLI 用例验证分组/指令增删改、稳定 UUID、只更新指定字段、排序、无效修改的原子性、完整内容分页、界面同步和重新加载后的持久化。GUI 编辑器与待发送快捷指令的忙碌保护也有用例覆盖；编辑操作不应触发发送信号。
 
@@ -71,6 +71,8 @@ RAW 回归覆盖未打开端点、部分写入、停止后迟到的旧接受结�
 ## 版本与发布
 
 版本号改 `version/version.h` 里 `VER MANAGER` 区块的 `QQCOM_VERSION_MAJOR`、`QQCOM_VERSION_MINOR`、`QQCOM_VERSION_PATCH`。qmake 在 Windows 配置时调用 `version/update_version.ps1`，只刷新同一区块的时间戳和 `QQCom v主.次.修订 Build:yyyyMMddHHmm` 标题，不改这三个数字。Qt Creator 的「构建」不会每次重跑 qmake，所以日常构建要把 `version/stamp_version.bat` 加到 Make 之前：项目设置、构建和运行、构建步骤、添加构建步骤、自定义过程步骤。命令填 `%{sourceDir}\version\stamp_version.bat`，工作目录填 `%{sourceDir}`，再用向上箭头把它移到 Make 上面。Make 会因 `version.h` 变新而重编引用它的源文件。
+
+MSVC Release 继续使用 `/O2`，附加 `/Os /Gw`。切换编译参数后，已有构建目录需重新运行 qmake 并执行 **Rebuild**，避免旧对象沿用原参数。对照性能时同一探针也应使用相同参数，例如在 qmake 命令行追加 `"QMAKE_CXXFLAGS_RELEASE+=/Os /Gw"`。
 
 主工程链接后通过 `scripts/deploy_qt_windows.pri` 部署同一 Kit 的运行库。手动部署测试或交付目录：
 

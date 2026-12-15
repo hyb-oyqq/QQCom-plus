@@ -3,6 +3,7 @@
 
 #include "domain/trafficmessage.h"
 #include <QObject>
+#include <QSpan>
 #include <QUuid>
 
 // 监视历史保存结构化记录，供重绘、过滤和导出复用；不持有控件或传输对象。
@@ -20,6 +21,8 @@ public:
     qint64 byteBudget() const { return m_byteBudget; }
     int rowBudget() const { return m_rowBudget; }
     const Traffic::Message &record(int row) const { return m_records.at(row); }
+    // 仅供同步读取；追加、裁剪和替换后失效。
+    QSpan<const Traffic::Message> records() const { return m_records; }
     QString historyId() const { return m_historyId; }
     quint64 firstSequence() const { return m_firstSequence; }
     quint64 nextSequence() const { return m_nextSequence; }

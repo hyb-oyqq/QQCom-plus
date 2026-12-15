@@ -6,6 +6,7 @@
 #include <QFontMetrics>
 #include <QHelpEvent>
 #include <QImage>
+#include <QMimeData>
 #include <QPainter>
 #include <QtMath>
 #include <QScrollBar>
@@ -60,6 +61,9 @@ namespace {
 constexpr int CharTrimReservePercent = 10; // 一次淘汰到预算的 90%，避免逐批都做头部搬移
 // 行号表的死前缀攒到这么多再收一次。触顶后每批只挪起点，不再搬整份表。
 constexpr int MarkCompactThreshold = 1024;
+// 纯数据（尤其 HEX）可以永远没有换行。QPlainTextEdit 每次追加都要重新排版末块，
+// 即使关闭自动换行也一样。只限制排版块，不截断载荷，也不改变记录和逻辑文本。
+constexpr int StreamBlockChars = 1024;
 // 半截 ESC[ 只暂留这么久。默认组帧空闲是 10ms，USB 分包间隙通常更短；
 // 尾包一直不来时，这段时间过后按原文画出来，已经画上的正文不等它。
 constexpr int AnsiHoldMs = 80;
@@ -194,6 +198,17 @@ struct TextRun
     QString text;
     QTextCharFormat fmt;
 };
+
+// 单个超长片段也要切。保留 UTF-16 代理对，HEX、DEC 在完整字节后的空格处切。
+int streamPieceLength(QStringView text, PayloadCodec::Format format)
+{
+    if (text.size() <= StreamBlockChars) return int(text.size());
+    if (format == PayloadCodec::Format::Hex || format == PayloadCodec::Format::Dec) {
+        const auto space = text.first(StreamBlockChars).lastIndexOf(QLatin1Char(' '));
+        if (space >= 0) return int(space) + 1;
+    }
+    return StreamBlockChars - (text.at(StreamBlockChars).isLowSurrogate() ? 1 : 0);
+}
 
 // 同一条接收流上的 ANSI 状态。串口分包会把 ESC[36;22m 切在任意字节上；
 // 半截序列先攒着，下一包接上后再当成一条转义处理。颜色和字重同样跨包保留。
@@ -396,8 +411,57 @@ void TrafficTextView::setLineWrapping(bool enabled)
     setLineWrapMode(enabled ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
 }
 
+int TrafficTextView::displayedLength() const
+{
+    return document()->characterCount() - 1 - m_layoutBreaks;
+}
+
+QString TrafficTextView::displayedTail(int maxChars) const
+{
+    const int end = document()->characterCount() - 1;
+    int start = end - qBound(0, maxChars, displayedLength());
+    // 每跨过一个排版分隔符，往前多取一个字符，避免 CLI 的末尾片段被挤短。
+    if (m_layoutBreaks) {
+        for (auto b = document()->lastBlock(); b.isValid() && b.position() > start; b = b.previous()) {
+            if (isLayoutBreak(b.blockNumber() - 1)) --start;
+        }
+    }
+    QTextCursor cursor(document());
+    cursor.setPosition(start);
+    cursor.setPosition(end, QTextCursor::KeepAnchor);
+    return selectionText(cursor);
+}
+
+QString TrafficTextView::selectionText(const QTextCursor &cursor) const
+{
+    auto text = cursor.selectedText();
+    if (!m_layoutBreaks) return text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    int block = document()->findBlock(cursor.selectionStart()).blockNumber();
+    // 原地压缩，选中大段历史时不逐个删除分隔符、搬移后面的整段文本。
+    auto *chars = text.data();
+    qsizetype out = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        if (chars[i] == QChar::ParagraphSeparator) {
+            if (isLayoutBreak(block++)) continue;
+            chars[out++] = QLatin1Char('\n');
+        } else {
+            chars[out++] = chars[i];
+        }
+    }
+    text.truncate(out);
+    return text;
+}
+
+QMimeData *TrafficTextView::createMimeDataFromSelection() const
+{
+    if (!m_layoutBreaks) return QPlainTextEdit::createMimeDataFromSelection();
+    auto *data = new QMimeData;
+    data->setText(selectionText(textCursor()));
+    return data;
+}
+
 void TrafficTextView::appendMessages(
-    const QList<Traffic::Message> &messages, PayloadCodec::Format format, const DisplayOptions &options)
+    QSpan<const Traffic::Message> messages, PayloadCodec::Format format, const DisplayOptions &options)
 {
     if (messages.isEmpty()) return;
 
@@ -457,6 +521,7 @@ void TrafficTextView::appendMessages(
         if (r.isFragment() && r.hasMoreFragments) payload += tr(" ⏎");
         payload.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
         payload.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        payload.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
 
         // 正文只用数据自己的颜色。端口色画在左侧行号槽，不再铺到这一行的字上。
         // 错误和警告仍整行着色：那是我们的事件，不是设备日志。
@@ -518,20 +583,26 @@ void TrafficTextView::appendMessages(
             const bool blank = cursor.block().length() <= 1;
             if (mark.endpoint < 0 || (blank && !mark.mixed)) mark.endpoint = endpoint;
             else if (endpoint >= 0 && endpoint != mark.endpoint) mark.mixed = true;
-            // 纯数据接在空行上时，这一行才开始有内容，这时才占号。
-            if (numbered && !mark.numbered) {
-                mark.numbered = true;
-                mark.number = m_entryNumber++;
-            }
         };
 
         bool atMessageStart = true;
         for (const auto &run : runs) {
             int start = 0;
+            int nl = run.text.indexOf(QLatin1Char('\n'));
             for (;;) {
-                const int nl = run.text.indexOf(QLatin1Char('\n'), start);
-                const QString piece = nl < 0 ? run.text.mid(start)
-                                             : run.text.mid(start, nl - start);
+                const int end = nl < 0 ? int(run.text.size()) : nl;
+                int count = end - start;
+                if (!options.prefix && count > 0) {
+                    // 优先在消息或颜色片段之间分块，真实换行不标记为排版分隔。
+                    const int used = cursor.positionInBlock();
+                    if (!needSeparator && used > 0 && count > StreamBlockChars - used) {
+                        m_marks.last().joinsNext = true;
+                        ++m_layoutBreaks;
+                        needSeparator = true;
+                        nextIsContinuation = true;
+                    }
+                    count = streamPieceLength(QStringView(run.text).sliced(start, count), format);
+                }
                 if (needSeparator) {
                     cursor.insertText(QString(QChar::ParagraphSeparator));
                     ++separators;
@@ -607,12 +678,15 @@ void TrafficTextView::appendMessages(
                 }
                 // 每个分片都显式带格式：ANSI 分色片段的边界由这里落进文档。
                 cursor.setCharFormat(run.fmt);
-                if (!piece.isEmpty()) cursor.insertText(piece);
+                if (count) cursor.insertText(run.text.mid(start, count));
+                start += count;
+                if (start < end) continue;
                 if (nl < 0) break;
                 needSeparator = true; // 下一物理行。有前缀时它是续行，槽上留白
                 nextIsContinuation = options.prefix;
                 lineMarked = false;
                 start = nl + 1;
+                nl = run.text.indexOf(QLatin1Char('\n'), start);
             }
         }
         // HEX 对照另起一行：与数据行头尾相接会把两条信息挤在一行，
@@ -668,11 +742,12 @@ void TrafficTextView::appendMessages(
 
 void TrafficTextView::trimHeadBlocks(int blocks)
 {
+    // QTextDocument 永远保留末块。超大单行不能只删行标记却留下正文。
+    blocks = qMin(blocks, document()->blockCount() - 1);
     if (blocks <= 0) return;
     const GutterFreeze freeze(this, true);
     QTextCursor trimmer(document());
-    trimmer.movePosition(QTextCursor::Start);
-    trimmer.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor, blocks);
+    trimmer.setPosition(document()->findBlockByNumber(blocks).position(), QTextCursor::KeepAnchor);
     trimmer.removeSelectedText();
     dropMarks(blocks);
     // 行号是绝对计数，不因头部淘汰回退。槽上的号跟着最早还在的那一行走。
@@ -684,8 +759,9 @@ void TrafficTextView::dropMarks(int count)
     const int dropped = qMin(count, liveMarks());
     // 槽上的下一个号跟着最早还在的那条编号行走。续行被裁掉时号不动。
     for (int i = 0; i < dropped; ++i) {
-        const quint64 number = m_marks.at(m_markBegin + i).number;
-        if (number > 0) m_nextNumber = number + 1;
+        const auto &mark = markAt(i);
+        if (mark.joinsNext) --m_layoutBreaks;
+        if (mark.number > 0) m_nextNumber = mark.number + 1;
     }
     if (dropped >= liveMarks()) {
         m_marks.clear();
@@ -703,17 +779,19 @@ void TrafficTextView::dropMarks(int count)
 void TrafficTextView::setBudget(int blocks, qint64 chars)
 {
     const GutterFreeze freeze(this, true);
+    const int before = document()->blockCount();
     m_blockBudget = qMax(1, blocks);
     m_charBudget = qMax<qint64>(1, chars);
-    setMaximumBlockCount(m_blockBudget);
-    // 收紧到当前文档之下要立刻生效（maximumBlockCount 只保证此后不再超）：
-    // "改了上限却没变化"这种静默失效，比上限本身更容易让人误判。
+    // 先自行裁头，同步更新行号和排版分隔计数，再让 Qt 限制后续追加。
     if (document()->blockCount() > m_blockBudget)
         trimHeadBlocks(document()->blockCount() - m_blockBudget);
-    // setMaximumBlockCount 只保证此后不再超。上面那一行负责立刻收紧，
-    // 字符预算在 enforceCharBudget 里走同一条淘汰。
+    setMaximumBlockCount(m_blockBudget);
     enforceCharBudget();
-    syncGutter();
+    const int released = before - document()->blockCount();
+    if (released > 0) {
+        m_releasedBlocks += released;
+        emit blocksReleased(released);
+    }
 }
 
 void TrafficTextView::enforceCharBudget()
@@ -739,6 +817,7 @@ void TrafficTextView::clearAll(int expectedRecords)
     document()->clear(); // maximumBlockCount 是文档属性，clear() 不重置它
     m_marks.clear();
     m_markBegin = 0;
+    m_layoutBreaks = 0;
     m_nextNumber = 1;
     m_entryNumber = 1;
     m_expectedRecords = qMax(0, expectedRecords);

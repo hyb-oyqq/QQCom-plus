@@ -55,11 +55,14 @@ void TrafficModel::replaceRecords(QList<Traffic::Message> records)
 int TrafficModel::appendRecords(QList<Traffic::Message> records)
 {
     if (records.isEmpty()) return 0;
-    for (auto &record : records) {
+    // 追加后只改历史自己的副本。增量显示还要使用原批次的完整载荷，先改入参会触发整批分离。
+    const auto start = m_records.size();
+    m_records.append(std::move(records));
+    for (auto i = start; i < m_records.size(); ++i) {
+        auto &record = m_records[i];
         applyPreviewLimit(record);
         m_rawBytes += record.raw.size();
     }
-    m_nextSequence += quint64(records.size());
-    m_records.append(std::move(records));
+    m_nextSequence += quint64(m_records.size() - start);
     return trimToBudget();
 }

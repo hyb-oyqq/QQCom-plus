@@ -87,6 +87,8 @@ build/releases/
 
 远端固定为 `origin`（`https://gitee.com/qinjmin/qqcom.git`），发布分支为 `master`。源码推送、Release 附件和稳定清单分别验收：前者供代码同步，附件供下载，稳定清单决定客户端是否提示升级。
 
+当前 Windows Widgets 版默认不部署软件 OpenGL 和 D3D/DXC 编译器。`windeployqt` 不清理旧文件，打包脚本会另行排除输入根目录残留的 `opengl32sw.dll`、`d3dcompiler_47.dll`、`dxcompiler.dll`、`dxil.dll`。不会删除用户安装目录中的旧文件。若改用 GPU 渲染或需要完整图形运行库，须在 `deploy_qt_windows.ps1` 和 `package_release.ps1` 两步都加 `-IncludeGraphicsRuntime`，并验收实际依赖。打包目录不得包含编译中间产物，输出目录不能等于或位于输入目录内。
+
 本地打包和校验：
 
 ```powershell

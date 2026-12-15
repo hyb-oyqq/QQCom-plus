@@ -12,6 +12,7 @@
 #include <QTemporaryDir>
 #include <QUdpSocket>
 #include <limits>
+#include <thread>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -40,6 +41,11 @@ class LoopbackRuntime final : public EndpointRuntime
 
 public:
     explicit LoopbackRuntime(QObject *parent = nullptr) : EndpointRuntime(parent) {}
+
+    bool hasRawConsumer() const
+    {
+        return isSignalConnected(QMetaMethod::fromSignal(&EndpointRuntime::rawDataReceived));
+    }
 
     FileTransferService *sink = nullptr;
     QList<QByteArray> sent;
@@ -2740,6 +2746,68 @@ private slots:
         QCOMPARE(runtime.sent.at(0), QByteArray(4, 'A'));
         QCOMPARE(runtime.sent.at(1), QByteArray(4, 'A'));
         QCOMPARE(runtime.sent.at(2), QByteArray(2, 'A'));
+    }
+
+    void transferOwnsRawSubscriptionAndRejectsBusyStart()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        LoopbackRuntime runtime;
+        FileTransferService service;
+        service.setRuntime(&runtime);
+        QSignalSpy failed(&service, &FileTransferService::transferFailed);
+        QVERIFY(!runtime.hasRawConsumer());
+        QFile file(dir.filePath("receive.bin"));
+        service.startRawReceive(0, file.fileName());
+        QVERIFY(runtime.hasRawConsumer());
+        emit runtime.rawDataReceived(0, {}, "A");
+        service.startRawSend(1, dir.filePath("missing.bin"));
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(service.isBusy());
+        emit runtime.endpointStateChanged(1, int(Transport::State::Closed), {});
+        emit runtime.rawDataReceived(1, {}, "WRONG");
+        emit runtime.rawDataReceived(0, {}, "B");
+        service.stop();
+        QVERIFY(!runtime.hasRawConsumer());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("AB"));
+        file.close();
+        service.startRawSend(0, file.fileName());
+        QVERIFY(service.isBusy());
+        QVERIFY(!runtime.hasRawConsumer());
+        QTRY_VERIFY(!service.isBusy());
+        QCOMPARE(runtime.sent, QList<QByteArray>{"AB"});
+    }
+
+    void transferDisconnectAndRestartIgnoreOldQueuedInput()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        LoopbackRuntime runtime;
+        FileTransferService service;
+        service.setRuntime(&runtime);
+        QSignalSpy failed(&service, &FileTransferService::transferFailed);
+        QFile file(dir.filePath("receive.bin"));
+        service.startRawReceive(0, file.fileName());
+        emit runtime.rawDataReceived(0, {}, "PARTIAL");
+        // 旧输入和断开通知在另一个线程发出，等当前线程启动新一轮接收后才派送。
+        std::thread producer([&] {
+            emit runtime.rawDataReceived(0, {}, "STALE");
+            emit runtime.endpointStateChanged(0, int(Transport::State::Closed), {});
+        });
+        producer.join();
+        emit runtime.endpointStateChanged(0, int(Transport::State::Closed), {});
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(!file.exists());
+        QVERIFY(!runtime.hasRawConsumer());
+        service.startRawReceive(0, file.fileName());
+        QCoreApplication::sendPostedEvents(&service, QEvent::MetaCall);
+        QVERIFY(service.isBusy());
+        emit runtime.rawDataReceived(0, {}, "NEW");
+        service.stop();
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("NEW"));
+        QCOMPARE(failed.size(), 1);
     }
 
     void rawReceiveIgnoresBytesDuringSideCommandWait()

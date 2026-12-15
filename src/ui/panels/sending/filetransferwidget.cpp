@@ -557,12 +557,6 @@ void FileTransferWidget::setEndpointOpen(int index, bool open)
     updateControls();
 }
 
-void FileTransferWidget::rawDataReceived(int index, const Traffic::Source &source,
-    const QByteArray &payload)
-{
-    m_service->rawDataReceived(index, source, payload);
-}
-
 bool FileTransferWidget::ymodemSelected(const Page *page) const
 {
     return page->mode->currentData().toString() == QLatin1String("ymodem");

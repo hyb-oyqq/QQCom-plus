@@ -54,6 +54,24 @@ try {
     Set-Content -LiteralPath (Join-Path $binaryDir 'plugins\imageformats\extra.txt') -Value 'EXTRA' -Encoding ascii -NoNewline
 
     $outputDir = Join-Path $work 'ota'
+    $graphics = @('opengl32sw.dll', 'D3Dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll')
+    foreach ($dll in $graphics) {
+        Set-Content -LiteralPath (Join-Path $binaryDir $dll) -Value 'OPTIONAL' -Encoding ascii
+    }
+    $obj = Join-Path $binaryDir 'main.obj'
+    Set-Content -LiteralPath $obj -Value 'BUILD' -Encoding ascii
+    $dirtyFailed = $false
+    try {
+        & $packageScript -BinaryDir $binaryDir -Version 0.2.0 -BaseUrl 'https://example.com' -OutputDir $outputDir
+    } catch { $dirtyFailed = $_.Exception.Message -like '*main.obj*' }
+    Assert-True $dirtyFailed '拒绝将编译中间产物一起打包'
+    Remove-Item -LiteralPath $obj
+    & $packageScript -BinaryDir $binaryDir -Version 0.2.0 -BaseUrl 'https://example.com' -OutputDir $outputDir -IncludeGraphicsRuntime
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $full = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $outputDir 'QQCom-0.2.0-win64.zip'))
+    try {
+        Assert-True (@($full.Entries | Where-Object { $_.FullName -in $graphics }).Count -eq 4) '可显式保留图形运行库'
+    } finally { $full.Dispose() }
     & $packageScript -BinaryDir $binaryDir -Version 0.2.0 -BaseUrl 'https://gitee.com/qinjmin/qqcom/releases/download/v0.2.0' -OutputDir $outputDir
     $package = Join-Path $outputDir 'QQCom-0.2.0-win64.zip'
     $manifest = Join-Path $outputDir 'manifest.json'
@@ -74,6 +92,8 @@ try {
     } finally {
         $zip.Dispose()
     }
+    Assert-True (@($entries | Where-Object { $_ -in $graphics }).Count -eq 0) '默认不带旧部署目录中残留的图形运行库'
+    Assert-True (Test-Path -LiteralPath (Join-Path $binaryDir 'dxil.dll')) '打包不修改原始目录'
     Assert-True ($entries -contains 'QQCom.exe') '压缩包根目录有 QQCom.exe'
     Assert-True ($entries -contains 'qqcom-updater.ps1') '压缩包带有更新器'
     Assert-True ($entries -contains $notesName) '压缩包根目录有版本说明'

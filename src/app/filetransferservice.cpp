@@ -115,6 +115,7 @@ FileTransferService::FileTransferService(QObject *parent) : QObject(parent)
 
 void FileTransferService::setRuntime(EndpointRuntime *runtime)
 {
+    if (m_busy && m_runtime != runtime) fail(tr("端点运行时已更换，文件传输已停止。"), false);
     if (m_runtime)
         disconnect(m_runtime, &EndpointRuntime::filePayloadAccepted, this, &FileTransferService::rawPayloadAccepted);
     m_runtime = runtime;
@@ -122,15 +123,15 @@ void FileTransferService::setRuntime(EndpointRuntime *runtime)
         connect(runtime, &EndpointRuntime::filePayloadAccepted, this, &FileTransferService::rawPayloadAccepted);
 }
 
-void FileTransferService::begin(int endpoint, Mode mode, State state, const FileTransferSides &sides)
+bool FileTransferService::begin(int endpoint, Mode mode, State state, const FileTransferSides &sides)
 {
     if (m_busy) {
         emit transferFailed(tr("已有文件传输正在进行。"));
-        return;
+        return false;
     }
     if (!m_runtime || endpoint < 0 || endpoint >= EndpointRuntime::EndpointCount) {
         emit transferFailed(tr("端点运行时未就绪。"));
-        return;
+        return false;
     }
     m_endpoint = endpoint;
     m_mode = mode;
@@ -158,13 +159,19 @@ void FileTransferService::begin(int endpoint, Mode mode, State state, const File
     m_rawRequest = {};
     m_nextBlock = 1;
     m_expectedBlock = 1;
-    m_pendingData.clear();
-    m_dataPending = false;
     m_checksumMode = false;
     m_checkLocked = false;
+    const auto session = ++m_session;
+    m_stateConnection = connect(m_runtime, &EndpointRuntime::endpointStateChanged, this,
+        [this, session](int index, int state, const QString &detail) {
+            if (session == m_session) endpointStateChanged(index, state, detail);
+        });
     emit busyChanged(true);
+    if (!m_busy || session != m_session) return false;
     emit transferStarted();
+    if (!m_busy || session != m_session) return false;
     publishStats();
+    return m_busy && session == m_session;
 }
 
 void FileTransferService::beginAfterValidated()
@@ -190,6 +197,13 @@ void FileTransferService::enterBody()
     m_input.clear();
     m_state = m_bodyState;
     m_inBody = true;
+    // 只有协议交互和 RAW 接收需要原始流。普通监视和 RAW 发送不向 GUI 额外投递每个分片。
+    if (m_bodyState != State::RawSending) {
+        m_rawConnection = connect(m_runtime, &EndpointRuntime::rawDataReceived, this,
+            [this, session = m_session](int index, const Traffic::Source &source, const QByteArray &bytes) {
+                if (session == m_session) rawDataReceived(index, source, bytes);
+            });
+    }
     switch (m_bodyState) {
     case State::RawSending:
         setStatus(tr("RAW 正在发送 %1").arg(QFileInfo(m_sourceFile).fileName()));
@@ -231,6 +245,7 @@ void FileTransferService::succeed(const QString &text)
     m_protocolTimer.stop();
     publishStats();
     m_inBody = false;
+    disconnect(m_rawConnection);
     if (m_after.isEmpty() && m_afterDelayMs <= 0) {
         complete(text);
         return;
@@ -263,12 +278,15 @@ void FileTransferService::publishStats()
 
 void FileTransferService::reset()
 {
-    m_sendTimer.stop();
-    m_protocolTimer.stop();
+    stopProtocolTimers();
     m_rawPending.clear();
     m_rawRequest = {};
     if (m_sourceFile.isOpen()) m_sourceFile.close();
-    if (m_destinationFile.isOpen()) m_destinationFile.cancelWriting();
+    if (m_destinationFile.isOpen()) {
+        m_destinationFile.cancelWriting();
+        // cancelWriting 只标记放弃；commit 丢弃临时文件并关闭，允许下一次接收重新打开。
+        m_destinationFile.commit();
+    }
     m_input.clear();
     m_lastPacket.clear();
     m_pendingData.clear();
@@ -319,11 +337,18 @@ void FileTransferService::stopProtocolTimers()
     m_protocolTimer.stop();
 }
 
+void FileTransferService::disconnectTransfer()
+{
+    disconnect(m_rawConnection);
+    disconnect(m_stateConnection);
+    ++m_session;
+}
+
 void FileTransferService::fail(const QString &text, bool notifyPeer)
 {
     if (!m_busy) return;
     if (notifyPeer && (m_mode == Mode::XModem || m_mode == Mode::YModem)) sendCancel();
-    stopProtocolTimers();
+    disconnectTransfer();
     reset();
     m_busy = false;
     emit busyChanged(false);
@@ -333,27 +358,27 @@ void FileTransferService::fail(const QString &text, bool notifyPeer)
 void FileTransferService::complete(const QString &text)
 {
     if (!m_busy) return;
+    disconnectTransfer();
     stopProtocolTimers();
     if (m_sourceFile.isOpen()) m_sourceFile.close();
     m_busy = false;
     m_state = State::Idle;
-    emit progressChanged(m_total > 0 ? m_total : m_transferred, m_total);
-    emit busyChanged(false);
-    emit transferFinished(text);
     m_endpoint = -1;
     m_input.clear();
     m_lastPacket.clear();
     m_pendingData.clear();
     m_dataPending = false;
+    emit progressChanged(m_total > 0 ? m_total : m_transferred, m_total);
+    emit busyChanged(false);
+    emit transferFinished(text);
 }
 
 void FileTransferService::startRawSend(int endpoint, const QString &path,
     const FileTransferSides &sides, int chunkSize, int gapMs)
 {
+    if (!begin(endpoint, Mode::Raw, State::RawSending, sides)) return;
     m_rawChunkSize = std::clamp(chunkSize, 1, 64 * 1024);
     m_rawGapMs = std::clamp(gapMs, 0, 600000);
-    begin(endpoint, Mode::Raw, State::RawSending, sides);
-    if (!m_busy) return;
     m_sourceFile.setFileName(path);
     if (!m_sourceFile.open(QIODevice::ReadOnly)) {
         fail(tr("无法打开文件：%1").arg(path), false);
@@ -369,8 +394,7 @@ void FileTransferService::startRawSend(int endpoint, const QString &path,
 
 void FileTransferService::startRawReceive(int endpoint, const QString &path, const FileTransferSides &sides)
 {
-    begin(endpoint, Mode::Raw, State::RawReceiving, sides);
-    if (!m_busy) return;
+    if (!begin(endpoint, Mode::Raw, State::RawReceiving, sides)) return;
     m_destinationPath = path;
     const QFileInfo info(path);
     if (info.fileName().isEmpty() || (info.dir().exists() == false && !QDir().mkpath(info.absolutePath()))) {
@@ -433,16 +457,14 @@ void FileTransferService::rawPayloadAccepted(const QUuid &requestId, qint64 acce
 void FileTransferService::startXModemSend(int endpoint, const QString &path,
     const FileTransferSides &sides)
 {
-    begin(endpoint, Mode::XModem, State::TxWaitStart, sides);
-    if (!m_busy) return;
+    if (!begin(endpoint, Mode::XModem, State::TxWaitStart, sides)) return;
     startYModemSendInternal(path, 128);
 }
 
 void FileTransferService::startXModemReceive(int endpoint, const QString &path,
     const FileTransferSides &sides)
 {
-    begin(endpoint, Mode::XModem, State::RxWaitHeader, sides);
-    if (!m_busy) return;
+    if (!begin(endpoint, Mode::XModem, State::RxWaitHeader, sides)) return;
     openReceiveFile(path);
     if (!m_busy) return;
     m_receiveSize = 0;
@@ -453,8 +475,7 @@ void FileTransferService::startXModemReceive(int endpoint, const QString &path,
 void FileTransferService::startYModemSend(int endpoint, const QString &path, int blockSize,
     const FileTransferSides &sides)
 {
-    begin(endpoint, Mode::YModem, State::TxWaitStart, sides);
-    if (!m_busy) return;
+    if (!begin(endpoint, Mode::YModem, State::TxWaitStart, sides)) return;
     startYModemSendInternal(path, blockSize == 128 ? 128 : 1024);
 }
 
@@ -477,8 +498,7 @@ void FileTransferService::startYModemSendInternal(const QString &path, int block
 void FileTransferService::startYModemReceive(int endpoint, const QString &directory,
     const FileTransferSides &sides)
 {
-    begin(endpoint, Mode::YModem, State::RxWaitHeader, sides);
-    if (!m_busy) return;
+    if (!begin(endpoint, Mode::YModem, State::RxWaitHeader, sides)) return;
     startYModemReceiveInternal(directory);
 }
 

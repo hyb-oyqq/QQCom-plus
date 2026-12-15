@@ -129,12 +129,14 @@ private:
     void exportVisible();
     // 把攒批里的消息整批入模并收尾（滚动到底、计数摘要）。
     void flushPending();
+    qsizetype projectBatch(QSpan<const Traffic::Message> batch, const TrafficFilter::Matcher &matcher,
+        PayloadCodec::Format format, const TrafficTextView::DisplayOptions &display, quint64 &filtered);
     // m_format 下标 → 格式枚举的唯一换算点，格式切换联动与日志落盘共用。
     PayloadCodec::Format currentDisplayFormat() const;
     // 日志记录：把入模的每条消息按当前显示格式写成一行，持续写入本次会话的文件。
     // 记录跟随显示流：切换编码格式后，新行跟随新格式，且在日志里留一行格式切换标记。
     void toggleLogRecording(bool enabled);
-    void writeLog(const QList<Traffic::Message> &messages);
+    void flushLogThrough(qsizetype end);
     void closeLogFile();
     // 记录文件在三个时刻"重开"（启动恢复记录、点「清空」、手动勾选「记录到文件」）：
     // 每次都新起一个带时间戳的文件，**绝不覆盖、绝不追加到旧文件**（用户钦定）——
@@ -226,6 +228,9 @@ private:
     qint64 m_reportedLagMs = 0;   // 最近一次上报的窗口最大迟滞（摘要里的告警用它）
     // 攒批缓冲：appendMessages 先入缓冲，16ms 一拍整批入模。
     QList<Traffic::Message> m_pending;
+    // 已写入旧日志或开始记录前到达的队首。换会话时只排空日志，不强制重排界面。
+    qsizetype m_logOffset = 0;
+    PayloadCodec::Format m_logFormat = PayloadCodec::Format::Utf8;
     QTimer *m_flushTimer = nullptr;
     // 过滤条件的当前值：新到达的行用它判定（增量路径，热路径只做 match）。
     TrafficFilter::Options m_filterOptions;
@@ -272,8 +277,7 @@ private:
     QString m_logPath;
     // 本次实际写入的完整路径（带时间戳），仅供 tooltip 显示"正在写哪个文件"。
     QString m_logFilePath;
-    // 本次记录会话已写入的字节数：flushPending 写完一批后从 m_logFile->size() 读一次
-    // （O(1)，不碰目录查询）。摘要里的"日志 X"与性能 tooltip 都取它；不记录时恒为 0。
+    // 已刷新到当前文件的字节数。摘要与性能 tooltip 共用，不记录时恒为 0。
     qint64 m_logBytes = 0;
 };
 

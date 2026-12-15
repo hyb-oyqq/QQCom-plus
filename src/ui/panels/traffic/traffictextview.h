@@ -3,6 +3,7 @@
 
 #include <QFontMetrics>
 #include <QPlainTextEdit>
+#include <QSpan>
 #include <QTextCharFormat>
 #include <QTimer>
 #include <QVector>
@@ -14,6 +15,7 @@
 // 显示前缀打开时，每条消息另起一行，时间/方向/长度按开关拼接。
 // 关掉前缀是纯数据：只画接收字节，新数据接在上一包后面，换行只来自载荷自己的
 // \r\n / \n / \r；发送、信息、警告、错误、状态和 HEX 对照都不出现。
+// 纯数据的超长行按块排版，排版续行不增加行号、复制内容或 CLI 文本中的换行。
 // 行号画在左侧独立槽里，浅灰色。有前缀时一条记录一个号，载荷换出来的续行和
 // HEX 对照行留白，正文仍从同一列起。纯数据仍是一行一个号。
 // 端口用号右侧的短色标：A 琥珀、B 青。
@@ -88,13 +90,16 @@ public:
     // 追加一批消息。载荷按 format 与 options 渲染后写进文档。
     // 这是**唯一**的渲染入口：增量到达与全量重投影走的是同一条路径，
     // 重投影 = clearAll() + 对新一批 appendMessages()，没有第二套渲染逻辑。
-    void appendMessages(const QList<Traffic::Message> &messages, PayloadCodec::Format format,
+    void appendMessages(QSpan<const Traffic::Message> messages, PayloadCodec::Format format,
         const DisplayOptions &options);
     // 重建前预留行号位数，避免跨十进制位数时让百万行文档重新布局。
     void clearAll(int expectedRecords = 0);
     // 测试用：这条接收流上还没接完的 ANSI 转义。正常显示不读它。
     QString pendingAnsi() const;
     int lineCount() const { return document()->blockCount(); }
+    // 逻辑文本不含纯数据的排版分隔符。读取尾部不扫描前面的历史。
+    int displayedLength() const;
+    QString displayedTail(int maxChars) const;
     // 注入上限（默认即内存安全阀，见 .cpp 顶部）。测试用它把预算压到几十行来验证
     // "从头部释放 + 播报"；将来的"内存紧张时收紧"也从这里进。
     void setBudget(int blocks, qint64 chars);
@@ -123,16 +128,18 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    QMimeData *createMimeDataFromSelection() const override;
 
 private:
     // 一条物理行的端口归属。-1 是桥接这类不属于某一端的行。
     // 同一行里混进了第二个端口时 mixed 为真，行号仍跟开头那个端口。
-    // numbered 为假是有前缀时的续行和 HEX 对照行：槽上留白，不另占一个号。
+    // 续行和 HEX 对照行的 numbered 为假，槽上留白，不另占一个号。
     struct LineMark
     {
         int endpoint = -1;
         bool mixed = false;
         bool numbered = true;
+        bool joinsNext = false; // 与下一块之间只是排版分隔，不是数据换行
         quint64 number = 0; // numbered 为假时是 0。有前缀的续行和 HEX 对照行不占号
     };
 
@@ -147,7 +154,13 @@ private:
     // 避免触顶后每一批都把整份表往前搬。
     QVector<LineMark> m_marks;
     int m_markBegin = 0;
+    int m_layoutBreaks = 0;
     QString m_portLabels[2];
+    QString selectionText(const QTextCursor &cursor) const;
+    bool isLayoutBreak(int block) const
+    {
+        return block >= 0 && block < liveMarks() && markAt(block).joinsNext;
+    }
     void trimHeadBlocks(int blocks); // 唯一的头部淘汰动作：行数预算与字符预算都走它
     void enforceCharBudget();
     void syncGutter();

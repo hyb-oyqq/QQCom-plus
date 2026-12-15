@@ -98,7 +98,7 @@ int main(int argc, char *argv[])
     a.setStyle("Fusion");
     // 样式表写死了颜色，必须按明暗换整份。用户选过亮色或暗色时先钉住，再加载对应样式表，
     // 避免先按系统画一遍再跳过去。没选过则跟随系统。
-    {
+    if (qEnvironmentVariableIsEmpty("QQCOM_TEST_PREFERENCES")) {
         QSettings appearance(QSettings::IniFormat, QSettings::UserScope,
             QStringLiteral("QQCom"), QStringLiteral("QQCom"));
         const QString saved = appearance.value(QStringLiteral("window/colorScheme")).toString();

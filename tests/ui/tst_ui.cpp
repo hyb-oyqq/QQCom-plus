@@ -15,12 +15,14 @@
 #include "ui/panels/traffic/filterbar.h"
 #include "ui/panels/traffic/trafficpanel.h"
 #include "ui/panels/traffic/traffictextview.h"
+#include "ui/panels/traffic/trafficwriter.h"
 #include "discovery/portdiscoveryservice.h"
 #include "persistence/preferencesstore.h"
 
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
@@ -43,6 +45,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPoint>
 #include <QProgressBar>
@@ -3870,6 +3873,103 @@ private slots:
         QVERIFY(file.readAll().contains("pending-at-exit"));
     }
 
+    void trafficPreviewStreamsWholeRowsAndDetectsShortWrite()
+    {
+        class Sink : public QBuffer {
+        public:
+            int writes = 0;
+            int failAt = 0;
+            qint64 writeData(const char *data, qint64 length) override
+            {
+                ++writes;
+                return writes == failAt ? length - 1 : QBuffer::writeData(data, length);
+            }
+        } sink;
+        QVERIFY(sink.open(QIODevice::WriteOnly));
+        Traffic::Message m;
+        m.timestamp = QDateTime::currentDateTime();
+        m.source.endpointIndex = 0;
+        m.source.peerAddress = "x\ty\nz";
+        m.raw = QByteArray(5000, char(0xab));
+        TrafficModel model;
+        model.appendRecords(QList<Traffic::Message>(16, m));
+        QVERIFY(TrafficWriter::writePreview(sink, model.records()));
+        QVERIFY(sink.writes > 1);
+        const auto lines = sink.data().split('\n');
+        QCOMPARE(lines.size(), 19); // 两行头、16 条记录和末尾空行
+        QCOMPARE(lines.at(0), QByteArray("# QQCom traffic preview"));
+        for (int i = 2; i < 18; ++i) {
+            const auto fields = lines.at(i).split('\t');
+            QCOMPARE(fields.size(), 10);
+            QCOMPARE(fields.at(2), QByteArray("x y z"));
+            QCOMPARE(fields.at(3), QByteArray("RX"));
+            QCOMPARE(fields.at(7), QByteArray("5000"));
+            QCOMPARE(fields.at(8), QByteArray("yes"));
+            QCOMPARE(fields.at(9), m.raw.first(4096).toHex(' ').toUpper());
+        }
+        sink.writes = 0;
+        sink.failAt = 2;
+        QVERIFY(!TrafficWriter::writePreview(sink, model.records()));
+        QCOMPARE(sink.writes, 2);
+    }
+
+    void logBoundariesRespectPendingArrivalOrder()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        TrafficPanel panel;
+        panel.setLogDirectory(dir.path());
+        auto *record = panel.findChild<QAction *>("recordTraffic");
+        auto *format = panel.findChild<QComboBox *>("trafficFormat");
+        auto *model = panel.findChild<TrafficModel *>();
+        QVERIFY(record && format && model);
+        auto path = [&] { return panel.automationState().value("logFile").toString(); };
+        auto read = [](const QString &name) {
+            QFile file(name);
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QByteArray();
+            return file.readAll();
+        };
+        const auto receive = [&](const QByteArray &bytes) {
+            Traffic::Message m;
+            m.raw = bytes;
+            panel.appendMessage(m);
+        };
+        // 不让出事件循环，覆盖旧文件尾批、停记期间和重开后的数据仍在同一队列的情况。
+        receive("OFF");
+        record->setChecked(true);
+        const auto first = path();
+        for (int i = 0; i < 600; ++i) receive("A");
+        format->setCurrentText("HEX");
+        receive("B");
+        record->setChecked(false);
+        const auto data = read(first);
+        QVERIFY(!data.contains("OFF"));
+        QCOMPARE(data.count("\tA\n"), 600);
+        QVERIFY(data.lastIndexOf("\tA\n") < data.indexOf("# 格式切换"));
+        QVERIFY(data.endsWith("\t42\n"));
+        receive("C");
+        record->setChecked(true);
+        const auto second = path();
+        receive("D");
+        QTRY_COMPARE(model->rowCount(), 604);
+        QCOMPARE(read(second).count('\n'), 3);
+        QVERIFY(read(second).endsWith("\t44\n"));
+        receive("E");
+        panel.setLogDirectory(dir.filePath("other"));
+        QVERIFY(read(second).endsWith("\t45\n"));
+        const auto third = path();
+        receive("F");
+        panel.clearTraffic();
+        QVERIFY(read(third).endsWith("\t46\n"));
+        const auto fourth = path();
+        receive("G");
+        record->setChecked(false);
+        QVERIFY(read(fourth).endsWith("\t47\n"));
+        QCOMPARE(read(fourth).count('\n'), 3);
+        QTRY_COMPARE(model->rowCount(), 1);
+        QCOMPARE(model->record(0).raw, QByteArray("G"));
+    }
+
     void logRecordingFollowsDisplayFormat()
     {
         QTemporaryDir directory;
@@ -5613,6 +5713,113 @@ private slots:
         QVERIFY(!drop->isVisibleTo(&window));
     }
 
+    void statusByteCountersResetIndependentlyWithoutClearingTraffic()
+    {
+        clearEndpointDrafts();
+        MainWindow window;
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.resize(1600, 720);
+        window.show();
+        QTest::qWait(30);
+        auto *rx = window.findChild<QLabel *>("RxStatus");
+        auto *tx = window.findChild<QLabel *>("TxStatus");
+        auto *drop = window.findChild<QLabel *>("DropStatus");
+        auto *rxKey = window.findChild<QLabel *>("StatusKeyRx");
+        auto *dropKey = window.findChild<QLabel *>("StatusKeyDrop");
+        auto *rateTimer = window.findChild<QTimer *>("trafficRateTimer");
+        auto *sender = window.findChild<SendPanel *>();
+        auto *model = window.findChild<TrafficModel *>();
+        auto *bar = window.findChild<QStatusBar *>();
+        QVERIFY(rx && tx && drop && rxKey && dropKey && rateTimer && sender && model && bar);
+        const auto rates = bar->findChildren<QLabel *>("StatusRate");
+        QCOMPARE(rates.size(), 2);
+        // 手动推进真实采样定时器，覆盖清零发生在两次采样之间的情况。
+        rateTimer->stop();
+        const auto sample = [rateTimer] { return QMetaObject::invokeMethod(rateTimer, "timeout"); };
+        const auto counters = [&] {
+            return window.executeAutomationTool("qqcom_get_state", {}).value("counters").toObject();
+        };
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(!window.executeAutomationTool("qqcom_configure_endpoint",
+            {{"endpoint", "A"}, {"type", "tcp-client"}, {"autoRecover", false},
+             {"parameters", QJsonObject{{"client.host", "127.0.0.1"}, {"client.port", server.serverPort()}}},
+             {"framing", QJsonObject{{"mode", "passthrough"}}}}).contains("error"));
+        QVERIFY(window.executeAutomationTool("qqcom_open_endpoint", {{"endpoint", "A"}}).value("submitted").toBool());
+        QTRY_VERIFY(server.hasPendingConnections());
+        auto *peer = server.nextPendingConnection();
+        QVERIFY(peer);
+        QTRY_COMPARE(window.executeAutomationTool("qqcom_get_state", {}).value("endpoints").toArray()
+                         .first().toObject().value("state").toString(), QString("open"));
+        QCOMPARE(peer->write(QByteArray(2049, 'r')), qint64(2049));
+        sender->sendRequested(QByteArray(8193, 't'), 1, false);
+        sender->sendRequested(QByteArray(4097, 'd'), 2, false); // B 未打开，真实写入拒绝。
+        QTRY_COMPARE(counters().value("rxBytes").toString(), QString("2049"));
+        QTRY_COMPARE(counters().value("txBytes").toString(), QString("8193"));
+        QTRY_COMPARE(drop->text(), QString("4097 B"));
+        QTRY_VERIFY(peer->bytesAvailable() >= 8193);
+        QCOMPARE(peer->readAll(), QByteArray(8193, 't'));
+        QVERIFY(sample());
+        QCOMPARE(rx->text(), QString("2049 B"));
+        QCOMPARE(tx->text(), QString("8193 B"));
+        QCOMPARE(rates.at(0)->text(), QString("2.0 KB/s"));
+        QCOMPARE(rates.at(1)->text(), QString("8.0 KB/s"));
+        QVERIFY(drop->isVisibleTo(&window));
+        for (auto *label : {rx, tx, drop, rates.at(0), rates.at(1)})
+            QTRY_VERIFY(label->width() >= label->fontMetrics().horizontalAdvance(label->text()));
+        const auto artifactDir = qEnvironmentVariable("QQCOM_UI_ARTIFACT_DIR");
+        if (!artifactDir.isEmpty()) {
+            QVERIFY(QDir().mkpath(artifactDir));
+            QVERIFY(bar->grab().save(artifactDir + "/status-byte-counters.png"));
+        }
+        QTRY_VERIFY(model->rowCount() >= 5);
+        const int historyRows = model->rowCount();
+        // 右键和按住后移出不触发清零。
+        QTest::mouseClick(rx, Qt::RightButton);
+        QTest::mousePress(rx, Qt::LeftButton);
+        QTest::mouseRelease(rx, Qt::LeftButton, Qt::NoModifier, QPoint(-5, -5));
+        QCOMPARE(rx->text(), QString("2049 B"));
+        QTest::mouseClick(rxKey, Qt::LeftButton);
+        QCOMPARE(rx->text(), QString("0 B"));
+        QCOMPARE(tx->text(), QString("8193 B"));
+        QCOMPARE(drop->text(), QString("4097 B"));
+        QCOMPARE(rates.at(0)->text(), QString("2.0 KB/s"));
+        QCOMPARE(counters().value("rxBytes").toString(), QString("0"));
+        QCOMPARE(window.sessionRxBytes(), qint64(2049));
+        QCOMPARE(model->rowCount(), historyRows);
+        QCOMPARE(peer->write("abc", 3), qint64(3));
+        QTRY_COMPARE(counters().value("rxBytes").toString(), QString("3"));
+        QTest::mouseClick(rx, Qt::LeftButton); // 新数据还未采样时再次清零。
+        QCOMPARE(rx->text(), QString("0 B"));
+        QCOMPARE(peer->write("12345", 5), qint64(5));
+        QTRY_COMPARE(counters().value("rxBytes").toString(), QString("5"));
+        QTest::mouseClick(tx, Qt::LeftButton);
+        QCOMPARE(tx->text(), QString("0 B"));
+        QCOMPARE(rx->text(), QString("5 B"));
+        QCOMPARE(drop->text(), QString("4097 B"));
+        sender->sendRequested("ok", 1, false);
+        QTRY_COMPARE(counters().value("txBytes").toString(), QString("2"));
+        QVERIFY(sample());
+        QCOMPARE(rx->text(), QString("5 B"));
+        QCOMPARE(tx->text(), QString("2 B"));
+        QCOMPARE(rates.at(0)->text(), QString("8 B/s")); // 两次清零不吞掉本采样周期的流量。
+        QCOMPARE(rates.at(1)->text(), QString("2 B/s"));
+        QTest::mouseClick(dropKey, Qt::LeftButton);
+        QCOMPARE(drop->text(), QString("0 B"));
+        QVERIFY(!drop->isVisibleTo(&window));
+        QCOMPARE(rx->text(), QString("5 B"));
+        QCOMPARE(tx->text(), QString("2 B"));
+        sender->sendRequested("lost", 2, false);
+        QTRY_COMPARE(drop->text(), QString("4 B"));
+        QVERIFY(drop->isVisibleTo(&window));
+        QTest::keyClick(drop, Qt::Key_Space);
+        QVERIFY(!drop->isVisibleTo(&window));
+        QCOMPARE(counters().value("droppedBytes").toString(), QString("0"));
+        QTest::keyClick(tx, Qt::Key_Return);
+        QCOMPARE(tx->text(), QString("0 B"));
+        QCOMPARE(rx->text(), QString("5 B"));
+    }
+
     void rejectedSendCountsDroppedBytesInStatusAndLog()
     {
         clearEndpointDrafts();
@@ -7137,6 +7344,108 @@ private slots:
         QCOMPARE(view.lineEndpointAt(1), 1);
         QVERIFY(!view.lineMixedAt(0));
         QVERIFY(!view.lineMixedAt(1));
+    }
+
+    void pureHexStreamBoundsLayoutAndKeepsHistory()
+    {
+        TrafficPanel panel;
+        PortDraft port;
+        panel.setPorts({port});
+        auto *view = panel.findChild<TrafficTextView *>();
+        auto *model = panel.findChild<TrafficModel *>();
+        auto *prefix = panel.findChild<QAction *>("prefix");
+        QVERIFY(view && model && prefix);
+        panel.findChild<QComboBox *>("trafficFormat")->setCurrentText("HEX");
+        panel.findChild<QAction *>("autoWrap")->setChecked(false);
+        panel.findChild<QAction *>("showAnsi")->setChecked(false);
+        prefix->setChecked(false);
+
+        QString expected;
+        Traffic::Message m;
+        m.source = Traffic::makeSource(port, 0);
+        for (int batch = 0; batch < 4; ++batch) {
+            for (int i = 0; i < 64; ++i) {
+                ++m.id;
+                m.raw = QByteArray(i == 63 ? 2048 : 32, char(m.id));
+                m.rawLength = m.raw.size();
+                panel.appendMessage(m);
+                expected += PayloadCodec::render(m.raw, PayloadCodec::Format::Hex);
+            }
+            QTRY_COMPARE(model->rowCount(), (batch + 1) * 64);
+            QCOMPARE(panel.readDisplayedText(4097).value("text").toString(), expected.right(4097));
+        }
+        QCOMPARE(panel.totalAccepted(), quint64(256));
+        QCOMPARE(model->record(255).raw, m.raw);
+        QCOMPARE(view->releasedBlocks(), 0);
+        QVERIFY(view->lineCount() > 1);
+        for (auto b = view->document()->begin(); b.isValid(); b = b.next()) {
+            QVERIFY(b.length() - 1 <= 1024);
+            QCOMPARE(view->lineNumberAt(b.blockNumber()), b.blockNumber() == 0 ? 1ULL : 0ULL);
+            QCOMPARE(view->lineEndpointAt(b.blockNumber()), 0);
+        }
+        const auto displayed = panel.readDisplayedText(65536);
+        QCOMPARE(displayed.value("totalChars").toInt(), expected.size());
+        QCOMPARE(displayed.value("text").toString(), expected);
+        QVERIFY(!displayed.value("truncated").toBool());
+
+        prefix->setChecked(true);
+        QTRY_COMPARE(view->lineCount(), 256);
+        prefix->setChecked(false);
+        QTRY_COMPARE(panel.readDisplayedText(65536).value("text").toString(), expected);
+        panel.clearTraffic();
+        QCOMPARE(view->displayedLength(), 0);
+    }
+
+    void pureStreamCopyPreservesRealBreaksAndTrimmedTail()
+    {
+        struct CopyView : TrafficTextView {
+            using TrafficTextView::createMimeDataFromSelection;
+        } view;
+        TrafficTextView::DisplayOptions options;
+        options.prefix = false;
+        Traffic::Message m;
+        m.source.endpointIndex = 0;
+        const QString first = QString(1023, 'a') + QStringLiteral("\U0001F600") + QString(2300, 'b');
+        m.raw = first.toUtf8() + "\r\n\x1b[31mred\x1b[0m";
+        view.appendMessages({m}, PayloadCodec::Format::Utf8, options);
+        const QString expected = first + "\nred";
+        QCOMPARE(view.displayedTail(65536), expected);
+        QCOMPARE(view.lineNumberAt(view.lineCount() - 1), quint64(2));
+        for (auto b = view.document()->begin(); b.isValid(); b = b.next()) {
+            const auto text = b.text();
+            QVERIFY(text.isEmpty() || (!text.front().isLowSurrogate() && !text.back().isHighSurrogate()));
+        }
+        // 反向选择跨越排版分隔和真实换行，不读写系统剪贴板。
+        QTextCursor selection(view.document());
+        selection.movePosition(QTextCursor::End);
+        selection.setPosition(1000, QTextCursor::KeepAnchor);
+        view.setTextCursor(selection);
+        QScopedPointer<QMimeData> copy(view.createMimeDataFromSelection());
+        QCOMPARE(copy->text(), expected.mid(1000));
+
+        const int before = view.lineCount();
+        view.setBudget(3, 1024 * 1024);
+        QCOMPARE(view.lineCount(), 3);
+        QCOMPARE(view.releasedBlocks(), before - 3);
+        QCOMPARE(view.displayedLength(), view.document()->characterCount() - 2);
+        QCOMPARE(view.displayedTail(65536), expected.right(view.displayedLength()));
+        m.raw = QByteArray(3200, 'z');
+        view.appendMessages({m}, PayloadCodec::Format::Utf8, options);
+        QCOMPARE(view.lineCount(), 3);
+        QCOMPARE(view.displayedLength(), view.document()->characterCount() - 3);
+        QCOMPARE(view.displayedTail(65536), QString(view.displayedLength(), 'z'));
+
+        // 字符预算比单个块还小时，保留最新块，下一次分段仍能正确裁头、复制和计数。
+        view.clearAll();
+        view.setBudget(10, 50);
+        m.raw = QByteArray(980, 'a');
+        view.appendMessages({m}, PayloadCodec::Format::Utf8, options);
+        QCOMPARE(view.lineNumberAt(0), quint64(1));
+        m.raw = QByteArray(120, 'b');
+        view.appendMessages({m}, PayloadCodec::Format::Utf8, options);
+        QCOMPARE(view.lineCount(), 1);
+        QCOMPARE(view.displayedTail(65536), QString(120, 'b'));
+        QCOMPARE(view.releasedBlocks(), 1);
     }
 
     // 显示设置是"每行长什么样"的视图属性，不是"只对新数据生效"的到达时快照。
