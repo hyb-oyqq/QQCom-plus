@@ -98,6 +98,9 @@ private:
     // （applyCurrentConditions 仍为 true），外观路径两者都为 false。
     void reprojectView(bool announce = true, bool applyCurrentConditions = true);
     void advanceProjection();
+    void preparePreview();
+    void bindScroll(TrafficTextView *view);
+    TrafficTextView *displayedView() const;
     void cancelProjection();
     // 重投影的防抖入口。外观（行前缀、HEX、换行、编码格式）和顶栏显示开关走这里：
     // 空闲时关键词和排除词等「应用过滤」；重建进行中则立即替换当前任务。
@@ -129,7 +132,8 @@ private:
     void exportVisible();
     // 把攒批里的消息整批入模并收尾（滚动到底、计数摘要）。
     void flushPending();
-    qsizetype projectBatch(QSpan<const Traffic::Message> batch, const TrafficFilter::Matcher &matcher,
+    static qsizetype projectBatch(TrafficTextView *view, QSpan<const Traffic::Message> batch,
+        const TrafficFilter::Matcher &matcher,
         PayloadCodec::Format format, const TrafficTextView::DisplayOptions &display, quint64 &filtered);
     // m_format 下标 → 格式枚举的唯一换算点，格式切换联动与日志落盘共用。
     PayloadCodec::Format currentDisplayFormat() const;
@@ -165,7 +169,8 @@ private:
     void loadPreferences();
     void savePreferences();
     TrafficModel *m_model = nullptr;
-    TrafficTextView *m_text = nullptr; // 唯一显示视图：JCom 式文本框逐行追加
+    TrafficTextView *m_text = nullptr; // 全量视图，按顺序重建或增量追加
+    TrafficTextView *m_preview = nullptr; // 仅在大历史切换编码时临时显示局部数据
     QLabel *m_empty = nullptr;
     QComboBox *m_format;
     // 过滤入口：顶栏的折叠按钮（原搜索框的位置）+ 紧挨着它的方向开关与显示开关。
@@ -262,6 +267,8 @@ private:
         quint64 accepted = 0;
         quint64 filtered = 0;
         double scrollFraction = 0;
+        bool preview = false;
+        bool previewAtTail = false;
         bool announce = false;
         bool dark = false;
     };

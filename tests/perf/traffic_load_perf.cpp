@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
+#include <QPointer>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -165,22 +166,31 @@ int main(int argc, char **argv)
     const int bytes = argc > 4 ? std::atoi(argv[4]) : 64;
     const bool logging = argc > 5 && std::atoi(argv[5]);
     const QByteArray scenario = argc > 6 ? argv[6] : "plain";
-    const bool hidden = scenario == "hidden";
-    const bool pure = hidden || scenario == "pure" || scenario == "pure-nowrap";
+    const bool switching = scenario == "switch" || scenario == "switch-pure";
+    const bool clearPure = scenario == "clear-pure" || scenario == "clear-pure-wrap";
+    const bool clearing = scenario == "clear" || clearPure || scenario == "clear-hidden";
+    const bool hidden = scenario == "hidden" || scenario == "clear-hidden";
+    const bool pure = hidden || clearPure || scenario == "switch-pure"
+        || scenario == "pure" || scenario == "pure-nowrap";
     PortDraft port;
     QList<Traffic::Message> replay;
     if (argc > 8 && (history != 0 || !loadPreview(app.arguments().at(8), replay, port))) {
         std::fprintf(stderr, "Expected history=0 and an untruncated, time-ordered QQCom RX preview.\n");
         return 2;
     }
+    if (switching && (!replay.isEmpty() || history < 1 || logging || rate != 0 || seconds != 0)) {
+        std::fprintf(stderr, "Switch expects positive history, rate=seconds=log=0 and no TSV.\n");
+        return 2;
+    }
     QTemporaryDir dir;
     PreferencesStore prefs(nullptr, dir.filePath("perf.ini"));
-    prefs.setValue("traffic/format", argc > 7 ? QString::fromLocal8Bit(argv[7]) : QStringLiteral("UTF-8"));
+    const auto target = argc > 7 ? QString::fromLocal8Bit(argv[7]) : QStringLiteral("UTF-8");
+    prefs.setValue("traffic/format", switching ? (target == "HEX" ? "UTF-8" : "HEX") : target);
     prefs.setValue("traffic/recordPath", dir.filePath("load.log"));
     if (pure) {
         prefs.setValue("traffic/prefix", false);
         prefs.setValue("traffic/showAnsi", false);
-        prefs.setValue("traffic/autoWrap", scenario == "pure");
+        prefs.setValue("traffic/autoWrap", scenario == "pure" || scenario == "clear-pure-wrap");
         prefs.setValue("filter/rx", !hidden);
     }
     TrafficPanel panel;
@@ -194,7 +204,7 @@ int main(int argc, char **argv)
     auto *text = panel.findChild<TrafficTextView *>();
     auto *apply = panel.findChild<QPushButton *>("filterRebuild");
     auto *record = panel.findChild<QAction *>("recordTraffic");
-    const auto message = [port, bytes, pure](quint64 id) {
+    const auto message = [port, bytes, pure, switching](quint64 id) {
         Traffic::Message m;
         m.id = id;
         m.timestamp = QDateTime::currentDateTime();
@@ -205,7 +215,7 @@ int main(int argc, char **argv)
         m.raw = QByteArray(qMax(16, bytes), 'x');
         const auto tag = QByteArray::number(id);
         std::copy(tag.cbegin(), tag.cend(), m.raw.begin());
-        if (!pure) m.raw.back() = '\n';
+        if (!pure || switching) m.raw.back() = '\n';
         m.rawLength = m.raw.size();
         return m;
     };
@@ -221,6 +231,7 @@ int main(int argc, char **argv)
     QVector<double> lags;
     std::atomic<int> posted{0};
     int maxBacklog = 0;
+    int queueOffset = history;
     QElapsedTimer tick;
     tick.start();
     QTimer heartbeat;
@@ -229,7 +240,7 @@ int main(int argc, char **argv)
     QObject::connect(&heartbeat, &QTimer::timeout, &panel, [&] {
         const double lag = qMax(0.0, tick.nsecsElapsed() / 1e6 - 10);
         lags.append(lag);
-        maxBacklog = qMax(maxBacklog, posted.load() - qMax(0, model->rowCount() - history));
+        maxBacklog = qMax(maxBacklog, posted.load() + queueOffset - model->rowCount());
         if (lag > 100) std::printf("lag_ms=%.2f model_rows=%d text_lines=%d projecting=%d\n",
             lag, model->rowCount(), text->lineCount(), panel.isReprojecting());
         tick.restart();
@@ -244,16 +255,52 @@ int main(int argc, char **argv)
            && (panel.isReprojecting() || (!pure && text->lineCount() < qMax(1, history))))
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
     QTest::qWait(40);
+    if (panel.isReprojecting() || panel.totalAccepted() != quint64(hidden ? 0 : history)) {
+        std::fprintf(stderr, "Initial projection incomplete.\n");
+        return 1;
+    }
     std::printf("projection_call_ms=%.2f projection_total_ms=%lld lines=%d memory_MiB=%.0f lag_max_ms=%.2f\n",
         callMs, projection.elapsed(), text->lineCount(), memoryMiB(),
         lags.isEmpty() ? 0 : *std::max_element(lags.cbegin(), lags.cend()));
     lags.clear(); tick.restart();
     std::fflush(stdout);
+    if (switching) {
+        auto *combo = panel.findChild<QComboBox *>("trafficFormat");
+        const int index = combo->findText(target);
+        if (index < 0 || model->rowCount() != history || panel.isReprojecting()) return 2;
+        const auto format = PayloadCodec::formats().at(index);
+        const auto tail = PayloadCodec::renderMultiline(model->record(history - 1).raw, format);
+        if (tail.size() > 65536) return 2; // CLI 尾部读取上限
+        QElapsedTimer change;
+        change.start();
+        combo->setCurrentIndex(index);
+        const double switchCallMs = change.nsecsElapsed() / 1e6;
+        qint64 firstTailMs = -1;
+        do {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            if (firstTailMs < 0 && panel.readDisplayedText(int(tail.size())).value("text").toString().endsWith(tail))
+                firstTailMs = change.elapsed();
+        } while (change.elapsed() < 120000 && (firstTailMs < 0 || panel.isReprojecting()));
+        const auto totalMs = change.elapsed();
+        QTest::qWait(40);
+        const bool ok = !panel.isReprojecting() && firstTailMs >= 0 && text->displayedTail(65536).endsWith(tail)
+            && panel.totalAccepted() == quint64(history) && model->rowCount() == history;
+        std::printf("target=%s switch_call_ms=%.2f first_tail_ms=%lld switch_total_ms=%lld lag_max_ms=%.2f lines=%d memory_MiB=%.0f switch_ok=%d\n",
+            qPrintable(target), switchCallMs, firstTailMs, totalMs,
+            lags.isEmpty() ? 0 : *std::max_element(lags.cbegin(), lags.cend()), text->lineCount(), memoryMiB(), ok);
+        return ok ? 0 : 1;
+    }
     record->setChecked(logging);
     std::atomic<bool> done{false};
     const int total = replay.isEmpty() ? rate * seconds : int(replay.size());
     QElapsedTimer stream;
     stream.start();
+    // 预填场景一开始就清空；真实预览在 3/4 处清空，覆盖已有滚动、攒批和日志的情况。
+    const int clearAfter = clearing ? int(replay.size() * 3 / 4) : 0;
+    bool cleared = false;
+    QElapsedTimer clearClock;
+    QPointer<QTextDocument> retired;
+    qint64 reclaimedMs = 0;
     if (scenario == "changes") {
         QTimer::singleShot(2000, &panel, [&] {
             auto *stamp = panel.findChild<QAction *>("prefixTimestamp");
@@ -263,7 +310,33 @@ int main(int argc, char **argv)
             apply->click();
         });
     }
+    QString logBefore, logAfter;
+    const auto clickClear = [&] {
+        const auto oldId = model->historyId();
+        const int oldRows = model->rowCount();
+        const auto before = panel.automationState();
+        logBefore = before.value("logFile").toString();
+        const int pending = before.value("pendingRows").toInt();
+        const int oldBlocks = text->lineCount();
+        retired = text->document();
+        auto *button = panel.findChild<QPushButton *>("clearTraffic");
+        clearClock.start();
+        button->click();
+        const double clearMs = clearClock.nsecsElapsed() / 1e6;
+        logAfter = panel.automationState().value("logFile").toString();
+        if (retired == text->document()) retired.clear();
+        if (retired) reclaimedMs = -1;
+        queueOffset = -clearAfter;
+        cleared = oldRows + pending == history + clearAfter && model->rowCount() == 0
+            && model->historyId() != oldId && !panel.isReprojecting() && panel.totalAccepted() == 0
+            && text->document()->isEmpty() && panel.automationState().value("pendingRows").toInt() == 0;
+        std::printf("clear_ms=%.2f old_rows=%d pending=%d old_blocks=%d cleared=%d memory_MiB=%.0f\n",
+            clearMs, oldRows, pending, oldBlocks, cleared, memoryMiB());
+        std::fflush(stdout);
+    };
     std::thread producer([&] {
+        // 同一个生产者有序投递点击和新记录；点击处理期间数据仍按原速到达。
+        if (clearing && clearAfter == 0) QMetaObject::invokeMethod(&panel, clickClear, Qt::QueuedConnection);
         const auto start = std::chrono::steady_clock::now();
         for (int n = 0; n < total; ++n) {
             if (!replay.isEmpty()) {
@@ -274,15 +347,18 @@ int main(int argc, char **argv)
             auto m = replay.isEmpty() ? message(quint64(history) + n + 1) : replay.at(n);
             QMetaObject::invokeMethod(&panel, [&panel, m = std::move(m)] { panel.appendMessage(m); }, Qt::QueuedConnection);
             posted = n + 1;
+            if (n + 1 == clearAfter) QMetaObject::invokeMethod(&panel, clickClear, Qt::QueuedConnection);
         }
         done = true;
     });
-    const int expected = history + total;
+    const int expected = clearing ? total - clearAfter : history + total;
     const auto durationMs = replay.isEmpty() ? qint64(seconds) * 1000
         : replay.constFirst().timestamp.msecsTo(replay.constLast().timestamp);
     while (stream.elapsed() < qMax(120000LL, durationMs + 30000)
-           && (!done || model->rowCount() < expected || panel.isReprojecting())) {
+           && (!done || model->rowCount() < expected || panel.isReprojecting()
+               || (clearing && (retired || stream.elapsed() < qMax(2000LL, durationMs))))) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        if (reclaimedMs < 0 && !retired) reclaimedMs = clearClock.elapsed();
         QThread::msleep(1);
     }
     producer.join();
@@ -298,15 +374,41 @@ int main(int argc, char **argv)
     std::printf("stream_ms=%lld rows=%d expected=%d lines=%d lag_p95_ms=%.2f lag_max_ms=%.2f max_backlog=%d memory_MiB=%.0f log_bytes=%lld\n",
         elapsed, model->rowCount(), expected, text->lineCount(), p95, max, maxBacklog, memoryMiB(), logBytes);
     bool intact = model->rowCount() == expected && panel.totalAccepted() == quint64(hidden ? 0 : expected);
+    if (clearing) {
+        intact = intact && cleared && !retired;
+        for (int i = 0; intact && i < expected; ++i)
+            intact = model->record(i).id == quint64(history) + clearAfter + i + 1;
+        std::printf("post_clear_order_ok=%d old_doc_reclaimed_ms=%lld\n", intact, reclaimedMs);
+    }
     if (hidden) intact = intact && text->document()->isEmpty();
+    if (clearing && logging && !replay.isEmpty() && target == "HEX") {
+        // 回放按原始分块逐条比对，两个日志的边界必须与按钮所在的队列位置一致。
+        int matched = 0;
+        if (logBefore == logAfter) return 1;
+        for (const auto &path : {logBefore, logAfter}) {
+            QFile log(path);
+            if (!log.open(QIODevice::ReadOnly | QIODevice::Text)) return 1;
+            while (!log.atEnd()) {
+                const auto line = log.readLine();
+                if (line.startsWith('#')) continue;
+                if (matched >= total || line.split('\t').value(4).trimmed() != replay.at(matched).raw.toHex(' ').toUpper())
+                    return 1;
+                ++matched;
+            }
+            if (matched != (path == logBefore ? clearAfter : total)) return 1;
+        }
+        intact = intact && matched == total;
+        std::printf("log_rows=%d expected_log_rows=%d\n", matched, total);
+    }
     if (!replay.isEmpty()) {
-        for (int i = 0; intact && i < total; ++i) intact = model->record(i).raw == replay.at(i).raw;
+        for (int i = 0; intact && i < expected; ++i)
+            intact = model->record(i).raw == replay.at(clearAfter + i).raw;
         std::printf("rx_bytes=%lld replay_ok=%d\n", model->rawBytes(), intact);
         if (pure && !hidden && panel.automationState().value("format").toString() == "HEX") {
             // 在计时窗口外验证包括所有排版边界的整段文本，不以已入模代替已显示。
             QString rendered;
-            for (const auto &m : std::as_const(replay))
-                rendered += PayloadCodec::render(m.raw, PayloadCodec::Format::Hex);
+            for (int i = clearAfter; i < total; ++i)
+                rendered += PayloadCodec::render(replay.at(i).raw, PayloadCodec::Format::Hex);
             const bool matches = text->displayedLength() == rendered.size()
                 && text->displayedTail(text->displayedLength()) == rendered;
             std::printf("hex_chars=%lld display_ok=%d\n", qint64(rendered.size()), matches);

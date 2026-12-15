@@ -47,6 +47,31 @@ release\QQCom_traffic_load_perf.exe 0 0 0 0 0 pure-nowrap HEX "QQCom-preview.tsv
 
 传入单端点的 QQCom 预览 TSV 时，历史条数必须为 0，速率、秒数和字节数由文件替代。只取未截断、时间非递减的 RX 记录，按相对毫秒时间和原始分块跨线程投递到面板，不打开串口、不发送数据。`replay_ok=1` 表示记录数及逐条原始字节核对通过；纯数据 HEX 回放还要检查 `display_ok=1`，对照每条 HEX 渲染结果拼接的完整文本。`lines` 是排版块数，不是协议帧数。此测试定位 GUI 开销，不能代替硬件接收、丢帧及转发验证。
 
+### 大历史清空
+
+在 `build/traffic-load-perf/` 下使用 Windows 平台插件，预填历史并等实际视图重建完成，再由同一生产者按顺序投递「清空」点击和新消息。速率为 0 模拟停收；非零时点击处理期间仍有新数据排队。`clear` 使用默认前缀和换行；`clear-pure` 关闭前缀、颜色和自动换行，`clear-pure-wrap` 保留自动换行，`clear-hidden` 还关闭 RX。传入 TSV 时历史条数设为 0，在回放至 3/4 时点击清空，按原顺序对账剩余记录。
+
+```bat
+release\QQCom_traffic_load_perf.exe 1000000 0 0 32 0 clear HEX
+release\QQCom_traffic_load_perf.exe 1000000 2000 4 32 0 clear HEX
+release\QQCom_traffic_load_perf.exe 1000000 2000 4 32 0 clear-pure HEX
+release\QQCom_traffic_load_perf.exe 0 0 0 0 1 clear-pure HEX "QQCom-preview.tsv"
+```
+
+`clear_ms` 是按钮同步调用耗时，不是内存释放耗时。`old_doc_reclaimed_ms` 是从点击到旧文档销毁的时间（原地清空为 0），`lag_max_ms` 包含后续回收期间的心跳超时。必须同时检查 `cleared=1`、`post_clear_order_ok=1`、回收后的内存与延迟，不能只测按钮返回。
+
+### 大历史切换编码
+
+`switch` 使用前缀和自动换行，`switch-pure` 关闭前缀、颜色及自动换行。历史使用带换行的合成载荷。传入目标格式，切到 HEX 时从 UTF-8 开始，其他目标从 HEX 开始。此场景只测静态历史，速率、秒数、记录设为 0，不传 TSV。
+
+```bat
+release\QQCom_traffic_load_perf.exe 250000 0 0 32 0 switch HEX
+release\QQCom_traffic_load_perf.exe 250000 0 0 32 0 switch-pure HEX
+release\QQCom_traffic_load_perf.exe 250000 0 0 32 0 switch UTF-8
+```
+
+`first_tail_ms` 从切换组合框开始，包含防抖时间，测到当前显示文本能读出目标编码的最后一条载荷为止，不是显示器实际出帧时间。`switch_total_ms` 还需等待全量重建结束。`switch_ok=1` 要求完整视图末条内容、计数与模型相符；另看心跳 `lag_max_ms`，不把局部预览等同于完成。
+
 ## 真实链路与事件延迟
 
 用 `QQCOM_TEST_PREFERENCES` 指向独立的测试 INI 文件，不要用含定时发送、自动记录等设置的日常工作配置做吞吐比较。探针只在显式传参时启用，每轮使用新的输出文件：
@@ -75,6 +100,6 @@ epoch_ms sample_count P50_ms P95_ms P99_ms MAX_ms record_count rx_bytes
 
 建议载荷 64/256/1024 B，速率 100/500/1000/2000/5000/10000 条每秒逐档测试，每档至少 30 秒。以窗口最大延迟超过 50 ms 作为交互卡顿观察线，同时记录字节对账、内存、历史条数和是否开启写盘/换行。记录开关、编码、过滤和组帧配置必须一致。
 
-长稳测试至少一小时，观察固定速率下内存和延迟趋势，并检查切格式、应用过滤、滚动、正常关闭排空。当前入口队列无容量，模型/视图虽有安全阀仍不保证长期总内存有界；历史重建已分批，清空旧文档和慢盘同步日志仍可能出现停顿。测试结束正常关闭窗口，不用强杀来验证退出完整性。
+长稳测试至少一小时，观察固定速率下内存和延迟趋势，并检查切格式、应用过滤、滚动、正常关闭排空。当前入口队列无容量，模型/视图虽有安全阀仍不保证长期总内存有界；历史重建已分批，旧文档回收的单批操作和慢盘同步日志仍可能出现停顿。测试结束正常关闭窗口，不用强杀来验证退出完整性。
 
 所有原始结果和截图写入 `build/`，不提交临时日志。回归测试及人工硬件验收见 [开发说明](../docs/DEVELOPMENT.md)。

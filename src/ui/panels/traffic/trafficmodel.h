@@ -27,6 +27,8 @@ public:
     quint64 firstSequence() const { return m_firstSequence; }
     quint64 nextSequence() const { return m_nextSequence; }
     void setBudget(qint64 bytes, int rows);
+    // 新会话立即生效。待显示的旧消息必须先写完日志，再和旧历史一起释放。
+    void clearHistory(QList<Traffic::Message> pending = {});
     void replaceRecords(QList<Traffic::Message> records);
     // 返回本批释放的最旧记录数，包含单批本身超限时的释放，供界面提示。
     int appendRecords(QList<Traffic::Message> records);

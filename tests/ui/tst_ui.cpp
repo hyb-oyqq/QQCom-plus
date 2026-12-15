@@ -48,6 +48,7 @@
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPoint>
+#include <QPointer>
 #include <QProgressBar>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -681,6 +682,105 @@ private slots:
         QCOMPARE(apply->text(), QStringLiteral("应用过滤"));
     }
 
+    void encodingPreviewFollowsArrivalsAndCancelsCleanly()
+    {
+        TrafficPanel panel;
+        PortDraft port;
+        panel.setPorts({port});
+        auto *model = panel.findChild<TrafficModel *>();
+        auto *full = panel.findChild<TrafficTextView *>("trafficText");
+        auto *format = panel.findChild<QComboBox *>("trafficFormat");
+        auto *apply = panel.findChild<QPushButton *>("filterRebuild");
+        auto *follow = panel.findChild<QPushButton *>("followTraffic");
+        QVERIFY(model && full && format && apply && follow);
+        panel.setAttribute(Qt::WA_DontShowOnScreen);
+        panel.resize(1280, 640);
+        panel.show();
+        format->setCurrentText("UTF-8");
+        Traffic::Message message;
+        message.source = Traffic::makeSource(port, 0);
+        message.raw = "base";
+        message.rawLength = message.raw.size();
+        // 建立已经完成的外观快照，然后模拟已经接收的大历史。
+        panel.appendMessage(message);
+        QTRY_COMPARE(model->rowCount(), 1);
+        constexpr int Count = 24000;
+        model->appendRecords(QList<Traffic::Message>(Count - 2, message));
+        message.raw = "tail";
+        model->appendRecords({message});
+        const auto historyId = model->historyId();
+        format->setCurrentText("HEX");
+        apply->click();
+        QVERIFY(panel.isReprojecting());
+        auto *preview = panel.findChild<TrafficTextView *>("trafficPreview");
+        QVERIFY(preview && preview->isVisible() && !full->isVisible());
+        auto displayed = panel.readDisplayedText(256);
+        QVERIFY(displayed.value("partialPreview").toBool());
+        QVERIFY(displayed.value("text").toString().endsWith("74 61 69 6C"));
+        message.raw = "live";
+        panel.appendMessage(message);
+        QTimer *flush = nullptr;
+        for (auto *timer : panel.findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
+            if (timer->interval() == 16) flush = timer;
+        QVERIFY(flush);
+        flush->stop();
+        QVERIFY(QMetaObject::invokeMethod(flush, "timeout", Qt::DirectConnection));
+        QVERIFY(panel.readDisplayedText(256).value("text").toString().endsWith("6C 69 76 65"));
+        format->setCurrentText("DEC");
+        QVERIFY(panel.readDisplayedText(256).value("text").toString().endsWith("108 105 118 101"));
+        format->setCurrentText("HEX");
+        QTRY_VERIFY_WITH_TIMEOUT(!panel.isReprojecting(), 10000);
+        QVERIFY(!panel.readDisplayedText(256).value("partialPreview").toBool());
+        QVERIFY(full->isVisible() && !preview->isVisible());
+        QCOMPARE(full->lineCount(), Count + 1);
+        QCOMPARE(full->lineNumberAt(Count), quint64(Count + 1));
+        QCOMPARE(full->verticalScrollBar()->value(), full->verticalScrollBar()->maximum());
+        QCOMPARE(panel.totalAccepted(), quint64(Count + 1));
+        QCOMPARE(model->historyId(), historyId);
+        QVERIFY(full->document()->lastBlock().text().endsWith("6C 69 76 65"));
+        QVERIFY(full->document()->firstBlock().text().endsWith("62 61 73 65"));
+
+        follow->setChecked(false);
+        full->verticalScrollBar()->setValue(0);
+        format->setCurrentText("UTF-8");
+        apply->click();
+        QVERIFY(preview->isVisible());
+        QVERIFY(preview->document()->firstBlock().text().endsWith("base"));
+        follow->setChecked(true);
+        QVERIFY(panel.readDisplayedText(256).value("text").toString().endsWith("live"));
+        panel.clearTraffic();
+        QVERIFY(!panel.isReprojecting());
+        QVERIFY(preview->document()->isEmpty());
+        message.raw = "new!";
+        panel.appendMessage(message);
+        QTRY_COMPARE(panel.totalAccepted(), quint64(1));
+        QCOMPARE(full->lineCount(), 1);
+        QVERIFY(full->toPlainText().endsWith("new!"));
+    }
+
+    void renderingBatchMatchesIndividualRecords()
+    {
+        QList<Traffic::Message> batch;
+        for (int i = 0; i < 30; ++i) {
+            Traffic::Message m;
+            m.timestamp = QDateTime::currentDateTime();
+            m.direction = i % 5 == 0 ? Traffic::Direction::Transmit : Traffic::Direction::Receive;
+            m.origin = i % 3 == 0 ? Traffic::Origin::Forward : Traffic::Origin::Automatic;
+            m.source.endpointIndex = (i / 3) % 2;
+            if (i % 2) m.source.peerAddress = QStringLiteral("127.0.0.1:%1").arg(i);
+            m.raw = QByteArray(3 + i % 5, char('a' + i % 20));
+            m.rawLength = m.raw.size();
+            batch.append(m);
+        }
+        for (auto format : PayloadCodec::formats()) {
+            TrafficTextView together, separate;
+            together.appendMessages(batch, format, {});
+            for (const auto &m : std::as_const(batch)) separate.appendMessages({m}, format, {});
+            QCOMPARE(together.toPlainText(), separate.toPlainText());
+            QCOMPARE(together.lineCount(), separate.lineCount());
+        }
+    }
+
     void repeatedIdenticalProjectionDoesNotRestart()
     {
         TrafficPanel panel;
@@ -842,6 +942,99 @@ private slots:
         QVERIFY(flush->remainingTime() > 0);
         QCOMPARE(model->rowCount(), 600); // 新到达先攒批，不能被上一轮的 0 ms 续批永久改变。
         QTRY_COMPARE(model->rowCount(), 601);
+    }
+
+    void largeHexClearIsolatesPendingAndNewTraffic_data()
+    {
+        QTest::addColumn<bool>("prefix");
+        QTest::newRow("prefix") << true;
+        QTest::newRow("pure") << false;
+    }
+
+    void largeHexClearIsolatesPendingAndNewTraffic()
+    {
+        QFETCH(bool, prefix);
+        TrafficPanel panel;
+        PortDraft port;
+        panel.setPorts({port});
+        auto *model = panel.findChild<TrafficModel *>();
+        auto *view = panel.findChild<TrafficTextView *>();
+        auto *clear = panel.findChild<QPushButton *>("clearTraffic");
+        QVERIFY(model && view && clear);
+        panel.findChild<QComboBox *>("trafficFormat")->setCurrentText("HEX");
+        panel.findChild<QAction *>("autoWrap")->setChecked(false);
+        panel.findChild<QAction *>("prefix")->setChecked(prefix);
+        view->setBudget(20000, 8 * 1024 * 1024);
+        Traffic::Message m;
+        m.source = Traffic::makeSource(port, 0);
+        m.raw = QByteArray(32, char(0xab));
+        m.rawLength = m.raw.size();
+        panel.appendMessages(QList<Traffic::Message>(12000, m));
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 12000, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!panel.isReprojecting(), 10000);
+        QVERIFY(view->displayedLength() > 1024 * 1024);
+        const auto oldId = model->historyId();
+        const auto oldCursor = panel.queryTraffic({{"limit", 1}}).value("nextCursor");
+        QPointer<QTextDocument> old = view->document();
+        const auto font = old->defaultFont();
+        view->selectAll();
+        panel.appendMessages(QList<Traffic::Message>(9000, m)); // 尚未入模的旧消息也必须消失。
+        clear->click();
+        QVERIFY(old && old != view->document()); // 先切换，不在按钮回调中拆解旧文档。
+        QCOMPARE(view->document()->defaultFont(), font);
+        QCOMPARE(view->lineWrapMode(), QPlainTextEdit::NoWrap);
+        QCOMPARE(view->maximumBlockCount(), 20000);
+        QVERIFY(!view->isUndoRedoEnabled());
+        QVERIFY(!view->textCursor().hasSelection());
+        QVERIFY(view->document()->isEmpty());
+        QCOMPARE(view->displayedLength(), 0);
+        QCOMPARE(view->lineNumberAt(0), quint64(0));
+        QVERIFY(oldId != model->historyId());
+        QCOMPARE(model->rowCount(), 0);
+        QCOMPARE(model->rawBytes(), 0);
+        QCOMPARE(panel.totalAccepted(), quint64(0));
+        QCOMPARE(panel.automationState().value("pendingRows").toInt(), 0);
+        QVERIFY(panel.queryTraffic({{"cursor", oldCursor}}).contains("error"));
+        m.raw = QByteArray::fromHex("C0FFEE");
+        m.rawLength = m.raw.size();
+        panel.appendMessage(m);
+        QTRY_COMPARE(model->rowCount(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(old.isNull(), 10000);
+        QCOMPARE(model->firstSequence(), quint64(1));
+        QCOMPARE(model->nextSequence(), quint64(2));
+        QCOMPARE(model->record(0).raw, m.raw);
+        QCOMPARE(view->lineNumberAt(0), quint64(1));
+        QCOMPARE(view->lineCount(), 1);
+        QVERIFY(view->toPlainText().endsWith("C0 FF EE"));
+        QVERIFY(!view->toPlainText().contains("AB AB"));
+    }
+
+    void repeatedLargeClearReclaimsDocumentsAndSurvivesClose()
+    {
+        Traffic::Message m;
+        m.raw = QByteArray(4096, 'x');
+        TrafficTextView::DisplayOptions opts;
+        opts.prefix = false;
+        const QList<Traffic::Message> batch(90, m);
+        QPointer<QTextDocument> last;
+        {
+            TrafficTextView view;
+            const auto fill = [&] { view.appendMessages(batch, PayloadCodec::Format::Hex, opts); };
+            fill();
+            QPointer<QTextDocument> first = view.document();
+            view.clearAll();
+            fill();
+            QPointer<QTextDocument> second = view.document();
+            view.clearAll();
+            QVERIFY(first && second && first != second);
+            view.clearAll(); // 再清一次空会话，不能停止已经排队的回收。
+            QTRY_VERIFY_WITH_TIMEOUT(first.isNull() && second.isNull(), 10000);
+            fill();
+            last = view.document();
+            view.clearAll();
+            QVERIFY(last);
+        }
+        QVERIFY(last.isNull()); // 不推进事件循环就退出，旧文档仍由控件兜底释放。
     }
 
     void clearCancelsHistoryProjection()

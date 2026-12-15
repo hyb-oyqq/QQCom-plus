@@ -5,6 +5,7 @@
 #include <QPlainTextEdit>
 #include <QSpan>
 #include <QTextCharFormat>
+#include <QTextCursor>
 #include <QTimer>
 #include <QVector>
 
@@ -110,6 +111,8 @@ public:
     void setLineWrapping(bool enabled);
     // 端口名变了就重画行号槽。名字只进悬停，不进正文。
     void setPortLabels(const QString &portA, const QString &portB);
+    void copyPortLabels(const TrafficTextView &from) { setPortLabels(from.m_portLabels[0], from.m_portLabels[1]); }
+    void setShowLineNumbers(bool show) { m_showLineNumbers = show; syncGutter(); }
     // 左侧行号槽。块号从 0 起。有前缀时一条记录一个号，续行和 HEX 对照行返回 0。
     // 纯数据仍是一行一个号。没有记录时返回 0。
     quint64 lineNumberAt(int blockNumber) const;
@@ -155,12 +158,17 @@ private:
     QVector<LineMark> m_marks;
     int m_markBegin = 0;
     int m_layoutBreaks = 0;
+    bool m_showLineNumbers = true;
     QString m_portLabels[2];
     QString selectionText(const QTextCursor &cursor) const;
     bool isLayoutBreak(int block) const
     {
         return block >= 0 && block < liveMarks() && markAt(block).joinsNext;
     }
+    void resetDocument();
+    void reclaimDocuments();
+    QList<QTextCursor> m_retiredDocuments; // 只持有旧文档的回收游标，永不引用新会话
+    QTimer m_reclaimTimer;
     void trimHeadBlocks(int blocks); // 唯一的头部淘汰动作：行数预算与字符预算都走它
     void enforceCharBudget();
     void syncGutter();

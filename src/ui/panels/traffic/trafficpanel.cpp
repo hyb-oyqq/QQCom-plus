@@ -69,13 +69,17 @@ constexpr qsizetype AppendBatchRows = 512;
 constexpr qsizetype AppendBatchBytes = 64 * 1024;
 constexpr int ProjectionBatchRows = 256;
 constexpr int ProjectionSliceMs = 6;
+constexpr int PreviewThresholdRows = 16000;
+constexpr int PreviewThresholdBytes = 4 * 1024 * 1024;
+constexpr int PreviewRows = 128;
+constexpr int PreviewBytes = 16 * 1024;
 
 // 超预算的单条独占一轮。切换记录或退出时也按同样的边界分批编码，避免一次展开整条队列。
-qsizetype batchSize(QSpan<const Traffic::Message> messages)
+qsizetype batchSize(QSpan<const Traffic::Message> messages, qsizetype rowLimit = AppendBatchRows)
 {
     qsizetype count = 0;
     qsizetype bytes = 0;
-    while (count < messages.size() && count < AppendBatchRows) {
+    while (count < messages.size() && count < rowLimit) {
         const auto size = messages[count].raw.size();
         if (count && bytes + size > AppendBatchBytes) break;
         bytes += size;
@@ -220,6 +224,7 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     m_autoWrapAction->setToolTip(tr("按窗口宽度折行显示；关闭后可水平滚动，纯数据超长行仍分段排版"));
     connect(m_autoWrapAction, &QAction::toggled, this, [this](bool wrap) {
         m_text->setLineWrapping(wrap);
+        if (m_preview) m_preview->setLineWrapping(wrap);
         savePreferences();
     });
     displayMenu->addSeparator();
@@ -385,7 +390,7 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
             || m_projectedOptions.liveVisibilityDiffers(m_filterOptions))
             reprojectView(/*announce=*/false, /*applyCurrentConditions=*/false);
     });
-    // 文本视图是唯一显示视图：每条消息按行号、时间、方向起头，载荷按文本本来的
+    // 完整文本视图：每条消息按行号、时间、方向起头，载荷按文本本来的
     // 样子展开。模型只做结构化存储（导出/记录/搜索），不再驱动任何逐帧绘制。
     m_text = new TrafficTextView;
     // 初次启动不折行。读到已保存的「自动换行」后再对齐。
@@ -469,22 +474,37 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     connect(clear, &QPushButton::clicked, this, &TrafficPanel::clearTraffic);
     connect(exportButton, &QPushButton::clicked, this, &TrafficPanel::exportVisible);
     connect(m_follow, &QPushButton::toggled, this, [this](bool follow) {
-        if (follow) m_text->scrollToBottom();
+        if (follow) {
+            if (m_projection && m_projection->preview) preparePreview();
+            displayedView()->scrollToBottom();
+        } else if (m_projection && m_projection->preview && m_projection->previewAtTail) {
+            m_projection->scrollFraction = 1.0;
+        }
         savePreferences();
     });
-    // 离开底部就取消跟随，拖回或滚回底部再打开。只听拖动和滚动动作：
-    // 程序追加走 valueChanged，不该把跟随状态改掉。
-    connect(m_text->verticalScrollBar(), &QScrollBar::sliderMoved, this, [this](int position) {
-        m_follow->setChecked(position >= m_text->verticalScrollBar()->maximum());
-    });
-    connect(m_text->verticalScrollBar(), &QScrollBar::actionTriggered, this, [this](int) {
-        const auto *scroll = m_text->verticalScrollBar();
-        m_follow->setChecked(scroll->sliderPosition() >= scroll->maximum());
-    });
+    bindScroll(m_text);
     updateSummary();
     // 文本视图按到达时的过滤条件收流，条件在这里做第一次汇聚；
     // m_preferences 此时尚未注入，updateFilter 里的 savePreferences 是空操作。
     updateFilter();
+}
+
+void TrafficPanel::bindScroll(TrafficTextView *view)
+{
+    // 离开底部就取消跟随，拖回或滚回底部再打开。只听拖动和滚动动作：
+    // 程序追加走 valueChanged，不该把跟随状态改掉。
+    connect(view->verticalScrollBar(), &QScrollBar::sliderMoved, this, [this, view](int position) {
+        m_follow->setChecked(position >= view->verticalScrollBar()->maximum());
+    });
+    connect(view->verticalScrollBar(), &QScrollBar::actionTriggered, this, [this, view](int) {
+        const auto *scroll = view->verticalScrollBar();
+        m_follow->setChecked(scroll->sliderPosition() >= scroll->maximum());
+    });
+}
+
+TrafficTextView *TrafficPanel::displayedView() const
+{
+    return m_projection && m_projection->preview && m_preview ? m_preview : m_text;
 }
 
 void TrafficPanel::clearTraffic()
@@ -492,9 +512,8 @@ void TrafficPanel::clearTraffic()
     cancelProjection();
     flushLogThrough(m_pending.size());
     m_flushTimer->stop();
-    m_pending.clear();
     m_logOffset = 0;
-    m_model->replaceRecords({});
+    m_model->clearHistory(std::exchange(m_pending, {}));
     m_text->clearAll();
     m_totalAccepted = 0;
     m_filteredOut = 0;
@@ -511,6 +530,7 @@ QJsonObject TrafficPanel::automationState() const
 {
     const auto &applied = m_matcher.options();
     return {{"format", PayloadCodec::formatName(currentDisplayFormat())}, {"historyRows", m_model->rowCount()},
+        {"partialPreview", displayedView() != m_text},
         {"historyId", m_model->historyId()}, {"pendingRows", m_pending.size()},
         {"totalAccepted", QString::number(m_totalAccepted)}, {"projectionInProgress", isReprojecting()},
         {"follow", m_follow->isChecked()}, {"recording", m_recordAction->isChecked()},
@@ -523,9 +543,11 @@ QJsonObject TrafficPanel::automationState() const
 
 QJsonObject TrafficPanel::readDisplayedText(int maxChars) const
 {
-    const int total = m_text->displayedLength();
+    const auto *view = displayedView();
+    const int total = view->displayedLength();
     const int count = qMin(qBound(1, maxChars, 65536), total);
-    return {{"text", m_text->displayedTail(count)}, {"totalChars", total}, {"truncated", total > count},
+    return {{"text", view->displayedTail(count)}, {"totalChars", total}, {"truncated", total > count},
+            {"partialPreview", view != m_text},
             {"pendingRows", m_pending.size()}, {"projectionInProgress", isReprojecting()},
             {"format", PayloadCodec::formatName(currentDisplayFormat())}};
 }
@@ -597,6 +619,7 @@ void TrafficPanel::setPorts(const QList<PortDraft> &ports)
     m_portBButton->setProperty("endpoint", ports.value(1).id);
     if (m_text) {
         m_text->setPortLabels(portShortLabel(ports.value(0)), portShortLabel(ports.value(1)));
+        if (m_preview) m_preview->copyPortLabels(*m_text);
     }
     updatePortVisibility();
 }
@@ -679,11 +702,21 @@ void TrafficPanel::flushPending()
     m_releasedRecords += static_cast<quint64>(released);
     if (m_projection) {
         // 重建游标按顺序读取新增记录，不能把新行插在历史中间。
-        m_projection->row = qMax(0, m_projection->row - released);
+        auto &job = *m_projection;
+        job.row = qMax(0, job.row - released);
+        if (job.preview && m_follow->isChecked()) {
+            quint64 ignored = 0;
+            // 与最终重建一样只读模型中仍保留的预览，不能把已被淘汰的记录重新画上去。
+            const auto rows = m_model->records();
+            const auto added = rows.last(qMin(rows.size(), batch.size()));
+            if (projectBatch(m_preview, added, job.matcher, job.format, job.display, ignored))
+                m_preview->scrollToBottom();
+        }
         m_lastBatchWorkMs = qMax(m_lastBatchWorkMs, work.elapsed());
         return;
     }
-    const auto accepted = projectBatch(batch, m_matcher, currentDisplayFormat(), m_displayOptions, m_filteredOut);
+    const auto accepted = projectBatch(m_text, batch, m_matcher, currentDisplayFormat(),
+        m_displayOptions, m_filteredOut);
     m_totalAccepted += accepted;
     if (accepted && m_follow->isChecked()) m_text->scrollToBottom();
     // 防抖还没把已有行收成当前外观时，这批已经按当前条件画上去了。
@@ -704,7 +737,8 @@ void TrafficPanel::flushPending()
 }
 
 // 增量和重建共用同一套判定。连续命中的前缀直接借用原批次；只有中间有缺口才复制命中项。
-qsizetype TrafficPanel::projectBatch(QSpan<const Traffic::Message> batch, const TrafficFilter::Matcher &matcher,
+qsizetype TrafficPanel::projectBatch(TrafficTextView *view, QSpan<const Traffic::Message> batch,
+    const TrafficFilter::Matcher &matcher,
     PayloadCodec::Format format, const TrafficTextView::DisplayOptions &display, quint64 &filtered)
 {
     QList<Traffic::Message> selected;
@@ -728,7 +762,7 @@ qsizetype TrafficPanel::projectBatch(QSpan<const Traffic::Message> batch, const 
         selected.append(message);
     }
     const auto visible = selected.isEmpty() ? batch.first(prefix) : QSpan<const Traffic::Message>(selected);
-    if (!visible.isEmpty()) m_text->appendMessages(visible, format, display);
+    if (!visible.isEmpty()) view->appendMessages(visible, format, display);
     return visible.size();
 }
 
@@ -1249,11 +1283,52 @@ void TrafficPanel::reprojectView(bool announce, bool applyCurrentConditions)
         ? double(scroll->value()) / scroll->maximum() : 0.0;
     // 全部在 GUI 线程串行执行。停止下一次回调后替换任务，无需等待旧历史扫描结束。
     m_projectionTimer->stop();
+    const bool changingFormat = m_projection ? (m_projection->preview || m_projection->format != request.format)
+                                             : m_everProjected && m_projectedFormat != request.format;
+    request.preview = changingFormat && (m_model->rowCount() >= PreviewThresholdRows
+        || m_model->rawBytes() >= PreviewThresholdBytes);
     m_projection = std::move(request);
     m_text->clearAll(m_model->rowCount());
+    if (m_projection->preview) preparePreview();
+    else if (m_preview && !m_preview->document()->isEmpty()) m_preview->clearAll();
     updateSummary();
+    if (m_projection && m_projection->preview && m_follow->isChecked()) m_preview->scrollToBottom();
     // 小历史仍在本次调用中完成；大历史通过定时器让出事件循环，不调用 processEvents。
     advanceProjection();
+}
+
+void TrafficPanel::preparePreview()
+{
+    // 先按新快照显示一小段，完整文档在隐藏页顺序重建，避免每批都排版、绘制、滚到底。
+    // 预览独立限量，绝不回写历史、计数或日志。翻阅时从原滚动比例附近开始。
+    if (!m_preview) {
+        m_preview = new TrafficTextView;
+        m_preview->setObjectName(QStringLiteral("trafficPreview"));
+        m_preview->setBudget(2048, 256 * 1024);
+        m_preview->setShowLineNumbers(false); // 局部片段没有可靠的全局行号，仅保留端口色标。
+        m_preview->setLineWrapping(m_autoWrapAction->isChecked());
+        m_preview->copyPortLabels(*m_text);
+        bindScroll(m_preview);
+        m_stack->addWidget(m_preview);
+    }
+    auto &job = *m_projection;
+    m_preview->clearAll();
+    const auto rows = m_model->records();
+    const int total = m_model->rowCount();
+    const bool follow = m_follow->isChecked();
+    job.previewAtTail = follow;
+    if (!total) return;
+    const int anchor = follow ? total : qMin(total - 1, qRound(job.scrollFraction * total));
+    int count = 0;
+    qsizetype bytes = 0;
+    while (count < PreviewRows && count < (follow ? total : total - anchor) && bytes < PreviewBytes) {
+        bytes += rows[follow ? anchor - count - 1 : anchor + count].raw.size();
+        ++count;
+    }
+    quint64 ignored = 0;
+    const auto shown = projectBatch(m_preview, rows.sliced(follow ? anchor - count : anchor, count),
+        job.matcher, job.format, job.display, ignored);
+    m_preview->setPlaceholderText(shown ? QString() : tr("当前片段无匹配记录，正在重建历史…"));
 }
 
 void TrafficPanel::advanceProjection()
@@ -1263,14 +1338,14 @@ void TrafficPanel::advanceProjection()
     QElapsedTimer work;
     work.start();
     do {
-        const int end = qMin(job.row + ProjectionBatchRows, m_model->rowCount());
-        const auto batch = m_model->records().sliced(job.row, end - job.row);
-        job.accepted += projectBatch(batch, job.matcher, job.format, job.display, job.filtered);
-        job.row = end;
+        const auto rows = m_model->records().sliced(job.row);
+        const auto batch = rows.first(batchSize(rows, ProjectionBatchRows));
+        job.accepted += projectBatch(m_text, batch, job.matcher, job.format, job.display, job.filtered);
+        job.row += int(batch.size());
     } while (job.row < m_model->rowCount() && work.elapsed() < ProjectionSliceMs);
     m_lastBatchWorkMs = qMax(m_lastBatchWorkMs, work.elapsed());
-    if (m_follow->isChecked()) m_text->scrollToBottom();
     if (job.row < m_model->rowCount()) {
+        if (!job.preview && m_follow->isChecked()) m_text->scrollToBottom();
         m_projectionTimer->start(0);
         return;
     }
@@ -1284,14 +1359,18 @@ void TrafficPanel::advanceProjection()
     m_everProjected = true;
     m_incrementalDiverged = false;
     m_filterHistoryDiverged = false;
-    if (!m_follow->isChecked()) {
-        auto *scroll = m_text->verticalScrollBar();
-        scroll->setValue(qRound(job.scrollFraction * scroll->maximum()));
-    }
+    const auto scrollFraction = job.scrollFraction;
+    const bool preview = job.preview;
     const bool announce = job.announce;
     const quint64 accepted = job.accepted;
     m_projection.reset();
     updateSummary();
+    if (preview) m_preview->clearAll();
+    if (m_follow->isChecked()) m_text->scrollToBottom();
+    else {
+        auto *scroll = m_text->verticalScrollBar();
+        scroll->setValue(qRound(scrollFraction * scroll->maximum()));
+    }
     if (announce)
         reportSummary(tr("历史重建完成：显示 %1 条").arg(accepted));
 }
@@ -1300,6 +1379,7 @@ void TrafficPanel::cancelProjection()
 {
     m_reprojectTimer->stop();
     m_projectionTimer->stop();
+    if (m_projection && m_projection->preview) m_preview->clearAll();
     m_projection.reset();
 }
 
@@ -1378,8 +1458,8 @@ void TrafficPanel::updateSummary()
                       .arg(m_filteredOut)
                 : waitingPlaceholder());
     }
-    m_stack->setCurrentWidget(isReprojecting() || m_totalAccepted > 0 ? static_cast<QWidget *>(m_text)
-                                                                   : static_cast<QWidget *>(m_empty));
+    m_stack->setCurrentWidget(isReprojecting() || m_totalAccepted > 0
+        ? static_cast<QWidget *>(displayedView()) : static_cast<QWidget *>(m_empty));
     reportSummary([this] {
         // 摘要 = 会话累计 + 挡住多少 + 安全阀释放了多少。三段都是事实，缺一段就会让人
         // 误判："看到的少"到底是没收到、被条件挡了，还是最早的被裁掉了。
@@ -1389,7 +1469,10 @@ void TrafficPanel::updateSummary()
             ? (pureData ? tr("接收 %1 条 · 过滤掉 %2 条") : tr("共 %1 条 · 过滤掉 %2 条"))
                   .arg(m_totalAccepted).arg(m_filteredOut)
             : (pureData ? tr("接收 %1 条") : tr("共 %1 条")).arg(m_totalAccepted);
-        if (isReprojecting()) summary = tr("正在重建历史…");
+        if (isReprojecting()) {
+            const int progress = int(qint64(m_projection->row) * 100 / qMax(1, m_model->rowCount()));
+            summary = m_projection->preview ? tr("局部预览 · 重建历史 %1%").arg(progress) : tr("正在重建历史…");
+        }
         // 缓冲已满是一个事实，不是一个计数：无论触顶发生在模型侧（释放最旧记录）
         // 还是文本侧（裁掉最早的行），对用户的含义都是"最早的那段已经不在屏幕上了"。
         // 只报这一句，不再摊开两串对不上号的条数/行数——用户要的是判断，不是算术。
@@ -1434,9 +1517,9 @@ void TrafficPanel::updatePerformance()
                                 .arg(maxWork)
                                 .arg(formatBytes(m_model->rawBytes()),
                                     m_logFile ? formatBytes(m_logBytes) : tr("未记录")));
-    // 摘要里的告警只在阈值状态翻转时重算，不做每拍无谓的字符串拼接。
+    // 平时只在告警变化时刷新；局部预览时顺带按心跳更新历史进度。
     const qint64 reported = maxLag >= PerfJankWarnMs ? maxLag : 0;
-    if (reported != m_reportedLagMs) {
+    if (reported != m_reportedLagMs || (m_projection && m_projection->preview)) {
         m_reportedLagMs = reported;
         updateSummary();
     }

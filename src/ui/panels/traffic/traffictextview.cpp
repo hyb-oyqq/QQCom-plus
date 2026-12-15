@@ -3,6 +3,7 @@
 
 #include <QChar>
 #include <QColor>
+#include <QElapsedTimer>
 #include <QFontMetrics>
 #include <QHelpEvent>
 #include <QImage>
@@ -64,6 +65,11 @@ constexpr int MarkCompactThreshold = 1024;
 // 纯数据（尤其 HEX）可以永远没有换行。QPlainTextEdit 每次追加都要重新排版末块，
 // 即使关闭自动换行也一样。只限制排版块，不截断载荷，也不改变记录和逻辑文本。
 constexpr int StreamBlockChars = 1024;
+// 小文档直接清空。大文档先切换，新会话可立即接收；旧文档只在 GUI 线程分片销毁。
+constexpr int RetireBlocks = 8192;
+constexpr int RetireChars = 1024 * 1024;
+constexpr int ReclaimSliceMs = 3;
+constexpr int ReclaimBatchBlocks = 512;
 // 半截 ESC[ 只暂留这么久。默认组帧空闲是 10ms，USB 分包间隙通常更短；
 // 尾包一直不来时，这段时间过后按原文画出来，已经画上的正文不等它。
 constexpr int AnsiHoldMs = 80;
@@ -253,6 +259,10 @@ void applySgr(QTextCharFormat &fmt, const QTextCharFormat &base, const QString &
 // 参数段超过 32 字符，或明确不是 SGR 的字节，才按普通文本保留。
 QList<TextRun> toRuns(const QString &payload, const QTextCharFormat &base, AnsiCarry &carry)
 {
+    if (carry.pending.isEmpty() && !payload.contains(QChar(0x1B))) {
+        if (payload.isEmpty()) return {};
+        return {{payload, carry.fmt}};
+    }
     QString scan;
     if (!carry.pending.isEmpty()) {
         scan.reserve(carry.pending.size() + payload.size());
@@ -331,6 +341,8 @@ TrafficTextView::TrafficTextView(QWidget *parent) : QPlainTextEdit(parent)
     // 只接滚动和视口脏区。文档 contentsChanged 会在行号表还没改完时把整列标脏，
     // 和这里叠在一起，每批日志都先搬一次像素再整列重画。
     connect(this, &QPlainTextEdit::updateRequest, this, &TrafficTextView::updateGutter);
+    m_reclaimTimer.setSingleShot(true);
+    connect(&m_reclaimTimer, &QTimer::timeout, this, &TrafficTextView::reclaimDocuments);
     m_ansiHold.setSingleShot(true);
     m_ansiHold.setTimerType(Qt::PreciseTimer);
     m_ansiHold.setInterval(AnsiHoldMs);
@@ -357,7 +369,7 @@ void TrafficTextView::flushPendingAnsi()
     if (m_ansiPending.isEmpty()) return;
     const GutterFreeze freeze(this, true);
     QTextCursor cursor(document());
-    cursor.movePosition(QTextCursor::End);
+    cursor.setPosition(document()->characterCount() - 1);
     cursor.beginEditBlock();
     // 超时补字落在当前行尾。行号表若还没跟上文档块数，先补齐再写字。
     if (liveMarks() < document()->blockCount()) {
@@ -476,7 +488,7 @@ void TrafficTextView::appendMessages(
     // 包进编辑块后，整批只在 endEditBlock 时结算一次：实测 103 µs/次 → 1.7 µs/次，
     // 约 62 倍。这条对"重投影全部历史"是决定性的——没有它，重投影只能覆盖几千行。
     QTextCursor cursor(document());
-    cursor.movePosition(QTextCursor::End);
+    cursor.setPosition(document()->characterCount() - 1);
     cursor.beginEditBlock();
 
     QTextCharFormat metaFormat;
@@ -487,6 +499,12 @@ void TrafficTextView::appendMessages(
     // HEX 对照行：更浅的次要色，与数据行分层。
     QTextCharFormat hexFormat;
     hexFormat.setForeground(HexCompanionColor());
+
+    // 端口、方向、长度和对端通常成批相同。只缓存上一条的格式和前缀片段，
+    // 不把派生字符串写入模型，也不跨外观、主题或编码切换复用。
+    QTextCharFormat bodyFormat, portFormat, dirFormat;
+    QString portText, dirText, lengthText, suffix;
+    const Traffic::Message *previous = nullptr;
 
     // 有前缀时，空文档的首行直接写进已有空块，之后每条消息先补一个块分隔符。
     // 纯数据不在消息边界换行：文档里已有内容时，新字节接着上一包写。
@@ -525,8 +543,8 @@ void TrafficTextView::appendMessages(
 
         // 正文只用数据自己的颜色。端口色画在左侧行号槽，不再铺到这一行的字上。
         // 错误和警告仍整行着色：那是我们的事件，不是设备日志。
-        QTextCharFormat bodyFormat;
-        bodyFormat.setForeground(bodyColorFor(r.direction));
+        const bool newDirection = !previous || r.direction != previous->direction;
+        if (newDirection) bodyFormat.setForeground(bodyColorFor(r.direction));
         // 接收字节才是一条连续终端流。发送、事件，或已经关掉颜色时，
         // 上一笔没接完的转义先补在当前行尾，再开始这一条。不把它写进新行的前缀后面。
         const bool colorThis = options.showAnsi && r.isData()
@@ -625,60 +643,44 @@ void TrafficTextView::appendMessages(
                     // 方向和来源只用 ASCII，不写中文。
                     // 端口用方括号包住，和方向分色。没有端口的行不留空位。
                     if (options.prefix) {
-                        QString metaPrefix;
                         if (options.prefixTimestamp)
-                            metaPrefix += r.timestamp.toString(QStringLiteral("HH:mm:ss.zzz "));
-                        if (!metaPrefix.isEmpty()) {
-                            cursor.setCharFormat(metaFormat);
-                            cursor.insertText(metaPrefix);
-                        }
-                        // 方向是主语义。非自动来源用加号挂在后面：TX+FWD、TX+MAN、TX+TIMER。
-                        // 标记与文件日志同一套 ASCII，前缀里不出现中文。
-                        const auto name = Traffic::directionName(r.direction);
-                        const QString dir = r.isData() && r.origin != Traffic::Origin::Automatic
-                            ? QStringLiteral("%1+%2").arg(name, Traffic::originName(r.origin))
-                            : name;
-                        const QString letter = portLetter(r.source.endpointIndex);
-                        if (!letter.isEmpty()) {
-                            QTextCharFormat portFormat;
-                            portFormat.setForeground(portColor(r.source.endpointIndex));
+                            cursor.insertText(r.timestamp.toString(QStringLiteral("HH:mm:ss.zzz ")), metaFormat);
+                        if (!previous || endpoint != previous->source.endpointIndex) {
+                            const QString letter = portLetter(endpoint);
+                            portText = letter.isEmpty() ? QString() : QStringLiteral("[%1] ").arg(letter);
+                            portFormat.setForeground(portColor(endpoint));
                             portFormat.setFontWeight(QFont::DemiBold);
-                            cursor.setCharFormat(portFormat);
-                            // 整段 [A]/[B] 一次插入，颜色断言按片段精确匹配。
-                            cursor.insertText(QStringLiteral("[%1] ").arg(letter));
                         }
-                        QTextCharFormat dirFormat;
-                        dirFormat.setForeground(directionColor(r.direction));
-                        // 方向令牌维持现状：分色 + DemiBold——与元信息同级字重，
-                        // 前缀是一个整体，字重不齐会显得像两种信息。
-                        dirFormat.setFontWeight(QFont::DemiBold);
-                        cursor.setCharFormat(dirFormat);
-                        // 令牌单独插入：颜色测试按 "RX" 这类子串命中这一段。
-                        cursor.insertText(dir);
-                        // 字节数紧跟方向令牌，用元信息色，不染成方向色。
-                        // I/W/E/S 没有载荷，不标长度。
+                        if (!portText.isEmpty()) cursor.insertText(portText, portFormat);
+                        if (newDirection) {
+                            dirFormat.setForeground(directionColor(r.direction));
+                            dirFormat.setFontWeight(QFont::DemiBold);
+                        }
+                        if (newDirection || r.origin != previous->origin) {
+                            dirText = Traffic::directionName(r.direction);
+                            if (r.isData() && r.origin != Traffic::Origin::Automatic)
+                                dirText += QLatin1Char('+') + Traffic::originName(r.origin);
+                        }
+                        cursor.insertText(dirText, dirFormat);
                         if (options.prefixLength && r.isData()) {
-                            cursor.setCharFormat(metaFormat);
-                            cursor.insertText(QStringLiteral(" [%1B]").arg(r.displayBytes()));
-                            cursor.setCharFormat(dirFormat);
+                            if (newDirection || previous->displayBytes() != r.displayBytes())
+                                lengthText = QStringLiteral(" [%1B]").arg(r.displayBytes());
+                            cursor.insertText(lengthText, metaFormat);
                         }
-                        // 收发都画箭头。有对端时地址跟在箭头后：收是谁发来的，发是写给谁的。
-                        // 串口没有对端，箭头仍然留着。信息、警告、错误、状态不画箭头，也不留空位。
-                        if (r.isData()) {
-                            if (r.source.hasPeer()) {
-                                cursor.insertText(QStringLiteral(" %1 %2")
-                                    .arg(directionArrow(r.direction), r.source.peerAddress));
-                            } else {
-                                cursor.insertText(QStringLiteral(" %1").arg(directionArrow(r.direction)));
+                        if (newDirection || r.source.peerAddress != previous->source.peerAddress
+                            || r.source.hasPeer() != previous->source.hasPeer()) {
+                            suffix.clear();
+                            if (r.isData()) {
+                                suffix = QLatin1Char(' ') + directionArrow(r.direction);
+                                if (r.source.hasPeer()) suffix += QLatin1Char(' ') + r.source.peerAddress;
                             }
+                            suffix += QStringLiteral(": ");
                         }
-                        cursor.setCharFormat(dirFormat);
-                        cursor.insertText(QStringLiteral(": "));
+                        cursor.insertText(suffix, dirFormat);
                     }
                 }
                 // 每个分片都显式带格式：ANSI 分色片段的边界由这里落进文档。
-                cursor.setCharFormat(run.fmt);
-                if (count) cursor.insertText(run.text.mid(start, count));
+                if (count) cursor.insertText(run.text.mid(start, count), run.fmt);
                 start += count;
                 if (start < end) continue;
                 if (nl < 0) break;
@@ -712,6 +714,8 @@ void TrafficTextView::appendMessages(
             cursor.setCharFormat(hexFormat);
             cursor.insertText(hex);
         }
+        // 只含半截 ANSI 的空分片没生成前缀，下一条不能复用这次的格式。
+        previous = atMessageStart ? nullptr : &r;
         // 有前缀时每条另起一行。纯数据时新字节接在上一包后面，
         // 换行只来自载荷里的 0A / 0D 0A。
         needSeparator = options.prefix;
@@ -811,11 +815,56 @@ void TrafficTextView::enforceCharBudget()
     syncGutter();
 }
 
+void TrafficTextView::resetDocument()
+{
+    auto *old = document();
+    if (old->blockCount() < RetireBlocks && old->characterCount() < RetireChars) {
+        old->clear();
+        return;
+    }
+    // Qt 默认让内部文本控制器持有文档。先接管旧文档，否则 setDocument 会同步删除它。
+    old->setParent(this);
+    auto *fresh = new QTextDocument(this);
+    fresh->setDocumentLayout(new QPlainTextDocumentLayout(fresh));
+    fresh->setDefaultFont(old->defaultFont());
+    fresh->setDefaultTextOption(old->defaultTextOption());
+    fresh->setDocumentMargin(old->documentMargin());
+    fresh->setUndoRedoEnabled(false);
+    fresh->setMaximumBlockCount(m_blockBudget);
+    setDocument(fresh);
+    // 后续删除只作用于已脱离视图的文档。整个回收期共用一个编辑块，避免每一批
+    // 都触发排版和文档文本压缩。所有旧文档仍归视图所有，关窗时不依赖定时器跑完。
+    old->setLayoutEnabled(false);
+    old->blockSignals(true);
+    auto &cursor = m_retiredDocuments.emplaceBack(old);
+    cursor.beginEditBlock();
+    if (!m_reclaimTimer.isActive()) m_reclaimTimer.start(0);
+}
+
+void TrafficTextView::reclaimDocuments()
+{
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!m_retiredDocuments.isEmpty() && elapsed.elapsed() < ReclaimSliceMs) {
+        auto &cursor = m_retiredDocuments.first();
+        auto *doc = cursor.document();
+        if (doc->blockCount() <= ReclaimBatchBlocks) {
+            cursor.endEditBlock();
+            m_retiredDocuments.removeFirst();
+            delete doc;
+            continue;
+        }
+        // 按块号直接定位边界，不遍历全文。一次删除后游标仍在文档起点。
+        cursor.setPosition(doc->findBlockByNumber(ReclaimBatchBlocks).position(), QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+    }
+    if (!m_retiredDocuments.isEmpty()) m_reclaimTimer.start(0);
+}
+
 void TrafficTextView::clearAll(int expectedRecords)
 {
     const GutterFreeze freeze(this, true);
-    document()->clear(); // maximumBlockCount 是文档属性，clear() 不重置它
-    m_marks.clear();
+    m_marks = QVector<LineMark>();
     m_markBegin = 0;
     m_layoutBreaks = 0;
     m_nextNumber = 1;
@@ -825,6 +874,7 @@ void TrafficTextView::clearAll(int expectedRecords)
     m_ansiPending.clear();
     m_ansiReady = false;
     stopAnsiHold();
+    resetDocument();
 }
 
 QString TrafficTextView::pendingAnsi() const
@@ -951,7 +1001,7 @@ void TrafficTextView::paintLineNumber(QPainter *painter, const QRect &rect,
     const qreal baseline = rect.top() + textLine.y() + textLine.ascent();
     painter->setPen(GutterNumberColor());
     // 有前缀时续行和 HEX 对照行不占号。槽上留出和数字一样宽的空白，正文仍从同一列起。
-    if (mark.numbered) {
+    if (m_showLineNumbers && mark.numbered) {
         const QString number = QString::number(mark.number);
         const qreal width = metrics.horizontalAdvance(number);
         painter->drawText(QPointF(rect.right() - 8 - width, baseline), number);
