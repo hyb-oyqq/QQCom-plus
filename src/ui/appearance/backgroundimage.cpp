@@ -107,6 +107,11 @@ void boxBlurPass(QImage &image, int radius)
 
 QString directory()
 {
+    // 自测和压测用 QQCOM_TEST_PREFERENCES 把窗口指到独立的配置文件时，背景图跟着放在那份文件旁边：
+    // 确定换图会清掉目录里不再被引用的旧图，不能清到日常配置的目录里去。
+    const QString testPreferences = qEnvironmentVariable("QQCOM_TEST_PREFERENCES");
+    if (!testPreferences.isEmpty())
+        return QFileInfo(testPreferences).absolutePath() + QStringLiteral("/backgrounds");
     return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
         + QStringLiteral("/backgrounds");
 }

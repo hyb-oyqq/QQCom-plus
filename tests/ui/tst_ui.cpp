@@ -13727,6 +13727,42 @@ private slots:
     }
 
     // ---- 背景图片：读取、导入、填充、模糊 ----
+    // QQCOM_TEST_PREFERENCES 把窗口指到独立的配置文件时，背景图目录跟到那份文件旁边：
+    // 确定换图只动隔离目录，日常配置目录里保存的图不能被「清理不再引用的旧图」删掉。
+    void backgroundDirectoryFollowsTestPreferences()
+    {
+        const QString normal = BackgroundImage::directory();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // 日常配置目录里已有一张保存过的背景图。
+        QVERIFY(QDir().mkpath(normal));
+        const QString kept = normal + QStringLiteral("/kept.png");
+        QVERIFY(solidBackdrop(QColor(0x10, 0x80, 0x40)).save(kept));
+        const QString fresh = saveBackdropImage(dir, QStringLiteral("fresh.png"), solidBackdrop(QColor(0x80, 0x10, 0x40)));
+        QVERIFY(!fresh.isEmpty());
+
+        const QString isolated = dir.filePath(QStringLiteral("isolated"));
+        QVERIFY(QDir().mkpath(isolated));
+        qputenv("QQCOM_TEST_PREFERENCES", (isolated + QStringLiteral("/fixture.ini")).toUtf8());
+        const auto unset = qScopeGuard([] { qunsetenv("QQCOM_TEST_PREFERENCES"); });
+        QCOMPARE(QDir::cleanPath(BackgroundImage::directory()), QDir::cleanPath(isolated + QStringLiteral("/backgrounds")));
+        {
+            MainWindow window;
+            showForSettings(window);
+            Appearance::Settings settings;
+            settings.background = fresh;
+            QString error;
+            QVERIFY2(window.commitAppearance(settings, /*backgroundChanged=*/true, &error), qPrintable(error));
+            const QString stored = window.appearance().background;
+            QVERIFY(BackgroundImage::isStored(stored));
+            QVERIFY2(QDir::cleanPath(stored).startsWith(QDir::cleanPath(isolated) + QLatin1Char('/')), qPrintable(stored));
+            QVERIFY(QFileInfo::exists(stored));
+            QVERIFY2(QFileInfo::exists(kept), "日常配置目录里的背景图被清掉了");
+        }
+        qunsetenv("QQCOM_TEST_PREFERENCES");
+        QCOMPARE(BackgroundImage::directory(), normal);
+    }
+
     void backgroundImageLoadsAndRejects()
     {
         QTemporaryDir dir;
@@ -15242,7 +15278,7 @@ private slots:
         QTRY_VERIFY(!traffic->isReprojecting());
         traffic->appendMessage(shortLines(&window, 1).first());
         QTRY_COMPARE(model->rowCount(), 1);
-        model->appendRecords(shortLines(&window, 24000));
+        model->appendRecords(shortLines(&window, 60000));
         format->setCurrentText(QStringLiteral("HEX"));
         apply->click();
         QVERIFY(traffic->isReprojecting());
@@ -15250,28 +15286,38 @@ private slots:
         QVERIFY(preview && preview->isVisible() && !full->isVisible());
         QVERIFY(stack->currentWidget() == preview);
 
-        // 预览页右侧没有字的地方（每行只有 4 个字节的 HEX）：是图，不是数据区底色。
+        // 预览页右侧没有字的地方（每行只有几个字节的 HEX）：是图，不是数据区底色。读的是窗口实际画出来的那一帧。
         const auto blank = [&](QWidget *page) {
             return page->mapTo(&window, QPoint(page->width() - 60, page->height() / 2));
         };
-        QColor seen = logicalPixel(window.grab().toImage(), blank(preview));
+        // 左侧那条色标槽和完整视图的行号槽一样，不能自称不透明把图挡在后面。
+        QWidget *gutter = gutterOf(preview);
+        QVERIFY(gutter);
+        QVERIFY(!gutter->testAttribute(Qt::WA_OpaquePaintEvent));
+        QImage shown = backingImage(&window);
+        QVERIFY(!shown.isNull());
+        QVERIFY2(preview->isVisible(), "取样时历史已经重建完，预览页没看到");
+        QColor seen = logicalPixel(shown, blank(preview));
         QVERIFY2(colorNear(seen, magenta, 3), qPrintable(seen.name()));
 
-        QTRY_VERIFY_WITH_TIMEOUT(!traffic->isReprojecting(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!traffic->isReprojecting(), 20000);
         QVERIFY(full->isVisible() && !preview->isVisible());
-        seen = logicalPixel(window.grab().toImage(), blank(full));
+        seen = logicalPixel(backingImage(&window), blank(full));
         QVERIFY2(colorNear(seen, magenta, 3), qPrintable(seen.name()));
 
-        // 撤掉图：预览页不再透明，再次进入预览时是数据区底色。
+        // 撤掉图：预览页不再透明，再次进入预览时是数据区底色，色标槽也回到不透明。
         window.applyAppearance(Appearance::Settings{});
         QVERIFY(!traffic->dataBackdropActive());
+        QVERIFY(gutter->testAttribute(Qt::WA_OpaquePaintEvent));
         format->setCurrentText(QStringLiteral("UTF-8"));
         apply->click();
         QVERIFY(traffic->isReprojecting());
         QVERIFY(preview->isVisible());
-        seen = logicalPixel(window.grab().toImage(), blank(preview));
+        shown = backingImage(&window);
+        QVERIFY2(preview->isVisible(), "取样时历史已经重建完，预览页没看到");
+        seen = logicalPixel(shown, blank(preview));
         QVERIFY2(colorNear(seen, AppTheme::dataColor(), 2), qPrintable(seen.name()));
-        QTRY_VERIFY_WITH_TIMEOUT(!traffic->isReprojecting(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!traffic->isReprojecting(), 20000);
     }
 
     // 整窗半透明、品红图、遮罩 65：数据区空白处是图上盖一层数据区底色，介于两者之间；遮罩 0 时就是图。

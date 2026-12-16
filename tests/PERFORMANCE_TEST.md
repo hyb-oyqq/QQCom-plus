@@ -85,7 +85,7 @@ release\QQCom_traffic_load_perf.exe 250000 0 0 32 0 switch UTF-8
 
 ## 真实链路与事件延迟
 
-用 `QQCOM_TEST_PREFERENCES` 指向独立的测试 INI 文件，不要用含定时发送、自动记录等设置的日常工作配置做吞吐比较。探针只在显式传参时启用，每轮使用新的输出文件：
+用 `QQCOM_TEST_PREFERENCES` 指向独立的测试 INI 文件，不要用含定时发送、自动记录等设置的日常工作配置做吞吐比较。全新的 INI 会按普通模式启动，要测完整界面时先把状态栏的模式开关拨到「专家」，或事先在 INI 里写上 `[window]` 下的 `expertMode=true`。背景图也跟着存到这份 INI 旁边的 `backgrounds/`，不动日常配置里的图。探针只在显式传参时启用，每轮使用新的输出文件：
 
 ```powershell
 $env:QQCOM_TEST_PREFERENCES = Join-Path $PWD 'build/stress-prefs.ini'

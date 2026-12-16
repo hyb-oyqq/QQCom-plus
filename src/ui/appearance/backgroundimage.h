@@ -14,7 +14,7 @@ namespace BackgroundImage {
 // 导入时长边的上限；更大的图按比例缩到它。
 constexpr int MaxLongEdge = 3840;
 
-// 复制后的背景图所在目录：配置目录下的 backgrounds。
+// 复制后的背景图所在目录：配置目录下的 backgrounds；设了 QQCOM_TEST_PREFERENCES 时是那份配置文件旁边的 backgrounds。
 QString directory();
 
 // path 是否已经在 directory() 里（即已是复制过的背景图，不必再导入）。不检查文件是否存在。
