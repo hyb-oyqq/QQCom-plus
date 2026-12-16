@@ -187,6 +187,8 @@ QStatusBar QToolButton[statusAction="true"]:checked {
     border-color: transparent;
     color: #e8eefb;
 }
+/* 与浅色表同一条：模式开关自己画，这里只定字号。 */
+ModeSwitch { font-size: 11px; font-weight: 600; }
 QLabel#StatusKey, QLabel#StatusKeyRx, QLabel#StatusKeyTx, QLabel#StatusKeyDrop, QLabel#EndpointName {
     font-size: 11px;
     font-weight: 600;

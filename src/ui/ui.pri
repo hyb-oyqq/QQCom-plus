@@ -27,6 +27,7 @@ SOURCES += \
     $$PWD/common/apptheme.cpp \
     $$PWD/common/endpointalertstate.cpp \
     $$PWD/common/endpointformat.cpp \
+    $$PWD/common/modeswitch.cpp \
     $$PWD/common/styledialogs.cpp \
     $$PWD/common/uimode.cpp \
     $$PWD/settings/settingsdialog.cpp \
@@ -48,6 +49,7 @@ HEADERS += \
     $$PWD/common/bytesformat.h \
     $$PWD/common/combometrics.h \
     $$PWD/common/buttonmetrics.h \
+    $$PWD/common/modeswitch.h \
     $$PWD/common/rowmetrics.h \
     $$PWD/common/stylehelpers.h \
     $$PWD/common/styledialogs.h \

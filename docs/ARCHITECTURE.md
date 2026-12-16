@@ -13,7 +13,7 @@
 | `src/persistence` | QSettings 偏好、地址历史及旧产品配置迁移 | 显示偏好延迟落盘，地址历史显式同步 |
 | `src/automation` | 原生 CLI、同用户命名管道、能力 Schema 和参数校验 | CLI 自动发现实例；不持有控件或通信实例 |
 | `src/update` | OTA 清单解析、检查与测速编排、安装包下载和校验、更新器启动；更新线路、镜像推导与更新专用代理 | 稳定清单来自 GitHub；`UpdateService` 用 Qt 下载组件取清单和测速，重试等待 0.4/3/8 秒并管理 `.part` 续传；安装包由 `PackageDownload` 自建 TLS 连接下载，原因见 [OTA](OTA.md)；覆盖与重启由独立更新器执行。`updatecore.pri`（updatemanifest + updateroute，含 `UpdateProxy`，只依赖 QtCore）由更新服务和设置窗口共用 |
-| `src/ui/common` | 编码、格式化、图标、尺寸、公共对话框与 `AppTheme`；`uimode` 管精简/专家模式的偏好键与首次启动判定 | 不重复实现业务文件格式；界面切换和「停止并切换」拦截在主窗口 `applyExpertMode` |
+| `src/ui/common` | 编码、格式化、图标、尺寸、公共对话框与 `AppTheme`；`uimode` 管普通/专家模式的偏好键与首次启动判定（代码和注释里的「精简」「simple」指的就是界面上的普通模式），`modeswitch` 是状态栏那个两档模式开关 | 不重复实现业务文件格式；界面切换和「停止并切换」拦截在主窗口 `applyExpertMode` |
 | `src/ui/panels` | 端口、监视、发送、快捷指令、A/B 桥接 | 面板各自管理交互，主窗口接线 |
 | `src/ui/appearance` | 外观设置模型与偏好读写、主色派生配色、背景图的读取/导入/铺放/模糊、窗口背景运行时状态（`Backdrop`） | `resources/styles` 里的两份 QSS 是带 `@token@` 的模板，`AppTheme`（在 `src/ui/common`）按明暗、主色和是否显示背景图填好整份再套用；默认外观的填充结果与原 QSS 逐字一致。无图时不缓存、不装事件过滤器 |
 | `src/ui/settings` | 设置窗口及常规、外观、数据显示、发送、日志、更新各页 | 各页绑定面板已有的命令和偏好，不另存一份状态；更新页的即时动作经主窗口转给更新服务 |

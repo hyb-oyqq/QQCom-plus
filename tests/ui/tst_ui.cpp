@@ -12,6 +12,7 @@
 #include "ui/common/apptheme.h"
 #include "ui/common/endpointalertstate.h"
 #include "ui/common/endpointformat.h"
+#include "ui/common/modeswitch.h"
 #include "ui/common/payloadcodec.h"
 #include "ui/common/tintedicon.h"
 #include "ui/common/uimode.h"
@@ -30,6 +31,7 @@
 #include "persistence/preferencesstore.h"
 
 #include <QAbstractItemView>
+#include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QBackingStore>
@@ -51,6 +53,7 @@
 #include <QGuiApplication>
 #include <QStatusBar>
 #include <QHash>
+#include <QHeaderView>
 #include <QImage>
 #include <QImageReader>
 #include <QInputDialog>
@@ -1469,22 +1472,28 @@ private slots:
         {
             MainWindow window;
             showForSettings(window);
-            auto *toggle = window.findChild<QToolButton *>(QStringLiteral("expertMode"));
+            // 开关样式：左「普通」右「专家」，勾选 = 专家。
+            auto *toggle = window.findChild<ModeSwitch *>(QStringLiteral("expertMode"));
             QVERIFY(toggle);
-            QCOMPARE(toggle->text(), QStringLiteral("专家模式"));
-            QCOMPARE(toggle->toolTip(), QStringLiteral("打开：全功能界面；关闭：精简界面"));
+            QCOMPARE(toggle->leftText(), QStringLiteral("普通"));
+            QCOMPARE(toggle->rightText(), QStringLiteral("专家"));
+            QCOMPARE(toggle->accessibleName(), QStringLiteral("专家模式"));
+            QCOMPARE(toggle->toolTip(),
+                QStringLiteral("点击切换：「普通」只留常用功能，「专家」是全功能界面"));
             QVERIFY(toggle->isCheckable());
             QVERIFY(toggle->isChecked());
             QVERIFY(window.isExpertMode());
 
+            // 与旁边的动作块等高、同一间隔；两个词都放得下。
             auto *pinChip = window.findChild<QWidget *>(QStringLiteral("StatusPin"));
-            auto *expertChip = window.findChild<QWidget *>(QStringLiteral("StatusExpert"));
-            QVERIFY(pinChip && expertChip);
-            QVERIFY(expertChip->isAncestorOf(toggle));
-            QCOMPARE(expertChip->height(), pinChip->height());
-            const int gap = expertChip->mapTo(&window, QPoint(0, 0)).x()
+            QVERIFY(pinChip);
+            QCOMPARE(toggle->height(), pinChip->height());
+            const int gap = toggle->mapTo(&window, QPoint(0, 0)).x()
                 - pinChip->mapTo(&window, QPoint(pinChip->width(), 0)).x();
             QCOMPARE(gap, 6);
+            const QFontMetrics metrics(toggle->font());
+            QVERIFY(toggle->width() / 2 >= metrics.horizontalAdvance(QStringLiteral("普通")) + 8);
+            QVERIFY(toggle->visibleRegion().boundingRect() == toggle->rect());
 
             QSignalSpy changes(&window, &MainWindow::expertModeChanged);
             toggle->click();
@@ -1498,8 +1507,84 @@ private slots:
         // init() 只在用例开始写过一次：重建的窗口读到的是上面写下的 false。
         MainWindow reopened;
         QVERIFY(!reopened.isExpertMode());
-        auto *toggle = reopened.findChild<QToolButton *>(QStringLiteral("expertMode"));
+        auto *toggle = reopened.findChild<QAbstractButton *>(QStringLiteral("expertMode"));
         QVERIFY(toggle && !toggle->isChecked());
+    }
+
+    // 模式开关：主色滑块压在当前模式那一侧（专家在右、普通在左）。明暗、主色、整窗背景图都不影响这一点，
+    // 滑块上的字是主色上的字色。点击就在左右之间换。
+    void modeSwitchThumbMarksCurrentMode()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = saveBackdropImage(dir, QStringLiteral("backdrop.png"),
+            solidBackdrop(QColor(0x30, 0xa0, 0x50)));
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        showForSettings(window);
+        auto *toggle = window.findChild<ModeSwitch *>(QStringLiteral("expertMode"));
+        QVERIFY(toggle);
+
+        // 滑块（主色像素）的重心落在开关宽度的哪一段：0 最左，1 最右；没画出主色块时返回 -1。
+        const auto thumbCentre = [toggle] {
+            const QColor accent = AppTheme::accent();
+            const QImage shot = toggle->grab().toImage();
+            qint64 sum = 0;
+            int count = 0;
+            for (int y = 0; y < shot.height(); ++y)
+                for (int x = 0; x < shot.width(); ++x)
+                    if (shot.pixelColor(x, y).alpha() == 255 && colorNear(shot.pixelColor(x, y), accent, 6)) {
+                        sum += x;
+                        ++count;
+                    }
+            // 滑块占开关面积的三分之一强，上面的字再盖掉一部分：剩下的主色不到十分之一就不算画出了滑块。
+            if (count * 10 < shot.width() * shot.height()) return -1.0;
+            return qreal(sum) / count / shot.width();
+        };
+
+        Appearance::Settings plain;
+        Appearance::Settings styled;
+        styled.accent = QColor(QStringLiteral("#db2777"));
+        styled.background = path;
+        styled.placement = Appearance::Placement::Window;
+        styled.effect = Appearance::Effect::Frosted;
+        for (const AppTheme::Mode mode : {AppTheme::Mode::Light, AppTheme::Mode::Dark}) {
+            AppTheme::setMode(mode);
+            for (const Appearance::Settings &settings : {plain, styled}) {
+                window.applyAppearance(settings);
+                window.applyExpertMode(true);
+                QVERIFY(toggle->isChecked());
+                const qreal expertSide = thumbCentre();
+                QVERIFY2(expertSide > 0.6, qPrintable(QString::number(expertSide)));
+                window.applyExpertMode(false);
+                QVERIFY(!toggle->isChecked());
+                const qreal simpleSide = thumbCentre();
+                QVERIFY2(simpleSide >= 0 && simpleSide < 0.4, qPrintable(QString::number(simpleSide)));
+            }
+        }
+        const QString artifactDir = qEnvironmentVariable("QQCOM_UI_ARTIFACT_DIR");
+        if (!artifactDir.isEmpty()) {
+            QVERIFY(QDir().mkpath(artifactDir));
+            QVERIFY(window.grab().save(artifactDir + QStringLiteral("/mode-switch-dark-frosted-simple.png")));
+            window.applyExpertMode(true);
+            QVERIFY(window.grab().save(artifactDir + QStringLiteral("/mode-switch-dark-frosted-expert.png")));
+            AppTheme::setMode(AppTheme::Mode::Light);
+            window.applyAppearance(plain);
+            QVERIFY(window.grab().save(artifactDir + QStringLiteral("/mode-switch-light-expert.png")));
+            window.applyExpertMode(false);
+            QVERIFY(window.grab().save(artifactDir + QStringLiteral("/mode-switch-light-simple.png")));
+        }
+        AppTheme::setMode(AppTheme::Mode::Light);
+        window.applyAppearance(plain);
+        window.applyExpertMode(true);
+
+        // 点击：右 → 左 → 右。
+        toggle->click();
+        QVERIFY(!toggle->isChecked() && !window.isExpertMode());
+        QVERIFY(thumbCentre() < 0.4);
+        toggle->click();
+        QVERIFY(toggle->isChecked() && window.isExpertMode());
+        QVERIFY(thumbCentre() > 0.6);
     }
 
     void automationStateReportsExpertMode()
@@ -1648,7 +1733,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(action->text(), QStringLiteral("绑  定"), 5000);
     }
 
-    void modeSwitchKeepsExpandedCommandPanel()
+    // 展开着扩展区切到普通模式再切回：回来时面板仍展开，端口栏、左列和窗口都回到切换前的几何。
+    // 中间那一段（普通模式）扩展区是收起的；用户在普通模式里手动展开时，分栏两侧都有宽度。
+    void modeSwitchRestoresExpandedCommandPanel()
     {
         MainWindow window;
         showForSettings(window);
@@ -1669,25 +1756,44 @@ private slots:
 
         window.applyExpertMode(false);
         QTest::qWait(50);
-        QVERIFY(toggle->isChecked());
+        QVERIFY(!toggle->isChecked());
+        QVERIFY(!panel->isExpanded());
+        QCOMPARE(splitter->indexOf(panel), -1);
+        QVERIFY(!panel->isVisibleTo(&window));
+        // 收起时左列宽度不变，窗口就地变窄。
+        QCOMPARE(splitter->widget(0)->width(), columnWidth);
+        QVERIFY(window.width() < windowWidth);
+        // 精简下端口栏确实换了一套排法（少一个端点、没有桥接），回来时才有"回到切换前"可言。
+        QVERIFY(bar->height() != barHeight);
+
+        const auto backToExpert = [&] {
+            window.applyExpertMode(true);
+            QVERIFY(toggle->isChecked());
+            QVERIFY(panel->isExpanded());
+            QCOMPARE(splitter->indexOf(panel), 1);
+            // 换排法要经过几轮布局才落定：等端口栏回到原来的高度，不按固定时间等。
+            QTRY_COMPARE(bar->height(), barHeight);
+            QVERIFY(splitter->widget(1)->width() > 0);
+            QCOMPARE(bar->width(), barWidth);
+            QCOMPARE(splitter->widget(0)->width(), columnWidth);
+            QCOMPARE(window.width(), windowWidth);
+        };
+        backToExpert();
+        if (QTest::currentTestFailed()) return;
+
+        // 普通模式里手动展开：面板回到分栏里，两侧都有宽度；带着展开回专家，几何同样是切换前那一套。
+        window.applyExpertMode(false);
+        QTest::qWait(50);
+        QVERIFY(!panel->isExpanded());
+        toggle->setChecked(true);
+        QTest::qWait(50);
         QVERIFY(panel->isExpanded());
         QCOMPARE(splitter->indexOf(panel), 1);
         QVERIFY(panel->isVisibleTo(&window));
         QVERIFY(splitter->widget(0)->width() > 0);
         QVERIFY(splitter->widget(1)->width() > 0);
-        // 精简下端口栏确实换了一套排法（少一个端点、没有桥接），回来时才有"回到切换前"可言。
-        QVERIFY(bar->height() != barHeight);
-
-        window.applyExpertMode(true);
-        QTest::qWait(50);
-        QVERIFY(toggle->isChecked());
-        QVERIFY(panel->isExpanded());
-        QCOMPARE(splitter->indexOf(panel), 1);
-        QVERIFY(splitter->widget(1)->width() > 0);
-        QCOMPARE(bar->height(), barHeight);
-        QCOMPARE(bar->width(), barWidth);
-        QCOMPARE(splitter->widget(0)->width(), columnWidth);
-        QCOMPARE(window.width(), windowWidth);
+        backToExpert();
+        if (QTest::currentTestFailed()) return;
 
         // 收起再展开仍然是原来的几何：快照没有被切换冲掉。
         toggle->setChecked(false);
@@ -1714,7 +1820,7 @@ private slots:
         auto *b = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointB"));
         auto *traffic = window.findChild<TrafficPanel *>();
         auto *sender = window.findChild<SendPanel *>();
-        auto *toggle = window.findChild<QToolButton *>(QStringLiteral("expertMode"));
+        auto *toggle = window.findChild<QAbstractButton *>(QStringLiteral("expertMode"));
         QVERIFY(a && b && traffic && sender && toggle);
         QVERIFY(!toggle->isChecked());
         QVERIFY(a->isVisibleTo(&window) && a->simplePresentation());
@@ -1734,6 +1840,172 @@ private slots:
         QCOMPARE(sender->targetMask(), 1);
         // 发送区的最终高度是精简那一套，而不是中间态。
         QTRY_COMPARE(sender->height(), sender->preferredHeight());
+    }
+
+    // 切到普通模式时自动收起展开着的扩展区，窗口随之变窄；是这次切换收起的，回专家时原样展开。
+    // 普通模式里「扩展」按钮还在：用户自己点过，就按用户最后的选择，回专家时不再替他改。
+    void simpleModeCollapsesExtensionPanel()
+    {
+        MainWindow window;
+        showForSettings(window);
+        auto *toggle = window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"));
+        auto *panel = window.findChild<CommandPanel *>();
+        auto *splitter = window.findChild<QSplitter *>(QStringLiteral("horizontalSplitter"));
+        QVERIFY(toggle && panel && splitter);
+        toggle->click();
+        QTest::qWait(30);
+        QVERIFY(panel->isExpanded() && panel->isVisibleTo(&window));
+        const int expandedWidth = window.width();
+        // 先手动收起、展开一轮，记下这台机器上两种状态各是多宽（展开后的窗口宽度受屏幕限制）。
+        toggle->click();
+        QTest::qWait(30);
+        const int collapsedWidth = window.width();
+        toggle->click();
+        QTest::qWait(30);
+        QVERIFY(panel->isExpanded());
+        QCOMPARE(window.width(), expandedWidth);
+        QVERIFY(expandedWidth > collapsedWidth);
+
+        window.applyExpertMode(false);
+        QTest::qWait(30);
+        QVERIFY(!panel->isExpanded());
+        QVERIFY(!toggle->isChecked());
+        QVERIFY(!panel->isVisibleTo(&window));
+        QCOMPARE(splitter->indexOf(panel), -1);
+        QCOMPARE(window.width(), collapsedWidth);
+        QVERIFY(toggle->isVisibleTo(&window));
+
+        window.applyExpertMode(true);
+        QTest::qWait(30);
+        QVERIFY(panel->isExpanded());
+        QVERIFY(toggle->isChecked());
+        QVERIFY(panel->isVisibleTo(&window));
+        QCOMPARE(window.width(), expandedWidth);
+
+        // 状态栏开关走的是同一条路。
+        auto *modeSwitch = window.findChild<QAbstractButton *>(QStringLiteral("expertMode"));
+        QVERIFY(modeSwitch);
+        modeSwitch->click();
+        QVERIFY(!window.isExpertMode());
+        QVERIFY(!panel->isExpanded());
+        modeSwitch->click();
+        QVERIFY(window.isExpertMode());
+        QVERIFY(panel->isExpanded());
+
+        // 普通模式里用户自己展开又收起：最后的选择是收起，回专家不再展开。
+        window.applyExpertMode(false);
+        QVERIFY(!panel->isExpanded());
+        toggle->click();
+        QVERIFY(panel->isExpanded());
+        toggle->click();
+        QVERIFY(!panel->isExpanded());
+        window.applyExpertMode(true);
+        QVERIFY(!panel->isExpanded());
+
+        // 专家下本来就收着：进出普通模式都不动它。
+        window.applyExpertMode(false);
+        window.applyExpertMode(true);
+        QVERIFY(!panel->isExpanded());
+        QVERIFY(!toggle->isChecked());
+
+        // 普通模式里用户展开着：回专家保持展开，再进普通模式照样收起。
+        window.applyExpertMode(false);
+        toggle->click();
+        QVERIFY(panel->isExpanded());
+        window.applyExpertMode(true);
+        QVERIFY(panel->isExpanded());
+        window.applyExpertMode(false);
+        QVERIFY(!panel->isExpanded());
+    }
+
+    // 以普通模式启动时不改上次保存的扩展状态：自动收起只发生在切换那一下。
+    void simpleModeStartKeepsSavedExtensionState()
+    {
+        {
+            MainWindow window;
+            showForSettings(window);
+            window.applyExpertMode(false);
+            auto *toggle = window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"));
+            QVERIFY(toggle);
+            toggle->click();
+            QVERIFY(window.findChild<CommandPanel *>()->isExpanded());
+            window.preferencesStore()->sync();
+        }
+        MainWindow reopened;
+        showForSettings(reopened);
+        QVERIFY(!reopened.isExpertMode());
+        QVERIFY(reopened.findChild<CommandPanel *>()->isExpanded());
+        QVERIFY(reopened.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"))->isChecked());
+    }
+
+    // 「回专家再展开」跨重启保留：专家下展开 → 切普通（自动收起）→ 退出 → 以普通模式启动 → 回专家时展开。
+    // 重启后用户在普通模式里自己点过「扩展」，照样按他最后的选择；以专家模式启动时残留的记号不起作用。
+    void simpleCollapseIsRememberedAcrossRestart()
+    {
+        const QString key = QString::fromLatin1(UiMode::ExtensionCollapsedKey);
+        const auto parts = [](MainWindow &window) {
+            return qMakePair(window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle")),
+                window.findChild<CommandPanel *>());
+        };
+        {
+            MainWindow window;
+            showForSettings(window);
+            const auto [toggle, panel] = parts(window);
+            QVERIFY(toggle && panel);
+            QVERIFY(!window.preferencesStore()->contains(key));
+            toggle->click();
+            QVERIFY(panel->isExpanded());
+            QVERIFY(!window.preferencesStore()->contains(key));
+            window.applyExpertMode(false);
+            QVERIFY(!panel->isExpanded());
+            QVERIFY(window.preferencesStore()->value(key).toBool());
+            window.preferencesStore()->sync();
+        }
+        {
+            MainWindow window;
+            showForSettings(window);
+            const auto [toggle, panel] = parts(window);
+            QVERIFY(toggle && panel);
+            QVERIFY(!window.isExpertMode());
+            QVERIFY(!panel->isExpanded());
+            window.applyExpertMode(true);
+            QVERIFY(panel->isExpanded());
+            QVERIFY(toggle->isChecked());
+            QVERIFY(!window.preferencesStore()->contains(key));
+            // 再进普通模式后退出，留给下一段。
+            window.applyExpertMode(false);
+            QVERIFY(window.preferencesStore()->value(key).toBool());
+            window.preferencesStore()->sync();
+        }
+        {
+            MainWindow window;
+            showForSettings(window);
+            const auto [toggle, panel] = parts(window);
+            QVERIFY(toggle && panel);
+            QVERIFY(!window.isExpertMode());
+            toggle->click();
+            QVERIFY(panel->isExpanded());
+            QVERIFY(!window.preferencesStore()->contains(key));
+            toggle->click();
+            QVERIFY(!panel->isExpanded());
+            window.applyExpertMode(true);
+            QVERIFY(!panel->isExpanded());
+            QVERIFY(!window.preferencesStore()->contains(key));
+            // 人为留下一个过期的记号：以专家模式启动的窗口不认它，并把它清掉。
+            window.preferencesStore()->setValue(key, true);
+            window.preferencesStore()->sync();
+        }
+        {
+            MainWindow window;
+            showForSettings(window);
+            const auto [toggle, panel] = parts(window);
+            QVERIFY(toggle && panel);
+            QVERIFY(window.isExpertMode());
+            QVERIFY(!window.preferencesStore()->contains(key));
+            window.applyExpertMode(false);
+            window.applyExpertMode(true);
+            QVERIFY(!panel->isExpanded());
+        }
     }
 
     // A、B 都配成指向 peer 的 UDP 回环（端口 0 即系统分配），只配置不打开。
@@ -1781,9 +2053,15 @@ private slots:
         const auto clearHook = qScopeGuard([&window] { window.setLeaveExpertConfirmation({}); });
         const QStringList onlyB{QStringLiteral("B 端已打开")};
         QCOMPARE(window.hiddenFeaturesInUse(), onlyB);
+        // 扩展区展开着：被拒绝的切换不能把它收起来。
+        auto *extension = window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"));
+        auto *commands = window.findChild<CommandPanel *>();
+        QVERIFY(extension && commands);
+        extension->click();
+        QVERIFY(commands->isExpanded());
 
         // 拒绝：不切换、B 照开；状态栏开关被拨回勾选。
-        auto *toggle = window.findChild<QToolButton *>(QStringLiteral("expertMode"));
+        auto *toggle = window.findChild<QAbstractButton *>(QStringLiteral("expertMode"));
         QVERIFY(toggle);
         QVERIFY(!window.requestExpertMode(false));
         QCOMPARE(asked.size(), 1);
@@ -1795,12 +2073,15 @@ private slots:
         QVERIFY(toggle->isChecked());
         QCOMPARE(endpointStateName(window, 1), QStringLiteral("open"));
         QVERIFY(window.findChild<PortSelectorWidget *>(QStringLiteral("endpointB"))->isVisibleTo(&window));
+        QVERIFY(commands->isExpanded());
+        QVERIFY(extension->isChecked());
 
-        // 同意：精简，B 随后关闭（A 不受影响）。
+        // 同意：精简，B 随后关闭（A 不受影响），扩展区收起。
         answer = true;
         QVERIFY(window.requestExpertMode(false));
         QCOMPARE(asked.size(), 3);
         QVERIFY(!window.isExpertMode());
+        QVERIFY(!commands->isExpanded());
         QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("closed"), 5000);
         QVERIFY(!window.isExpertMode()); // 停止并切换造成的关闭不会把界面弹回专家
         QCOMPARE(endpointStateName(window, 0), QStringLiteral("closed"));
@@ -1888,7 +2169,13 @@ private slots:
         MainWindow window;
         showForSettings(window);
         configureLoopbackEndpoints(window, peer);
+        // 专家下展开着扩展区再切普通：自动切回专家时它跟着展开。
+        auto *commands = window.findChild<CommandPanel *>();
+        QVERIFY(commands);
+        window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"))->click();
+        QVERIFY(commands->isExpanded());
         window.applyExpertMode(false);
+        QVERIFY(!commands->isExpanded());
         QSignalSpy changes(&window, &MainWindow::expertModeChanged);
         auto *b = window.findChild<PortSelectorWidget *>(QStringLiteral("endpointB"));
         auto *note = window.findChild<QLabel *>(QStringLiteral("StatusNote"));
@@ -1906,6 +2193,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(window.isExpertMode(), 5000);
         QCOMPARE(changes.size(), 1);
         QVERIFY(b->isVisibleTo(&window));
+        QVERIFY(commands->isExpanded());
         QCOMPARE(note->text(), QStringLiteral("B 端已打开，已切换到专家模式"));
         QTRY_COMPARE_WITH_TIMEOUT(endpointStateName(window, 1), QStringLiteral("open"), 5000);
         QCOMPARE(endpointStateName(window, 0), QStringLiteral("open"));
@@ -2049,6 +2337,8 @@ private slots:
             auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("settingsExpertMode"));
             QVERIFY(box);
             QCOMPARE(box->text(), QStringLiteral("专家模式"));
+            QCOMPARE(box->toolTip(),
+                QStringLiteral("勾选：专家模式，全功能界面；不勾：普通模式，只留常用功能"));
             QVERIFY(box->isChecked());
             box->setChecked(false);
             QVERIFY(window.isExpertMode());
@@ -2056,6 +2346,11 @@ private slots:
             QVERIFY(window.isExpertMode());
             QCOMPARE(calls, 0);
         }
+        // 扩展区展开着：设置窗口里切模式和状态栏开关一样收放它。
+        auto *commands = window.findChild<CommandPanel *>();
+        QVERIFY(commands);
+        window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"))->click();
+        QVERIFY(commands->isExpanded());
         // B 已打开：确定时被拒绝，对话框留着、勾回、仍是专家、B 仍开着。
         openEndpointByTool(window, "B");
         {
@@ -2069,6 +2364,7 @@ private slots:
             QVERIFY(box->isChecked());
             QVERIFY(window.isExpertMode());
             QCOMPARE(endpointStateName(window, 1), QStringLiteral("open"));
+            QVERIFY(commands->isExpanded());
             dialog->reject();
         }
         // 关掉 B 后确定：直接切到精简（列表为空，不再询问），对话框关闭；恢复默认不碰这个勾选。
@@ -2085,6 +2381,7 @@ private slots:
             QCOMPARE(calls, 1);
             QVERIFY(!dialog->isVisible());
             QVERIFY(!window.isExpertMode());
+            QVERIFY(!commands->isExpanded());
         }
         // 反向：精简下勾上再确定，回到专家；恢复默认同样不动它。
         {
@@ -2096,6 +2393,7 @@ private slots:
             QVERIFY(box->isChecked());
             dialog->accept();
             QVERIFY(window.isExpertMode());
+            QVERIFY(commands->isExpanded());
         }
     }
 
@@ -3957,7 +4255,7 @@ private slots:
                  // 收起 / 把窗口拖小之后不还原，下一个用例就在"面板已收起"的前提下断言。
                  // （commandPanel/expanded 由 CommandPanel::savePreferences 写入，属既有遗漏。）
                  "window/geometry", "window/width", "window/height", "window/stayOnTop",
-                 "window/colorScheme", "window/expertMode",
+                 "window/colorScheme", "window/expertMode", "window/extensionCollapsedBySimple",
                  "appearance/accent", "appearance/background", "appearance/placement",
                  "appearance/fill", "appearance/effect", "appearance/panelOpacity",
                  "appearance/blur", "appearance/dataMask",
@@ -10906,14 +11204,42 @@ private slots:
         // 数据区在「整个窗口」时透明；发送框与字节预览仍留在不透明的共用块里。
         QVERIFY(onWindow.contains(QStringLiteral("QPlainTextEdit#trafficText { background: transparent; }")));
         QVERIFY(onWindow.contains(QStringLiteral("QLabel#EmptyState { background: transparent; }")));
+        QVERIFY(onWindow.contains(QStringLiteral("CommandPanel QHeaderView { background: transparent; }")));
         QVERIFY(!onWindow.contains(QStringLiteral("QPlainTextEdit#sendEditor { background")));
         QVERIFY(!onWindow.contains(QStringLiteral("QLabel#payloadPreview { background")));
         QVERIFY(onWindow.contains(QStringLiteral("    background: #f4f6fa;\n    border-radius: 4px;")));
         QVERIFY(!onWindow.contains(QLatin1Char('@')));
+        // 指令表跟着面板一起透：表格底透明（透出面板那层玻璃），表头和拖动手柄带同一 alpha。
+        const QStringList tableSelectors{QStringLiteral("CommandPanel QTableWidget"),
+            QStringLiteral("CommandPanel QHeaderView::section"), QStringLiteral("QLabel#commandDragHandle")};
+        QVERIFY(styleRule(onWindow, tableSelectors.at(0)).contains(QStringLiteral("background: transparent;")));
+        QVERIFY(styleRule(onWindow, tableSelectors.at(1))
+                    .contains(QStringLiteral("background: rgba(244, 246, 250, 140);")));
+        QVERIFY(styleRule(onWindow, tableSelectors.at(2))
+                    .contains(QStringLiteral("background: rgba(241, 245, 249, 140);")));
+        QVERIFY(styleRule(opaque, tableSelectors.at(0)).contains(QStringLiteral("background: #ffffff;")));
+        QVERIFY(styleRule(opaque, tableSelectors.at(1)).contains(QStringLiteral("background: #f4f6fa;")));
+        QVERIFY(styleRule(opaque, tableSelectors.at(2)).contains(QStringLiteral("background: #f1f5f9;")));
 
         // 暗色面板色是 #242936。
-        QVERIFY(styleRule(AppTheme::styleSheet(true, window, true), QStringLiteral("QWidget#Surface"))
+        const QString darkOnWindow = AppTheme::styleSheet(true, window, true);
+        QVERIFY(styleRule(darkOnWindow, QStringLiteral("QWidget#Surface"))
                     .contains(QStringLiteral("rgba(36, 41, 54, 140)")));
+        QVERIFY(styleRule(darkOnWindow, tableSelectors.at(0)).contains(QStringLiteral("background: transparent;")));
+        QVERIFY(styleRule(darkOnWindow, tableSelectors.at(1))
+                    .contains(QStringLiteral("background: rgba(30, 36, 51, 140);")));
+        QVERIFY(styleRule(darkOnWindow, tableSelectors.at(2))
+                    .contains(QStringLiteral("background: rgba(45, 53, 72, 140);")));
+        // 暗色表有一条通用的表头悬停底色，压得过分区规则：整窗铺图时指令表的悬停底色同样带 alpha。
+        QVERIFY(darkOnWindow.contains(
+            QStringLiteral("CommandPanel QHeaderView::section:hover { background: rgba(37, 43, 61, 140); }")));
+        QVERIFY(!onWindow.contains(QStringLiteral("QHeaderView::section:hover")));
+        QVERIFY(!AppTheme::defaultStyleSheet(true).contains(QStringLiteral("CommandPanel QHeaderView::section:hover")));
+        // 毛玻璃用自己的不透明度（默认 40%）。
+        Appearance::Settings frosted = window;
+        frosted.effect = Appearance::Effect::Frosted;
+        QVERIFY(styleRule(AppTheme::styleSheet(false, frosted, true), tableSelectors.at(1))
+                    .contains(QStringLiteral("background: rgba(244, 246, 250, 102);")));
 
         // 仅端口栏：窗口底透明，只有端口条带 alpha，其余面板与数据区保持不透明。
         Appearance::Settings ports = window;
@@ -10925,7 +11251,10 @@ private slots:
         for (const char *selector : {"QWidget#Surface", "CommandPanel", "QStatusBar"})
             QCOMPARE(styleRule(onPorts, QString::fromLatin1(selector)),
                 styleRule(opaque, QString::fromLatin1(selector)));
+        for (const QString &selector : tableSelectors)
+            QCOMPARE(styleRule(onPorts, selector), styleRule(opaque, selector));
         QVERIFY(!onPorts.contains(QStringLiteral("trafficText { background: transparent")));
+        QVERIFY(!onPorts.contains(QStringLiteral("QHeaderView { background: transparent")));
 
         // 仅数据区：面板和窗口底不变，监视区与空状态透明。
         Appearance::Settings data = window;
@@ -10935,8 +11264,11 @@ private slots:
                  "QMainWindow, QWidget#centralwidget"})
             QCOMPARE(styleRule(onData, QString::fromLatin1(selector)),
                 styleRule(opaque, QString::fromLatin1(selector)));
+        for (const QString &selector : tableSelectors)
+            QCOMPARE(styleRule(onData, selector), styleRule(opaque, selector));
         QVERIFY(onData.contains(QStringLiteral("QPlainTextEdit#trafficText { background: transparent; }")));
         QVERIFY(onData.contains(QStringLiteral("QLabel#EmptyState { background: transparent; }")));
+        QVERIFY(!onData.contains(QStringLiteral("QHeaderView { background: transparent")));
 
         // 没有背景图（backgroundShown=false）时与默认逐字相同。
         QVERIFY(AppTheme::styleSheet(false, window, false) == opaque);
@@ -13354,6 +13686,94 @@ private slots:
         // 指令面板默认不画自己的底（样式表那条只在有背景图时才画出来），透出的是窗口底色。
         QVERIFY2(colorNear(logicalPixel(shot, commandPoint), QColor(0xe9, 0xed, 0xf4), 1),
             qPrintable(logicalPixel(shot, commandPoint).name()));
+    }
+
+    // 整窗铺图时指令表跟着面板一起透：表格里的空白透出面板那层玻璃，而不是一整块不透明的面板色；
+    // 表头和拖动手柄按同一不透明度盖在玻璃上。撤掉图后三处都回到原来的不透明底色。
+    void commandTableFollowsWindowBackdrop()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QColor magenta(0xff, 0x00, 0xff);
+        const QString path = saveBackdropImage(dir, QStringLiteral("magenta.png"), solidBackdrop(magenta));
+        QVERIFY(!path.isEmpty());
+        auto *manager = CommandManager::instance();
+        PreferencesStore backup(nullptr, dir.filePath(QStringLiteral("backup.ini")));
+        manager->save(&backup);
+        const auto restore = qScopeGuard([&] { manager->load(&backup); });
+
+        MainWindow window;
+        showForSettings(window);
+        auto *commands = window.findChild<CommandPanel *>();
+        auto *toggle = window.findChild<QPushButton *>(QStringLiteral("commandPanelToggle"));
+        QVERIFY(commands && toggle);
+        auto *selector = commands->findChild<QComboBox *>(QStringLiteral("commandSetSelector"));
+        QVERIFY(selector);
+        CommandSet set = manager->getSet(selector->currentData().toUuid());
+        CommandItem command;
+        command.content = QStringLiteral("AT");
+        set.commands = {command};
+        manager->updateSet(set.id, set);
+        toggle->setChecked(true);
+        QTest::qWait(50);
+        auto *grid = commands->findChild<QTableWidget *>();
+        QVERIFY(grid && grid->isVisibleTo(&window));
+        QCOMPARE(grid->rowCount(), 1);
+        QWidget *handle = grid->cellWidget(0, grid->columnCount() - 1);
+        QVERIFY(handle && handle->objectName() == QStringLiteral("commandDragHandle"));
+
+        // 三个取样点都按当前几何现算：唯一一行下面的空白、表头分区的左上角（标题居中，角上没有字）、
+        // 拖动手柄的左上角（「≡」居中）。
+        const auto points = [&] {
+            const QRect content = grid->visualRect(grid->model()->index(0, 2));
+            auto *header = grid->horizontalHeader();
+            return QList<QPoint>{
+                grid->viewport()->mapTo(&window, QPoint(content.center().x(), content.bottom() + 24)),
+                header->mapTo(&window, QPoint(header->sectionViewportPosition(2) + 3, 3)),
+                handle->mapTo(&window, QPoint(2, 2))};
+        };
+        const auto check = [&](const QList<QColor> &expected, int tolerance) {
+            const QImage shot = window.grab().toImage();
+            const QList<QPoint> at = points();
+            const char *names[] = {"表格空白", "表头", "拖动手柄"};
+            for (int i = 0; i < at.size(); ++i) {
+                const QColor seen = logicalPixel(shot, at.at(i));
+                if (!colorNear(seen, expected.at(i), tolerance)) {
+                    qWarning("%s：%s，应为 %s", names[i], qPrintable(seen.name()),
+                        qPrintable(expected.at(i).name()));
+                    return false;
+                }
+            }
+            return true;
+        };
+        const QColor tableSolid(0xff, 0xff, 0xff);
+        const QColor headerSolid(0xf4, 0xf6, 0xfa);
+        const QColor handleSolid(0xf1, 0xf5, 0xf9);
+        QVERIFY(handle->visibleRegion().boundingRect().contains(QPoint(2, 2)));
+        QVERIFY(check({tableSolid, headerSolid, handleSolid}, 1));
+
+        Appearance::Settings settings;
+        settings.background = path;
+        settings.placement = Appearance::Placement::Window;
+        settings.effect = Appearance::Effect::Translucent;
+        settings.panelOpacity = 55;
+        window.applyAppearance(settings);
+        QVERIFY(window.backdrop()->hasImage());
+        const QColor glass = overGlass(AppTheme::panelColor(), 55, magenta);
+        QVERIFY(check({glass, overGlass(headerSolid, 55, glass), overGlass(handleSolid, 55, glass)}, 4));
+        const QString artifactDir = qEnvironmentVariable("QQCOM_UI_ARTIFACT_DIR");
+        if (!artifactDir.isEmpty())
+            QVERIFY(QDir().mkpath(artifactDir)
+                && window.grab().save(artifactDir + QStringLiteral("/command-table-backdrop.png")));
+
+        // 只铺数据区时指令面板不是玻璃，表格保持不透明。
+        settings.placement = Appearance::Placement::DataArea;
+        window.applyAppearance(settings);
+        QVERIFY(check({tableSolid, headerSolid, handleSolid}, 1));
+
+        window.applyAppearance(Appearance::Settings{});
+        QVERIFY(!window.backdrop()->hasImage());
+        QVERIFY(check({tableSolid, headerSolid, handleSolid}, 1));
     }
 
     // 整窗毛玻璃：每块面板底下画的是模糊图，且跟着面板的实际位置走（展开指令面板、切精简再切回、

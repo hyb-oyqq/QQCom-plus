@@ -37,7 +37,7 @@ GeneralSettingsPage::GeneralSettingsPage(const SettingsContext &context, QWidget
     layout->addWidget(stayOnTop);
     m_expert = new QCheckBox(tr("专家模式"), this);
     m_expert->setObjectName(QStringLiteral("settingsExpertMode"));
-    m_expert->setToolTip(tr("打开：全功能界面；关闭：精简界面"));
+    m_expert->setToolTip(tr("勾选：专家模式，全功能界面；不勾：普通模式，只留常用功能"));
     m_expert->setEnabled(bool(context.expertMode));
     showExpert(context.expertMode ? context.expertMode() : true);
     layout->addWidget(m_expert);

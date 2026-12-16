@@ -187,6 +187,8 @@ QStatusBar QToolButton[statusAction="true"]:checked {
     border-color: transparent;
     color: #e8eefb;
 }
+/* 与浅色表同一条：模式开关自己画，这里只定字号。 */
+ModeSwitch { font-size: 11px; font-weight: 600; }
 QLabel#StatusKey, QLabel#StatusKeyRx, QLabel#StatusKeyTx, QLabel#StatusKeyDrop, QLabel#EndpointName {
     font-size: 11px;
     font-weight: 600;
@@ -273,7 +275,7 @@ QPushButton#filterRebuild { padding: 2px 6px; }
 /* 与浅色表同一套结构。底和字按深色表面取，选中行用主蓝加白字。 */
 CommandPanel { background: @commandPanelBg@; border-left: 1px solid #2f3749; }
 CommandPanel QTableWidget {
-    background: #242936;
+    background: @commandTableBg@;
     border: 1px solid #2f3749;
     border-radius: 5px;
     gridline-color: #2f3749;
@@ -282,7 +284,7 @@ CommandPanel QTableWidget {
 CommandPanel QTableWidget::item { padding: 0px; color: #e8ecf1; }
 CommandPanel QTableWidget::item:selected { background: @itemSelected@; color: @itemSelectedText@; }
 CommandPanel QHeaderView::section {
-    background: #1e2433;
+    background: @commandHeaderBg@;
     border: none;
     border-right: 1px solid #2f3749;
     border-bottom: 1px solid #2f3749;
@@ -324,7 +326,7 @@ CommandPanel QTabBar::tab:selected {
     border-bottom: 2px solid @tabUnderline@;
 }
 CommandPanel QTabBar::tab:hover:!selected { background: #353e56; color: #d4dae5; }
-QLabel#commandDragHandle { color: #8b95a8; background: #2d3548; }
+QLabel#commandDragHandle { color: #8b95a8; background: @commandHandleBg@; }
 
 /* 弹窗文字跟这份表走。不要在对话框上再写浅色字，否则深色底上仍是深字。 */
 QMessageBox, QInputDialog, QDialog {

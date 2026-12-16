@@ -36,6 +36,7 @@ class SendPanel;
 class TrafficPanel;
 class CommandPanel;
 class LocalControlServer;
+class ModeSwitch;
 struct CommandItem;
 
 QT_BEGIN_NAMESPACE
@@ -83,12 +84,13 @@ public:
     // 一键测速的单项结果与整轮结束转给开着的设置窗口；窗口没开就丢弃。
     void showSourceProbeResult(const QString &prefix, bool ok, int elapsedMs, const QString &message);
     void finishSourceProbes();
-    // 当前界面模式：专家是全功能界面，否则是精简界面。
+    // 当前界面模式：专家是全功能界面，否则是精简界面（界面上叫「普通模式」）。
     bool isExpertMode() const { return m_expertMode; }
     // 用户发起的切换入口（状态栏开关）。去精简前先走 confirmLeaveExpertMode，可以被拒绝，返回是否已切换。
     bool requestExpertMode(bool expert);
     // 落实模式：记下状态与偏好、对齐状态栏开关并发出 expertModeChanged。不再询问；
-    // 去精简时先停掉精简下看不到、仍在运行的功能（见 hiddenFeaturesInUse）。
+    // 去精简时先停掉精简下看不到、仍在运行的功能（见 hiddenFeaturesInUse），并收起展开着的扩展区；
+    // 是这次切换收起的，回专家时再展开（见 followModeWithExtension）。
     // 回专家时只有 userSwitch 且发送区空闲（没有定时发送、没有快捷指令在发）才恢复原来的发送目标与页签；
     // 否则目标留在 A、页签留在手动页，正在跑的发送不会中途换去向。B 打开引起的自动切换传 false。
     void applyExpertMode(bool expert, bool userSwitch = true);
@@ -176,6 +178,11 @@ private:
     void stopHiddenFeatures();
     // 默认的确认对话框：列出 items，返回是否「停止并切换」。
     bool askLeaveExpertMode(const QStringList &items);
+    // 扩展区跟着模式走，只在模式真的变了的那一下调用：去精简时收起展开着的面板并记下；
+    // 回专家时，是上一次切换收起的、其间用户又没自己点过「扩展」，就原样展开。启动时不调用，保存的状态照旧。
+    void followModeWithExtension(bool expert);
+    // 记下「扩展区是切到精简时被收起的」，并写进偏好（为假时删键），重启后回专家仍能展开。
+    void setExtensionCollapsedBySimple(bool collapsed);
     void handleCommandSend(const CommandItem &command);
 
     Ui::MainWindow *ui;
@@ -275,8 +282,12 @@ private:
     QFrame *m_endpointDot[2] = {nullptr, nullptr};
     QToolButton *m_stayOnTop = nullptr;
     QToolButton *m_colorScheme = nullptr;
-    QToolButton *m_expertToggle = nullptr;
+    ModeSwitch *m_expertToggle = nullptr;
     bool m_expertMode = true;
+    // 扩展区是切到精简时被收起的（回专家时要展开）。用户自己点过「扩展」就清掉。只经 setExtensionCollapsedBySimple 改。
+    bool m_extensionCollapsedBySimple = false;
+    // followModeWithExtension 正在替用户收放扩展区：这一下不算用户自己点的。
+    bool m_extensionFollowingMode = false;
     std::function<bool(const QStringList &)> m_leaveExpertConfirmation;
     QAction *m_schemeActions[3] = {};
     QPointer<SettingsDialog> m_settingsDialog;

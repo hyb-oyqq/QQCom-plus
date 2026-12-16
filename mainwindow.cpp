@@ -13,6 +13,7 @@
 #include "ui/common/bytesformat.h"
 #include "ui/common/apptheme.h"
 #include "ui/common/endpointalertstate.h"
+#include "ui/common/modeswitch.h"
 #include "ui/common/tintedicon.h"
 #include "ui/common/uimode.h"
 #include "discovery/portdiscoveryservice.h"
@@ -38,6 +39,7 @@
 #include <QPainterPath>
 #include <QPaintEvent>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
@@ -351,6 +353,10 @@ MainWindow::MainWindow(QWidget *parent)
     // （连线顺序就是执行顺序，所以这一条必须在下面的 setExpanded 之前）。
     connect(m_traffic, &TrafficPanel::commandPanelToggled, this,
         [this] { recordExpandedGeometry(); });
+    // 用户自己点了「扩展」（不是模式切换替他收放的）：之后按他的选择来，回专家时不再替他展开。
+    connect(m_traffic, &TrafficPanel::commandPanelToggled, this, [this] {
+        if (!m_extensionFollowingMode) setExtensionCollapsedBySimple(false);
+    });
     connect(m_traffic, &TrafficPanel::commandPanelToggled, m_commandPanel, &CommandPanel::setExpanded);
 
     // 连接指令面板的展开/折叠状态变化：**数据区宽度是锚点，窗口宽度跟着面板变**。
@@ -433,6 +439,10 @@ MainWindow::MainWindow(QWidget *parent)
     // 现在恢复只由 loadPreferences 一处负责，这里只做按钮与状态的对齐。
     // 偏好里已经是收起时，按钮初值也是收起，setChecked 不会 emit。
     m_traffic->setCommandPanelToggle(m_commandPanel->isExpanded());
+    // 上次运行里切到精简时替用户收起过扩展区：这次回专家时仍要展开。只在以精简启动、面板收着时才算数，
+    // 别的情况这个键已经没有意义，删掉。
+    setExtensionCollapsedBySimple(!m_expertMode && !m_commandPanel->isExpanded()
+        && preferences->value(QString::fromLatin1(UiMode::ExtensionCollapsedKey), false).toBool());
 
     root->addWidget(horizontalSplitter, 1);
 
@@ -695,20 +705,17 @@ MainWindow::MainWindow(QWidget *parent)
     else
         setStayOnTop(false);
 
-    auto *expertChip = makeActionChip(QStringLiteral("StatusExpert"), 1, 1);
-    m_expertToggle = new QToolButton;
+    // 模式开关：左「普通」右「专家」，主色滑块压在当前模式上，点一下换到另一边。
+    // 它自己画轨道，不套别的动作那层浅底；勾选 = 专家。
+    m_expertToggle = new ModeSwitch(tr("普通"), tr("专家"));
     m_expertToggle->setObjectName(QStringLiteral("expertMode"));
-    m_expertToggle->setText(tr("专家模式"));
-    m_expertToggle->setToolTip(tr("打开：全功能界面；关闭：精简界面"));
+    m_expertToggle->setToolTip(tr("点击切换：「普通」只留常用功能，「专家」是全功能界面"));
     m_expertToggle->setAccessibleName(tr("专家模式"));
-    m_expertToggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    m_expertToggle->setCheckable(true);
+    m_expertToggle->setFixedHeight(StatusControlHeight);
     m_expertToggle->setChecked(m_expertMode);
-    prepareAction(m_expertToggle);
-    expertChip->layout()->addWidget(m_expertToggle);
-    tools->layout()->addWidget(expertChip);
-    // 被拒绝时把勾拨回去；拨回会再发一次 toggled，借 blockSignals 避开。
-    connect(m_expertToggle, &QToolButton::toggled, this, [this](bool checked) {
+    tools->layout()->addWidget(m_expertToggle);
+    // 被拒绝时把开关拨回去；拨回会再发一次 toggled，借 blockSignals 避开。
+    connect(m_expertToggle, &QAbstractButton::toggled, this, [this](bool checked) {
         if (requestExpertMode(checked)) return;
         const QSignalBlocker blocker(m_expertToggle);
         m_expertToggle->setChecked(m_expertMode);
@@ -1506,8 +1513,8 @@ bool MainWindow::askLeaveExpertMode(const QStringList &items)
     // 从设置窗口的「确定」来时，确认框要压在设置窗口上，而不是被它挡在后面。
     QMessageBox dialog(QApplication::activeModalWidget() ? QApplication::activeModalWidget() : this);
     dialog.setIcon(QMessageBox::Question);
-    dialog.setWindowTitle(tr("切换到精简模式"));
-    dialog.setText(tr("这些功能在精简模式下看不到，要先停止才能切换：") + QLatin1Char('\n')
+    dialog.setWindowTitle(tr("切换到普通模式"));
+    dialog.setText(tr("这些功能在普通模式下看不到，要先停止才能切换：") + QLatin1Char('\n')
         + items.join(QLatin1Char('\n')));
     auto *stop = dialog.addButton(tr("停止并切换"), QMessageBox::AcceptRole);
     auto *keep = dialog.addButton(tr("保持专家模式"), QMessageBox::RejectRole);
@@ -1541,8 +1548,34 @@ void MainWindow::applyExpertMode(bool expert, bool userSwitch)
     }
     // 目标与页签只在「用户切换 + 发送区空闲」时恢复；注意此时已过 stopHiddenFeatures，只剩发往 A 的发送在跑。
     const bool sendIdle = !(m_sender && m_sender->isRepeating()) && !(m_commandPanel && m_commandPanel->hasPendingSends());
+    // 扩展区先收放、界面后换排法：和「先点扩展、再切模式」是同一条路，面板到位后只排一次版。
+    if (changed) followModeWithExtension(expert);
     applyModeLayout(expert, userSwitch && sendIdle);
     if (changed) emit expertModeChanged(expert);
+}
+
+void MainWindow::followModeWithExtension(bool expert)
+{
+    if (!m_traffic || !m_commandPanel) return;
+    const bool reopen = expert && m_extensionCollapsedBySimple;
+    const bool collapse = !expert && m_commandPanel->isExpanded();
+    if (reopen || collapse) {
+        // 走「扩展」按钮那条路：几何快照、窗口宽度和保存的展开状态随之一致。
+        const QScopedValueRollback<bool> following(m_extensionFollowingMode, true);
+        m_traffic->setCommandPanelToggle(reopen);
+    }
+    setExtensionCollapsedBySimple(collapse);
+}
+
+void MainWindow::setExtensionCollapsedBySimple(bool collapsed)
+{
+    m_extensionCollapsedBySimple = collapsed;
+    if (!m_preferences) return;
+    const QString key = QString::fromLatin1(UiMode::ExtensionCollapsedKey);
+    if (collapsed)
+        m_preferences->setValue(key, true);
+    else if (m_preferences->contains(key))
+        m_preferences->remove(key);
 }
 
 void MainWindow::applyModeLayout(bool expert, bool restoreSendSelection)

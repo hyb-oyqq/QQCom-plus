@@ -214,6 +214,9 @@ QStatusBar QToolButton[statusAction="true"]:checked {
     border-color: transparent;
     color: #14326f;
 }
+/* 模式开关（普通 / 专家）的轨道、滑块和字色由控件自己画（见 modeswitch.cpp），这里只定字号。
+   字号和字重写在一起，避免只写字重时字号被清回默认。 */
+ModeSwitch { font-size: 11px; font-weight: 600; }
 QLabel#StatusKey, QLabel#StatusKeyRx, QLabel#StatusKeyTx, QLabel#StatusKeyDrop, QLabel#EndpointName {
     font-size: 11px;
     font-weight: 600;
@@ -255,7 +258,7 @@ QPushButton#filterRebuild { padding: 2px 6px; }
 /* 指令面板样式 */
 CommandPanel { background: @commandPanelBg@; border-left: 1px solid #c8d1e0; }
 CommandPanel QTableWidget {
-    background: #ffffff;
+    background: @commandTableBg@;
     border: 1px solid #c8d1e0;
     border-radius: 5px;
     gridline-color: #e4eaf4;
@@ -269,7 +272,7 @@ CommandPanel QTableWidget::item:selected {
     color: @itemSelectedText@;
 }
 CommandPanel QHeaderView::section {
-    background: #f4f6fa;
+    background: @commandHeaderBg@;
     border: none;
     border-right: 1px solid #e4eaf4;
     border-bottom: 1px solid #c8d1e0;
@@ -380,7 +383,7 @@ QListWidget::item { padding: 4px 8px; }
 QListWidget::item:hover { background: #e8eefb; }
 QListWidget::item:selected { background: @itemSelected@; color: @itemSelectedText@; }
 /* 指令行的拖动手柄。颜色放在样式表里，深色表换一份，不要在代码里写死浅灰。 */
-QLabel#commandDragHandle { color: #8a94a6; background: #f1f5f9; }
+QLabel#commandDragHandle { color: #8a94a6; background: @commandHandleBg@; }
 /* 单选钮与滑块：与勾选框同一套主色语义（常态 / 悬停 / 选中 / 禁用）。
    选中的单选钮用径向渐变画：底是主色，中心一粒「主色上的字色」圆点。 */
 QRadioButton { spacing: 4px; }

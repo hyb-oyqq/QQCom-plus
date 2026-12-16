@@ -15,6 +15,11 @@ const QColor PanelLight(0xff, 0xff, 0xff);
 const QColor PanelDark(0x24, 0x29, 0x36);
 const QColor DataLight(0xf4, 0xf6, 0xfa);
 const QColor DataDark(0x1e, 0x24, 0x33);
+// 指令行拖动手柄的底色。
+const QColor HandleLight(0xf1, 0xf5, 0xf9);
+const QColor HandleDark(0x2d, 0x35, 0x48);
+// 暗色表里表头分区的悬停底色（浅色表没有这条）。
+const QColor HeaderHoverDark(0x25, 0x2b, 0x3d);
 
 QString readTemplate(const QString &path)
 {
@@ -211,7 +216,7 @@ QString AppTheme::styleSheet(bool dark, const Appearance::Settings &settings, bo
         {QStringLiteral("checkIcon"), p.checkIcon}};
 
     // 背景相关：没有背景图时全部不透明（逐字等于原来的字面值）。有背景图时：
-    //   整个窗口：窗口底透明，卡片、端口条、指令面板、状态栏换成「面板色 + alpha」；
+    //   整个窗口：窗口底透明，卡片、端口条、指令面板（连同里面的指令表）、状态栏换成「面板色 + alpha」；
     //   仅端口栏：窗口底透明，只有端口条带 alpha；
     //   仅数据区：面板与窗口底不变。
     // 监视区与空状态的底在「整个窗口」「仅数据区」时透明，由数据区自己铺图和遮罩。
@@ -236,6 +241,14 @@ QString AppTheme::styleSheet(bool dark, const Appearance::Settings &settings, bo
     values.insert(QStringLiteral("surfaceBg"), wholeWindow ? panelGlass : panelSolid);
     values.insert(QStringLiteral("endpointBarBg"), wholeWindow || portBarOnly ? panelGlass : panelSolid);
     values.insert(QStringLiteral("commandPanelBg"), wholeWindow ? panelGlass : panelSolid);
+    // 指令表占了指令面板的绝大部分：表格底留着不透明的面板色，整块面板就看不出是玻璃。
+    // 整窗铺图时表格底透明，透出面板那一层；表头和拖动手柄是盖在上面的色块，带同一 alpha。
+    // 行里的勾选框、输入框和发送按钮保持不透明，和端口栏里的控件一样。
+    const QColor data = dark ? DataDark : DataLight;
+    const QColor handle = dark ? HandleDark : HandleLight;
+    values.insert(QStringLiteral("commandTableBg"), wholeWindow ? QStringLiteral("transparent") : panelSolid);
+    values.insert(QStringLiteral("commandHeaderBg"), wholeWindow ? rgbaText(data, alpha) : data.name());
+    values.insert(QStringLiteral("commandHandleBg"), wholeWindow ? rgbaText(handle, alpha) : handle.name());
     values.insert(QStringLiteral("statusBarBg"), wholeWindow ? panelGlass : panelSolid);
     // 监视区、空状态与发送框、字节预览在模板里共用一块规则（底色不透明）。要透明的两个
     // 单独追加在样式表末尾：同特异性，后写的生效；发送框与字节预览不受影响。
@@ -247,6 +260,15 @@ QString AppTheme::styleSheet(bool dark, const Appearance::Settings &settings, bo
     // 页签条改透明，透出卡片自己的底，不再横着一条实心色带。
     if (wholeWindow)
         backdropRules += QStringLiteral("SendPanel QTabBar { background: transparent; }\n");
+    // 指令表的表头控件自己会铺一层默认底，垫在各分区半透明的底色下面：整窗铺图时去掉，
+    // 分区才是盖在面板玻璃上，而不是盖在一条灰底上。模板里没有这条规则，默认外观不变。
+    if (wholeWindow)
+        backdropRules += QStringLiteral("CommandPanel QHeaderView { background: transparent; }\n");
+    // 暗色表另有一条通用的表头悬停底色，带伪状态，压得过指令表的分区规则：鼠标移上去那一格会变回实心。
+    // 整窗铺图时给它同一 alpha。
+    if (wholeWindow && dark)
+        backdropRules += QStringLiteral("CommandPanel QHeaderView::section:hover { background: %1; }\n")
+                             .arg(rgbaText(HeaderHoverDark, alpha));
     values.insert(QStringLiteral("backdropRules"), backdropRules);
 
     return fillTokens(templateText(dark), values);
