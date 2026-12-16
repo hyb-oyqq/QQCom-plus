@@ -5,6 +5,8 @@ greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
 msvc: QMAKE_CXXFLAGS += /utf-8
+# 保留 Release 的 /O2；代码生成优先体积，并让链接器折叠未用的全局数据。
+msvc:!clang: QMAKE_CXXFLAGS_RELEASE += /Os /Gw
 
 include(version/version.pri)
 

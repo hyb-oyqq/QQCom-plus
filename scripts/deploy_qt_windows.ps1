@@ -4,7 +4,8 @@ param(
     [string] $QtBin = "C:\MyProgram\Qt\6.10.1\msvc2022_64\bin",
     [ValidateSet("Debug", "Release")]
     [string] $Configuration = "Release",
-    [switch] $IncludeOffscreen
+    [switch] $IncludeOffscreen,
+    [switch] $IncludeGraphicsRuntime
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,7 +19,12 @@ if (-not (Test-Path -LiteralPath $windeployqt)) {
 }
 
 $deployMode = "--" + $Configuration.ToLowerInvariant()
-& $windeployqt $deployMode --qtpaths (Join-Path $QtBin "qtpaths.exe") --no-translations --no-compiler-runtime $binaryPath
+# The application uses raster QWidget rendering, not Quick, OpenGL or shader compilation.
+$graphicsOptions = @()
+if ($Configuration -eq 'Release' -and -not $IncludeGraphicsRuntime) {
+    $graphicsOptions = @('--no-opengl-sw', '--no-system-d3d-compiler', '--no-system-dxc-compiler')
+}
+& $windeployqt $deployMode --qtpaths (Join-Path $QtBin "qtpaths.exe") --no-translations --no-compiler-runtime @graphicsOptions $binaryPath
 if ($LASTEXITCODE -ne 0) {
     throw "windeployqt failed with exit code $LASTEXITCODE."
 }

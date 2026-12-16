@@ -6,6 +6,7 @@ QWidget {
 }
 /* 监视区、发送正文、字节预览是数据，不是按钮。字号停在原来的 13px。 */
 QPlainTextEdit#trafficText,
+QPlainTextEdit#trafficPreview,
 QPlainTextEdit#sendEditor,
 QLabel#payloadPreview {
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";

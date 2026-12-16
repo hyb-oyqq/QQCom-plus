@@ -28,6 +28,7 @@
 ## 推送与线上发布
 
 - 本项目远端为 `origin`（`https://github.com/hyb-oyqq/QQCom-plus.git`），发布分支为 `master`。推送前检查工作区、拉取远端引用并核对分支差异，保留用户已有修改；不强制推送。项目已与 Gitee 原仓库脱离，不再向 Gitee 推送、发布或读取清单。
+- 引入原版 QQCom 的新版本时只读拉取，不添加远端，也不把原版标签放进 `refs/tags`：`git fetch --no-tags https://gitee.com/qinjmin/qqcom.git '+refs/heads/master:refs/gitee/master' '+refs/tags/*:refs/gitee/tags/*'`。在独立分支上合并 `refs/gitee/master`；`ota/stable.json`、`version/version.h` 和根目录 `更新记录.md` 保留本项目的内容，原版带来的程序名、更新器名、包名和下载地址换回 QQCom-plus 的，样式表模板有改动时同步 `tests/ui/fixtures/`。合并结果照常构建、测试后再并入 `master`，原版的改动写进本项目下一个版本的更新记录。
 - 源码、规则、文档、根目录更新记录及 `ota/stable.json` 入 Git；`build/` 下的 ZIP、运行目录、校验记录和日志不入 Git。
 - 新版先完成版本号、更新记录、构建和测试，提交对应源码，创建并推送 `v<version>` 标签。推送标签后 GitHub Actions 自动构建并创建同名 Release（标题与附件为 `QQCom-plus-<version>-win64`），工作流约定见 `docs/DEVELOPMENT.md`。标签固定发布源码；已经存在的发布标签不移动、不重建。后续规则、文档及稳定清单修订提交到 `master`。
 - Release 由工作流生成，不手工重复上传。需要为已有标签补发时手动运行工作流并填写标签；同名 Release 已存在时工作流只补传缺少的附件；已发布的附件不覆盖，避免稳定清单里的 SHA-256 失效。

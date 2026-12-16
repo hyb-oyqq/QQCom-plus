@@ -250,11 +250,12 @@ QString AppTheme::styleSheet(bool dark, const Appearance::Settings &settings, bo
     values.insert(QStringLiteral("commandHeaderBg"), wholeWindow ? rgbaText(data, alpha) : data.name());
     values.insert(QStringLiteral("commandHandleBg"), wholeWindow ? rgbaText(handle, alpha) : handle.name());
     values.insert(QStringLiteral("statusBarBg"), wholeWindow ? panelGlass : panelSolid);
-    // 监视区、空状态与发送框、字节预览在模板里共用一块规则（底色不透明）。要透明的两个
-    // 单独追加在样式表末尾：同特异性，后写的生效；发送框与字节预览不受影响。
+    // 监视区（完整视图和大历史切换编码时的局部预览页）、空状态与发送框、字节预览在模板里共用一块规则
+    // （底色不透明）。要透明的几个单独追加在样式表末尾：同特异性，后写的生效；发送框与字节预览不受影响。
     QString backdropRules;
     if (dataBackdrop)
         backdropRules += QStringLiteral("QPlainTextEdit#trafficText { background: transparent; }\n"
+                                        "QPlainTextEdit#trafficPreview { background: transparent; }\n"
                                         "QLabel#EmptyState { background: transparent; }\n");
     // 发送卡片的页签条用不透明的卡片色补页签间的空隙。整窗铺图时卡片本身是半透明玻璃，
     // 页签条改透明，透出卡片自己的底，不再横着一条实心色带。

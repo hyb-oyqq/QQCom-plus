@@ -3,8 +3,6 @@
 
 #include <QObject>
 
-#include "domain/trafficmessage.h"
-
 class EndpointRuntime;
 class FileTransferService;
 class PreferencesStore;
@@ -34,9 +32,6 @@ public:
     bool isBusy() const;
     // 停止进行中的发送或接收；空闲时无动作（服务的 stop() 在非忙碌时直接返回）。
     void stop();
-
-public slots:
-    void rawDataReceived(int index, const Traffic::Source &source, const QByteArray &payload);
 
 private:
     struct Page {

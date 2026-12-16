@@ -9,7 +9,8 @@ param(
     [string] $BaseUrl,
     [string] $OutputDir = "build/ota",
     [ValidateSet('stable', 'beta')]
-    [string] $Channel = 'stable'
+    [string] $Channel = 'stable',
+    [switch] $IncludeGraphicsRuntime
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +42,14 @@ if ([System.IO.Path]::IsPathRooted($OutputDir)) {
 } else {
     $outputRoot = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $OutputDir))
 }
+# Reject the compiler output directory instead of shipping object files or generated sources.
+$intermediate = Get-ChildItem -LiteralPath $binaryRoot -File -Recurse -Force |
+    Where-Object { $_.Extension -in '.obj', '.pdb', '.ilk', '.exp', '.res', '.cpp', '.h', '.tlog' } |
+    Select-Object -First 1
+if ($intermediate) { throw "Use a clean release-runtime directory. Build file: $($intermediate.FullName)" }
+if (($outputRoot.TrimEnd('\', '/') + '\').StartsWith(($binaryRoot.TrimEnd('\', '/') + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'OutputDir must be outside BinaryDir.'
+}
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
 
 $packageName = "QQCom-plus-$Version-win64.zip"
@@ -49,7 +58,13 @@ if (Test-Path -LiteralPath $packagePath) { Remove-Item -LiteralPath $packagePath
 
 $stage = Join-Path $outputRoot ("stage-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Copy-Item -Path (Join-Path $binaryRoot '*') -Destination $stage -Recurse -Force
+# windeployqt does not remove old optional files from an existing deployment.
+# Filter only these root DLLs; do not delete anything from the input or the user's installation.
+$graphicsDlls = @('opengl32sw.dll', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll')
+foreach ($item in Get-ChildItem -LiteralPath $binaryRoot) {
+    if (-not $IncludeGraphicsRuntime -and -not $item.PSIsContainer -and $item.Name -in $graphicsDlls) { continue }
+    Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force
+}
 $updaterSource = Join-Path $PSScriptRoot 'qqcom-plus-updater.ps1'
 Copy-Item -LiteralPath $updaterSource -Destination (Join-Path $stage 'qqcom-plus-updater.ps1') -Force
 # GBK treats 0xB4 as a line-continuation lead byte, so build the name from safe decimals.

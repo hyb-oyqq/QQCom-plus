@@ -12,6 +12,7 @@ SOURCES += \
     $$PWD/panels/portselector/portselectorwidget.cpp \
     $$PWD/panels/traffic/trafficpanel.cpp \
     $$PWD/panels/traffic/trafficmodel.cpp \
+    $$PWD/panels/traffic/trafficwriter.cpp \
     $$PWD/panels/traffic/trafficfilter.cpp \
     $$PWD/panels/traffic/traffictextview.cpp \
     $$PWD/panels/traffic/filterbar.cpp \
@@ -60,6 +61,7 @@ HEADERS += \
     $$PWD/panels/portselector/portselectorwidget.h \
     $$PWD/panels/traffic/trafficpanel.h \
     $$PWD/panels/traffic/trafficmodel.h \
+    $$PWD/panels/traffic/trafficwriter.h \
     $$PWD/panels/traffic/trafficfilter.h \
     $$PWD/panels/traffic/traffictextview.h \
     $$PWD/panels/traffic/filterbar.h \

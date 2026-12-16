@@ -2,6 +2,7 @@
 #include "filterbar.h"
 #include "filterflags.h"
 #include "traffictextview.h"
+#include "trafficwriter.h"
 #include "viewtoggles.h"
 #include "ui/appearance/backdrop.h"
 #include "ui/common/bytesformat.h"
@@ -38,8 +39,6 @@
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTextStream>
-#include <QTextCursor>
-#include <QTextDocument>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -73,6 +72,24 @@ constexpr qsizetype AppendBatchRows = 512;
 constexpr qsizetype AppendBatchBytes = 64 * 1024;
 constexpr int ProjectionBatchRows = 256;
 constexpr int ProjectionSliceMs = 6;
+constexpr int PreviewThresholdRows = 16000;
+constexpr int PreviewThresholdBytes = 4 * 1024 * 1024;
+constexpr int PreviewRows = 128;
+constexpr int PreviewBytes = 16 * 1024;
+
+// 超预算的单条独占一轮。切换记录或退出时也按同样的边界分批编码，避免一次展开整条队列。
+qsizetype batchSize(QSpan<const Traffic::Message> messages, qsizetype rowLimit = AppendBatchRows)
+{
+    qsizetype count = 0;
+    qsizetype bytes = 0;
+    while (count < messages.size() && count < rowLimit) {
+        const auto size = messages[count].raw.size();
+        if (count && bytes + size > AppendBatchBytes) break;
+        bytes += size;
+        ++count;
+    }
+    return count;
+}
 
 // 性能心跳：250 ms 一拍、8 拍一个窗口（2 秒）。这个频率下心跳自身几乎不占成本，
 // 而"界面线程被长任务占住"会直接表现为心跳迟到——迟滞因此是用户感知卡顿的直接代理量。
@@ -172,8 +189,8 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         "勾上后每条另起一行，并显示端口、收发方向、时间和长度。"
         "端口写成 [A]/[B]，接收是 <<--，发送是 -->>，转发写成 TX+FWD。"
         "信息、警告、错误、状态写成 I、W、E、S。\n"
-        "关掉后是纯数据：接收字节连续接在上一包后面，换行只来自数据自身。"
-        "发送、信息、警告、错误、状态和 HEX 都不显示。打开失败会写在端口行上。\n"
+        "关掉后是纯数据：接收字节连续显示，超长行分段排版，复制时只保留数据自身的换行。"
+        "发送、信息、警告、错误、状态和 HEX 对照都不显示。打开失败会写在端口行上。\n"
         "信息、警告、错误、状态四项会取消勾选并置灰，重新打开前缀后恢复之前的选择。\n"
         "行号在左侧，浅灰色。端口用行号旁的短色标区分，A 为琥珀色，B 为青色。"
         "正文保留数据自己的颜色。"
@@ -201,9 +218,10 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
             action->setEnabled(prefixes);
     });
     m_autoWrapAction = rowToggle("autoWrap", tr("自动换行"), true);
-    m_autoWrapAction->setToolTip(tr("按窗口宽度折行显示；关闭时长报文水平滚动"));
+    m_autoWrapAction->setToolTip(tr("按窗口宽度折行显示；关闭后可水平滚动，纯数据超长行仍分段排版"));
     connect(m_autoWrapAction, &QAction::toggled, this, [this](bool wrap) {
         m_text->setLineWrapping(wrap);
+        if (m_preview) m_preview->setLineWrapping(wrap);
         savePreferences();
     });
     // 事件类型开关。点了必须立刻作用到已经收到的行，不能等「应用过滤」。
@@ -385,7 +403,7 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
             || m_projectedOptions.liveVisibilityDiffers(m_filterOptions))
             reprojectView(/*announce=*/false, /*applyCurrentConditions=*/false);
     });
-    // 文本视图是唯一显示视图：每条消息按行号、时间、方向起头，载荷按文本本来的
+    // 完整文本视图：每条消息按行号、时间、方向起头，载荷按文本本来的
     // 样子展开。模型只做结构化存储（导出/记录/搜索），不再驱动任何逐帧绘制。
     m_text = new TrafficTextView;
     // 初次启动不折行。读到已保存的「自动换行」后再对齐。
@@ -451,6 +469,8 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         // 记录期间换格式，要在日志里留一行标记：同一份文件里可能有两种格式的数据，
         // 没有这行，事后翻日志无从判断某一段是按什么格式记的（数据行本身不带格式）。
         if (m_logFile) {
+            flushLogThrough(m_pending.size());
+            m_logFormat = currentDisplayFormat();
             writeLogText(tr("# 格式切换 → %1 %2")
                              .arg(PayloadCodec::formatName(currentDisplayFormat()),
                                  QDateTime::currentDateTime().toString(
@@ -473,29 +493,46 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
     connect(clear, &QPushButton::clicked, this, &TrafficPanel::clearTraffic);
     connect(m_export, &QPushButton::clicked, this, &TrafficPanel::exportVisible);
     connect(m_follow, &QPushButton::toggled, this, [this](bool follow) {
-        if (follow) m_text->scrollToBottom();
+        if (follow) {
+            if (m_projection && m_projection->preview) preparePreview();
+            displayedView()->scrollToBottom();
+        } else if (m_projection && m_projection->preview && m_projection->previewAtTail) {
+            m_projection->scrollFraction = 1.0;
+        }
         savePreferences();
     });
-    // 离开底部就取消跟随，拖回或滚回底部再打开。只听拖动和滚动动作：
-    // 程序追加走 valueChanged，不该把跟随状态改掉。
-    connect(m_text->verticalScrollBar(), &QScrollBar::sliderMoved, this, [this](int position) {
-        m_follow->setChecked(position >= m_text->verticalScrollBar()->maximum());
-    });
-    connect(m_text->verticalScrollBar(), &QScrollBar::actionTriggered, this, [this](int) {
-        const auto *scroll = m_text->verticalScrollBar();
-        m_follow->setChecked(scroll->sliderPosition() >= scroll->maximum());
-    });
+    bindScroll(m_text);
     updateSummary();
     // 文本视图按到达时的过滤条件收流，条件在这里做第一次汇聚；
     // m_preferences 此时尚未注入，updateFilter 里的 savePreferences 是空操作。
     updateFilter();
 }
 
+void TrafficPanel::bindScroll(TrafficTextView *view)
+{
+    // 离开底部就取消跟随，拖回或滚回底部再打开。只听拖动和滚动动作：
+    // 程序追加走 valueChanged，不该把跟随状态改掉。
+    connect(view->verticalScrollBar(), &QScrollBar::sliderMoved, this, [this, view](int position) {
+        m_follow->setChecked(position >= view->verticalScrollBar()->maximum());
+    });
+    connect(view->verticalScrollBar(), &QScrollBar::actionTriggered, this, [this, view](int) {
+        const auto *scroll = view->verticalScrollBar();
+        m_follow->setChecked(scroll->sliderPosition() >= scroll->maximum());
+    });
+}
+
+TrafficTextView *TrafficPanel::displayedView() const
+{
+    return m_projection && m_projection->preview && m_preview ? m_preview : m_text;
+}
+
 void TrafficPanel::clearTraffic()
 {
     cancelProjection();
-    m_pending.clear();
-    m_model->replaceRecords({});
+    flushLogThrough(m_pending.size());
+    m_flushTimer->stop();
+    m_logOffset = 0;
+    m_model->clearHistory(std::exchange(m_pending, {}));
     m_text->clearAll();
     m_totalAccepted = 0;
     m_filteredOut = 0;
@@ -504,10 +541,7 @@ void TrafficPanel::clearTraffic()
     // 清空是会话边界，以当前条件建立新的历史基线。
     markReprojected();
     // 正在记录时新开日志；旧文件保留，记录开关不变。
-    if (m_logFile) {
-        closeLogFile();
-        openNewLogFile();
-    }
+    if (m_logFile) openNewLogFile();
     updateSummary();
 }
 
@@ -515,6 +549,7 @@ QJsonObject TrafficPanel::automationState() const
 {
     const auto &applied = m_matcher.options();
     return {{"format", PayloadCodec::formatName(currentDisplayFormat())}, {"historyRows", m_model->rowCount()},
+        {"partialPreview", displayedView() != m_text},
         {"historyId", m_model->historyId()}, {"pendingRows", m_pending.size()},
         {"totalAccepted", QString::number(m_totalAccepted)}, {"projectionInProgress", isReprojecting()},
         {"follow", m_follow->isChecked()}, {"recording", m_recordAction->isChecked()},
@@ -527,15 +562,11 @@ QJsonObject TrafficPanel::automationState() const
 
 QJsonObject TrafficPanel::readDisplayedText(int maxChars) const
 {
-    const auto *document = m_text->document();
-    const int total = qMax(0, document->characterCount() - 1);
+    const auto *view = displayedView();
+    const int total = view->displayedLength();
     const int count = qMin(qBound(1, maxChars, 65536), total);
-    QTextCursor cursor(m_text->document());
-    cursor.setPosition(total - count);
-    cursor.setPosition(total, QTextCursor::KeepAnchor);
-    auto text = cursor.selectedText();
-    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    return {{"text", text}, {"totalChars", total}, {"truncated", total > count},
+    return {{"text", view->displayedTail(count)}, {"totalChars", total}, {"truncated", total > count},
+            {"partialPreview", view != m_text},
             {"pendingRows", m_pending.size()}, {"projectionInProgress", isReprojecting()},
             {"format", PayloadCodec::formatName(currentDisplayFormat())}};
 }
@@ -562,6 +593,7 @@ QJsonObject TrafficPanel::queryTraffic(const QJsonObject &arguments) const
     const int endpoint = arguments.value("endpoint").toString() == "A" ? 0 : 1;
     const auto direction = arguments.value("direction").toString();
     const auto contains = arguments.value("contains").toString();
+    const auto format = currentDisplayFormat();
     QJsonArray records;
     qsizetype bytes = 0;
     int scanned = 0;
@@ -573,7 +605,7 @@ QJsonObject TrafficPanel::queryTraffic(const QJsonObject &arguments) const
         bool match = structuralMatch;
         if (match) {
             hex = QString::fromLatin1(message.raw.toHex(' ').toUpper());
-            text = PayloadCodec::renderMultiline(message.raw, currentDisplayFormat());
+            text = format == PayloadCodec::Format::Hex ? hex : PayloadCodec::renderMultiline(message.raw, format);
             match = contains.isEmpty() || text.contains(contains, Qt::CaseInsensitive)
                 || hex.contains(contains, Qt::CaseInsensitive) || message.statusText.contains(contains, Qt::CaseInsensitive);
         }
@@ -596,7 +628,7 @@ QJsonObject TrafficPanel::queryTraffic(const QJsonObject &arguments) const
     return {{"records", records}, {"nextCursor", m_model->historyId() + ':' + QString::number(after)},
         {"hasMore", row < m_model->rowCount()}, {"gap", gap}, {"scanned", scanned},
         {"pendingRows", m_pending.size()}, {"historyRows", m_model->rowCount()}, {"previewByteLimit", 4096},
-        {"format", PayloadCodec::formatName(currentDisplayFormat())}};
+        {"format", PayloadCodec::formatName(format)}};
 }
 
 void TrafficPanel::setPorts(const QList<PortDraft> &ports)
@@ -606,6 +638,7 @@ void TrafficPanel::setPorts(const QList<PortDraft> &ports)
     m_portBButton->setProperty("endpoint", ports.value(1).id);
     if (m_text) {
         m_text->setPortLabels(portShortLabel(ports.value(0)), portShortLabel(ports.value(1)));
+        if (m_preview) m_preview->copyPortLabels(*m_text);
     }
     updatePortVisibility();
 }
@@ -669,58 +702,42 @@ void TrafficPanel::appendMessage(const Traffic::Message &message)
 void TrafficPanel::flushPending()
 {
     if (m_pending.isEmpty()) return;
-    // 突发到达时限制单轮工作量；剩余批次交还事件循环后继续，保持原顺序且不丢消息。
-    qsizetype count = 0;
-    qsizetype bytes = 0;
-    while (count < m_pending.size() && count < AppendBatchRows
-           && (count == 0 || bytes < AppendBatchBytes))
-        bytes += m_pending.at(count++).raw.size();
-    auto batch = m_pending.first(count);
-    m_pending.remove(0, count);
-    if (!m_pending.isEmpty()) m_flushTimer->start(0);
-    // 这一批在界面线程上花了多久：心跳把它当"下一拍可能迟到多少"的预告量上报。
-    // 只记窗口内最大值（见 updatePerformance），单批的瞬时值没有意义。
     QElapsedTimer work;
     work.start();
+    const auto count = batchSize(std::as_const(m_pending));
+    flushLogThrough(count);
+    m_logOffset = qMax<qsizetype>(0, m_logOffset - count);
+    QList<Traffic::Message> batch;
+    if (count == m_pending.size()) {
+        batch.swap(m_pending);
+    } else {
+        batch = m_pending.first(count);
+        m_pending.remove(0, count);
+        m_flushTimer->start(0);
+    }
     // 模型从头部释放的条数要累加播报：安全阀触顶是"历史被裁了"的唯一证据，
     // 缓冲区裁剪必须提示，避免用户把显示遗漏误认为设备丢数据。
     const int released = m_model->appendRecords(batch);
     m_releasedRecords += static_cast<quint64>(released);
-    if (m_projection) m_projection->row = qMax(0, m_projection->row - released);
-    writeLog(batch); // 记录与显示同流：进模型的批次才落日志
-    // 日志大小在写完这批后读一次（O(1)）：摘要里的"日志 X MB"由此刷新，
-    // 不记录时 m_logBytes 保持 0，摘要自然不出现这段（只报状态，不做写满盘预警）。
-    if (m_logFile) m_logBytes = m_logFile->size();
     if (m_projection) {
-        // 重建期间只入模、记日志；重建游标会顺序读到新增记录，避免插入到历史中间。
+        // 重建游标按顺序读取新增记录，不能把新行插在历史中间。
+        auto &job = *m_projection;
+        job.row = qMax(0, job.row - released);
+        if (job.preview && m_follow->isChecked()) {
+            quint64 ignored = 0;
+            // 与最终重建一样只读模型中仍保留的预览，不能把已被淘汰的记录重新画上去。
+            const auto rows = m_model->records();
+            const auto added = rows.last(qMin(rows.size(), batch.size()));
+            if (projectBatch(m_preview, added, job.matcher, job.format, job.display, ignored))
+                m_preview->scrollToBottom();
+        }
         m_lastBatchWorkMs = qMax(m_lastBatchWorkMs, work.elapsed());
         return;
     }
-    // 文本视图按当前过滤条件逐条判定（TrafficFilter::Matcher 的唯一显示出口）。
-    // 这是**增量路径**：只处理这一批新行，判定器是 updateFilter 里预编译好的，
-    // 每条消息都不重新解释条件、也不重新编译正则。
-    // 增量路径避免为每批消息重新遍历历史；实际布局耗时仍受文档规模影响。
-    // 想改条件/外观后再看过去收到的内容，走的是 reprojectView 那条全量路径。
-    const auto format = currentDisplayFormat();
-    QList<Traffic::Message> accepted;
-    accepted.reserve(batch.size());
-    int filtered = 0;
-    for (const auto &message : batch) {
-        if (!m_matcher.accepts(message)) {
-            ++filtered;
-            continue;
-        }
-        // 纯数据只上屏接收字节。发送和事件仍进模型，不算被过滤条件挡住。
-        if (!m_displayOptions.prefix && message.direction != Traffic::Direction::Receive)
-            continue;
-        accepted.append(message);
-    }
-    m_totalAccepted += accepted.size();
-    // 挡住多少条必须单独计数：屏幕上"什么都没有"和"被条件挡掉了"是两个完全
-    // 不同的事实，只有这个数字能把它们分开。
-    m_filteredOut += static_cast<quint64>(filtered);
-    m_text->appendMessages(accepted, format, m_displayOptions);
-    if (m_follow->isChecked()) m_text->scrollToBottom();
+    const auto accepted = projectBatch(m_text, batch, m_matcher, currentDisplayFormat(),
+        m_displayOptions, m_filteredOut);
+    m_totalAccepted += accepted;
+    if (accepted && m_follow->isChecked()) m_text->scrollToBottom();
     // 防抖还没把已有行收成当前外观时，这批已经按当前条件画上去了。
     // 若随后开关被拨回上次投影的值，scheduleReproject() 会看成"没变化"直接返回，
     // 定时器回调也一样，这批行就留在屏幕上。记下偏离，让那次排队仍然落地。
@@ -728,7 +745,7 @@ void TrafficPanel::flushPending()
         // 全部被临时条件挡住的批次也会造成偏离，恢复原条件后必须能补回。
         if (m_projectedOptions != m_filterOptions) m_filterHistoryDiverged = true;
         if (m_projectedOptions.liveVisibilityDiffers(m_filterOptions)
-            || (!accepted.isEmpty() && appearanceChanged()))
+            || (accepted && appearanceChanged()))
             m_incrementalDiverged = true;
     }
     m_lastBatchWorkMs = qMax(m_lastBatchWorkMs, work.elapsed());
@@ -738,16 +755,48 @@ void TrafficPanel::flushPending()
     updateSummary();
 }
 
+// 增量和重建共用同一套判定。连续命中的前缀直接借用原批次；只有中间有缺口才复制命中项。
+qsizetype TrafficPanel::projectBatch(TrafficTextView *view, QSpan<const Traffic::Message> batch,
+    const TrafficFilter::Matcher &matcher,
+    PayloadCodec::Format format, const TrafficTextView::DisplayOptions &display, quint64 &filtered)
+{
+    QList<Traffic::Message> selected;
+    qsizetype prefix = 0;
+    for (qsizetype i = 0; i < batch.size(); ++i) {
+        const auto &message = batch[i];
+        if (!matcher.accepts(message)) {
+            ++filtered;
+            continue;
+        }
+        // 纯数据隐藏的发送和事件不计入条件过滤数。
+        if (!display.prefix && message.direction != Traffic::Direction::Receive) continue;
+        if (i == prefix) {
+            ++prefix;
+            continue;
+        }
+        if (selected.isEmpty()) {
+            selected.reserve(batch.size());
+            for (const auto &earlier : batch.first(prefix)) selected.append(earlier);
+        }
+        selected.append(message);
+    }
+    const auto visible = selected.isEmpty() ? batch.first(prefix) : QSpan<const Traffic::Message>(selected);
+    if (!visible.isEmpty()) view->appendMessages(visible, format, display);
+    return visible.size();
+}
+
 // m_format 下标 → 格式枚举的唯一换算点：格式切换的过滤联动与日志落盘都从这里取，
 // 换算规则（越界退回 UTF-8）只维护这一份。
 PayloadCodec::Format TrafficPanel::currentDisplayFormat() const
 {
-    return PayloadCodec::formats().value(m_format->currentIndex(), PayloadCodec::Format::Utf8);
+    static const auto formats = PayloadCodec::formats();
+    return formats.value(m_format->currentIndex(), PayloadCodec::Format::Utf8);
 }
 
 void TrafficPanel::toggleLogRecording(bool enabled)
 {
     if (!enabled) {
+        flushLogThrough(m_pending.size());
         closeLogFile();
         return;
     }
@@ -758,8 +807,13 @@ void TrafficPanel::toggleLogRecording(bool enabled)
 
 bool TrafficPanel::openNewLogFile()
 {
-    // 同一时刻只会有一个打开的文件：重开即换新的，先把上一个收口（幂等）。
-    closeLogFile();
+    if (m_logFile) {
+        flushLogThrough(m_pending.size());
+        if (!m_logFile) return false; // 写入失败已停记录。
+        closeLogFile();
+    }
+    m_logOffset = m_pending.size(); // 不补记开启前已到达的行。
+    m_logFormat = currentDisplayFormat();
 
     // 没手动指定时用程序目录下的 log。目录不存在就建；建不了就说清原因，让用户改到可写的位置。
     const QString templatePath = logTemplatePath();
@@ -778,13 +832,15 @@ bool TrafficPanel::openNewLogFile()
     const QString suffix = info.suffix().isEmpty() ? QStringLiteral("txt") : info.suffix();
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
     QString path = QDir(dir).filePath(QStringLiteral("%1-%2.%3").arg(base, stamp, suffix));
-    // 同一秒内重开（清空后立刻再清空）会撞名：依次 -2、-3… 直到不冲突。
-    // 用 exists 预判而不是等 open 失败再退，是为了不把"撞名"误报成打开错误。
-    for (int n = 2; QFile::exists(path); ++n)
+    // 多个窗口也可能在同一秒开日志，必须由文件系统原子地排除同名文件。
+    auto *file = new QFile(this);
+    for (int n = 2; ; ++n) {
+        file->setFileName(path);
+        if (file->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::NewOnly)) break;
+        if (!QFile::exists(path)) break;
         path = QDir(dir).filePath(QStringLiteral("%1-%2-%3.%4").arg(base, stamp).arg(n).arg(suffix));
-
-    auto *file = new QFile(path, this);
-    if (!file->open(QIODevice::WriteOnly | QIODevice::Text)) {
+    }
+    if (!file->isOpen()) {
         // 沿用既有语义：错误提示经摘要信号顶替状态栏文本；文件未打开则复位勾选。
         reportSummary(tr("日志文件无法打开：%1").arg(file->errorString()));
         delete file;
@@ -803,7 +859,7 @@ bool TrafficPanel::openNewLogFile()
                   + QStringLiteral("# Time\tPort\tPeer\tDirection\tData\n"));
     refreshRecordTooltip();
     refreshOpenLogAction();
-    return true;
+    return m_logFile != nullptr;
 }
 
 void TrafficPanel::writeLogText(const QString &text)
@@ -817,6 +873,7 @@ void TrafficPanel::writeLogText(const QString &text)
     m_logStream->flush();
     // 写失败不能静默：说清原因并立即停止记录（数据批与 # 元信息行同此路径）。
     if (m_logStream->status() != QTextStream::Ok) stopLogOnFailure(m_logFile->errorString());
+    else m_logBytes = m_logFile->pos();
 }
 
 void TrafficPanel::stopLogOnFailure(const QString &reason)
@@ -859,6 +916,8 @@ void TrafficPanel::openCurrentLog()
         refreshOpenLogAction();
         return;
     }
+    flushLogThrough(m_pending.size());
+    if (!m_logFile) return;
     m_logFile->flush();
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(m_logFilePath)))
         reportSummary(tr("无法打开日志文件：%1").arg(QDir::toNativeSeparators(m_logFilePath)));
@@ -922,42 +981,16 @@ void TrafficPanel::resetLogDirectory()
     reportSummary(tr("日志目录已恢复为程序目录下的 log 文件夹"));
 }
 
-void TrafficPanel::writeLog(const QList<Traffic::Message> &messages)
+void TrafficPanel::flushLogThrough(qsizetype end)
 {
-    if (!m_logFile || messages.isEmpty()) return;
-    // 一条一行，与监视区同源渲染：方向是事实字段，内容由当前显示格式决定。
-    // 数据行格式保持原样（制表符分隔），仅新文件与格式切换时才多出 # 元信息行。
-    // 流在文件打开期间复用：每批新建 QTextStream 会再编一次编码器，和这一批的正文无关。
-    const auto format = currentDisplayFormat();
-    QString block;
-    block.reserve(messages.size() * 96);
-    for (const auto &r : messages) {
-        // 信息/警告/错误/状态行的正文是 statusText（"打开串口 COM1 失败：…"这类原因），
-        // raw 是空的。只写 render(raw) 会让日志里出现"有时间有方向、后面空的"行——
-        // 端口异常因此既没弹窗也没日志可查。只有 raw 为空时才用 statusText 顶正文：
-        // 两者都在时载荷本身才是用户要看的东西。
-        QString body;
-        if (!r.isData() && r.raw.isEmpty() && !r.statusText.isEmpty()) {
-            body = r.statusText;
-            // "一条一行"是日志的硬约定：正文里的制表符/换行必须扁平化，
-            // 否则断行的后半截会被下游当成新的一条记录。
-            body.replace(QLatin1Char('\t'), QLatin1Char(' '));
-            body.replace(QLatin1Char('\n'), QLatin1Char(' '));
-            body.replace(QLatin1Char('\r'), QLatin1Char(' '));
-        } else {
-            body = PayloadCodec::render(r.raw, format);
-        }
-        const QString port = r.source.endpointIndex < 0
-            ? QStringLiteral("-")
-            : endpointLabel(r.source.endpointIndex, r.source.endpointKind);
-        block += r.timestamp.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
-            + QLatin1Char('\t') + port
-            + QLatin1Char('\t') + (r.source.hasPeer() ? r.source.peerAddress : QStringLiteral("-"))
-            + QLatin1Char('\t') + Traffic::directionName(r.direction)
-            + QLatin1Char('\t') + body
-            + QLatin1Char('\n');
+    // 平时与入模同批；切格式、换文件和退出可以提前落盘，之后入模时不能再写一次。
+    while (m_logFile && m_logOffset < end) {
+        const auto start = m_logOffset;
+        const QSpan<const Traffic::Message> pending = std::as_const(m_pending);
+        const auto remaining = pending.sliced(start, end - start);
+        m_logOffset += batchSize(remaining);
+        writeLogText(TrafficWriter::logBatch(remaining.first(m_logOffset - start), m_logFormat));
     }
-    writeLogText(block);
 }
 
 void TrafficPanel::closeLogFile()
@@ -1195,7 +1228,7 @@ void TrafficPanel::savePreferences()
 
 TrafficPanel::~TrafficPanel()
 {
-    writeLog(m_pending); // 退出时不能丢掉尚未到 16 ms 刷新周期的最后一批。
+    flushLogThrough(m_pending.size());
     savePreferences();
     closeLogFile();
 }
@@ -1246,6 +1279,7 @@ void TrafficPanel::refreshDataBackdrop()
         m_stack->setAttribute(Qt::WA_OpaquePaintEvent, m_stackOpaque);
     }
     m_text->setTransparentBackground(active);
+    if (m_preview) m_preview->setTransparentBackground(active);
     m_stack->update();
 }
 
@@ -1458,11 +1492,54 @@ void TrafficPanel::reprojectView(bool announce, bool applyCurrentConditions)
         ? double(scroll->value()) / scroll->maximum() : 0.0;
     // 全部在 GUI 线程串行执行。停止下一次回调后替换任务，无需等待旧历史扫描结束。
     m_projectionTimer->stop();
+    const bool changingFormat = m_projection ? (m_projection->preview || m_projection->format != request.format)
+                                             : m_everProjected && m_projectedFormat != request.format;
+    request.preview = changingFormat && (m_model->rowCount() >= PreviewThresholdRows
+        || m_model->rawBytes() >= PreviewThresholdBytes);
     m_projection = std::move(request);
     m_text->clearAll(m_model->rowCount());
+    if (m_projection->preview) preparePreview();
+    else if (m_preview && !m_preview->document()->isEmpty()) m_preview->clearAll();
     updateSummary();
+    if (m_projection && m_projection->preview && m_follow->isChecked()) m_preview->scrollToBottom();
     // 小历史仍在本次调用中完成；大历史通过定时器让出事件循环，不调用 processEvents。
     advanceProjection();
+}
+
+void TrafficPanel::preparePreview()
+{
+    // 先按新快照显示一小段，完整文档在隐藏页顺序重建，避免每批都排版、绘制、滚到底。
+    // 预览独立限量，绝不回写历史、计数或日志。翻阅时从原滚动比例附近开始。
+    if (!m_preview) {
+        m_preview = new TrafficTextView;
+        m_preview->setObjectName(QStringLiteral("trafficPreview"));
+        m_preview->setBudget(2048, 256 * 1024);
+        m_preview->setShowLineNumbers(false); // 局部片段没有可靠的全局行号，仅保留端口色标。
+        m_preview->setLineWrapping(m_autoWrapAction->isChecked());
+        m_preview->copyPortLabels(*m_text);
+        // 数据区铺着背景图时，预览页和完整视图一样透出视图栈上画的图。
+        m_preview->setTransparentBackground(m_dataBackdrop);
+        bindScroll(m_preview);
+        m_stack->addWidget(m_preview);
+    }
+    auto &job = *m_projection;
+    m_preview->clearAll();
+    const auto rows = m_model->records();
+    const int total = m_model->rowCount();
+    const bool follow = m_follow->isChecked();
+    job.previewAtTail = follow;
+    if (!total) return;
+    const int anchor = follow ? total : qMin(total - 1, qRound(job.scrollFraction * total));
+    int count = 0;
+    qsizetype bytes = 0;
+    while (count < PreviewRows && count < (follow ? total : total - anchor) && bytes < PreviewBytes) {
+        bytes += rows[follow ? anchor - count - 1 : anchor + count].raw.size();
+        ++count;
+    }
+    quint64 ignored = 0;
+    const auto shown = projectBatch(m_preview, rows.sliced(follow ? anchor - count : anchor, count),
+        job.matcher, job.format, job.display, ignored);
+    m_preview->setPlaceholderText(shown ? QString() : tr("当前片段无匹配记录，正在重建历史…"));
 }
 
 void TrafficPanel::advanceProjection()
@@ -1472,24 +1549,14 @@ void TrafficPanel::advanceProjection()
     QElapsedTimer work;
     work.start();
     do {
-        QList<Traffic::Message> accepted;
-        const int end = qMin(job.row + ProjectionBatchRows, m_model->rowCount());
-        accepted.reserve(end - job.row);
-        for (; job.row < end; ++job.row) {
-            const auto &message = m_model->record(job.row);
-            if (!job.matcher.accepts(message)) {
-                ++job.filtered;
-                continue;
-            }
-            if (!job.display.prefix && message.direction != Traffic::Direction::Receive) continue;
-            accepted.append(message);
-        }
-        job.accepted += accepted.size();
-        m_text->appendMessages(accepted, job.format, job.display);
+        const auto rows = m_model->records().sliced(job.row);
+        const auto batch = rows.first(batchSize(rows, ProjectionBatchRows));
+        job.accepted += projectBatch(m_text, batch, job.matcher, job.format, job.display, job.filtered);
+        job.row += int(batch.size());
     } while (job.row < m_model->rowCount() && work.elapsed() < ProjectionSliceMs);
     m_lastBatchWorkMs = qMax(m_lastBatchWorkMs, work.elapsed());
-    if (m_follow->isChecked()) m_text->scrollToBottom();
     if (job.row < m_model->rowCount()) {
+        if (!job.preview && m_follow->isChecked()) m_text->scrollToBottom();
         m_projectionTimer->start(0);
         return;
     }
@@ -1503,14 +1570,18 @@ void TrafficPanel::advanceProjection()
     m_everProjected = true;
     m_incrementalDiverged = false;
     m_filterHistoryDiverged = false;
-    if (!m_follow->isChecked()) {
-        auto *scroll = m_text->verticalScrollBar();
-        scroll->setValue(qRound(job.scrollFraction * scroll->maximum()));
-    }
+    const auto scrollFraction = job.scrollFraction;
+    const bool preview = job.preview;
     const bool announce = job.announce;
     const quint64 accepted = job.accepted;
     m_projection.reset();
     updateSummary();
+    if (preview) m_preview->clearAll();
+    if (m_follow->isChecked()) m_text->scrollToBottom();
+    else {
+        auto *scroll = m_text->verticalScrollBar();
+        scroll->setValue(qRound(scrollFraction * scroll->maximum()));
+    }
     if (announce)
         reportSummary(tr("历史重建完成：显示 %1 条").arg(accepted));
 }
@@ -1519,6 +1590,7 @@ void TrafficPanel::cancelProjection()
 {
     m_reprojectTimer->stop();
     m_projectionTimer->stop();
+    if (m_projection && m_projection->preview) m_preview->clearAll();
     m_projection.reset();
 }
 
@@ -1602,8 +1674,8 @@ void TrafficPanel::updateSummary()
         m_empty->setText(filtering && m_filteredOut > 0 ? filteredText.arg(m_filteredOut)
                                                          : waitingPlaceholder());
     }
-    m_stack->setCurrentWidget(isReprojecting() || m_totalAccepted > 0 ? static_cast<QWidget *>(m_text)
-                                                                   : static_cast<QWidget *>(m_empty));
+    m_stack->setCurrentWidget(isReprojecting() || m_totalAccepted > 0
+        ? static_cast<QWidget *>(displayedView()) : static_cast<QWidget *>(m_empty));
     reportSummary([this] {
         // 摘要 = 会话累计 + 挡住多少 + 安全阀释放了多少。三段都是事实，缺一段就会让人
         // 误判："看到的少"到底是没收到、被条件挡了，还是最早的被裁掉了。
@@ -1615,7 +1687,10 @@ void TrafficPanel::updateSummary()
                         : (pureData ? tr("接收 %1 条 · 过滤掉 %2 条") : tr("共 %1 条 · 过滤掉 %2 条")))
                   .arg(m_totalAccepted).arg(m_filteredOut)
             : (pureData ? tr("接收 %1 条") : tr("共 %1 条")).arg(m_totalAccepted);
-        if (isReprojecting()) summary = tr("正在重建历史…");
+        if (isReprojecting()) {
+            const int progress = int(qint64(m_projection->row) * 100 / qMax(1, m_model->rowCount()));
+            summary = m_projection->preview ? tr("局部预览 · 重建历史 %1%").arg(progress) : tr("正在重建历史…");
+        }
         // 缓冲已满是一个事实，不是一个计数：无论触顶发生在模型侧（释放最旧记录）
         // 还是文本侧（裁掉最早的行），对用户的含义都是"最早的那段已经不在屏幕上了"。
         // 只报这一句，不再摊开两串对不上号的条数/行数——用户要的是判断，不是算术。
@@ -1660,9 +1735,9 @@ void TrafficPanel::updatePerformance()
                                 .arg(maxWork)
                                 .arg(formatBytes(m_model->rawBytes()),
                                     m_logFile ? formatBytes(m_logBytes) : tr("未记录")));
-    // 摘要里的告警只在阈值状态翻转时重算，不做每拍无谓的字符串拼接。
+    // 平时只在告警变化时刷新；局部预览时顺带按心跳更新历史进度。
     const qint64 reported = maxLag >= PerfJankWarnMs ? maxLag : 0;
-    if (reported != m_reportedLagMs) {
+    if (reported != m_reportedLagMs || (m_projection && m_projection->preview)) {
         m_reportedLagMs = reported;
         updateSummary();
     }
@@ -1680,31 +1755,8 @@ void TrafficPanel::exportVisible()
     if (!m_model->rowCount()) { reportSummary(tr("当前没有可导出的记录")); return; }
     const auto path = StyleDialogs::getSaveFileName(this, tr("导出记录"), "QQCom-plus-preview.tsv", tr("制表符文件 (*.tsv)"));
     if (path.isEmpty()) return;
-    // 导出列与显示列解耦：导出的是完整的结构化事实。
-    // 时间用 ISO 格式带毫秒，方向/边界/来源用稳定名称，HEX 用大写无分隔。
-    QByteArray output("# QQCom-plus traffic preview\n"
-                      "Time\tPort\tPeer\tDirection\tOrigin\tFraming\tState\tBytes\tTruncated\tHEX\n");
-    for (int i = 0; i < m_model->rowCount(); ++i) {
-        const auto &r = m_model->record(i);
-        auto clean = [](QString text) {
-            text.replace(QLatin1Char('\t'), QLatin1Char(' '));
-            text.replace(QLatin1Char('\n'), QLatin1Char(' '));
-            text.replace(QLatin1Char('\r'), QLatin1Char(' '));
-            return text;
-        };
-        output += QString("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t%9\t%10\n")
-                      .arg(r.timestamp.toString(Qt::ISODateWithMs),
-                           clean(r.source.endpointIndex < 0
-                               ? QStringLiteral("-")
-                               : endpointLabel(r.source.endpointIndex, r.source.endpointKind)),
-                           clean(r.source.peerAddress), Traffic::directionName(r.direction),
-                           Traffic::originName(r.origin), Traffic::framingName(r.framing),
-                           Traffic::stateName(r.state), QString::number(r.displayBytes()),
-                           r.truncated ? QStringLiteral("yes") : QStringLiteral("no"),
-                           clean(PayloadCodec::render(r.raw, PayloadCodec::Format::Hex)))
-                      .toUtf8();
-    }
     QSaveFile file(path);
-    const bool ok = file.open(QIODevice::WriteOnly) && file.write(output) == output.size() && file.commit();
+    const bool ok = file.open(QIODevice::WriteOnly)
+        && TrafficWriter::writePreview(file, m_model->records()) && file.commit();
     reportSummary(ok ? tr("全部记录已导出") : tr("导出失败：%1").arg(file.errorString()));
 }

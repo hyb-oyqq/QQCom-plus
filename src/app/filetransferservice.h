@@ -97,7 +97,7 @@ private:
     static constexpr int ReceiverPollMs = 3000;
     static constexpr int MaxRetries = 8;
 
-    void begin(int endpoint, Mode mode, State state, const FileTransferSides &sides);
+    [[nodiscard]] bool begin(int endpoint, Mode mode, State state, const FileTransferSides &sides);
     void beginAfterValidated();
     void enterBody();
     void succeed(const QString &text);
@@ -110,6 +110,7 @@ private:
     void sendCancel();
     void armProtocolTimeout(int interval = ProtocolTimeoutMs);
     void stopProtocolTimers();
+    void disconnectTransfer();
     void fail(const QString &text, bool notifyPeer = true);
     void complete(const QString &text);
 
@@ -141,6 +142,9 @@ private:
     static QString safeFileName(const QByteArray &rawName);
 
     QPointer<EndpointRuntime> m_runtime;
+    QMetaObject::Connection m_rawConnection;
+    QMetaObject::Connection m_stateConnection;
+    quint64 m_session = 0; // 已入队的旧信号不能写入下一次传输。
     State m_state = State::Idle;
     State m_bodyState = State::Idle;
     Mode m_mode = Mode::Raw;

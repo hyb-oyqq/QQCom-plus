@@ -202,11 +202,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$Script failed with exit code $LASTEXITCODE." }
           }
 
-          # windeployqt 依赖 vcvars 提供的 Windows SDK 路径部署 dxcompiler.dll/dxil.dll，先导入该环境。
-          cmd /c "call `"$env:VCVARS64`" >nul && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
-          }
-          if (-not $env:WindowsSdkDir) { throw 'vcvars64.bat did not provide WindowsSdkDir.' }
+          # 界面是 QWidget 光栅绘制，发布包不带软件 OpenGL 和 D3D/DXC 编译库：部署脚本在 Release 下默认不部署，
+          # 打包脚本还会排除输入目录里残留的那几个文件。需要时两步都加 -IncludeGraphicsRuntime。
 
           # 只放运行文件：程序、Qt 运行库与插件、MSVC 运行库、更新器、CLI 入口和说明。
           $exeName = "$env:PRODUCT.exe"
@@ -218,7 +215,7 @@ jobs:
           Copy-Item -Path (Join-Path $env:MSVC_CRT_DIR '*.dll') -Destination $runtime
           $required = @(
             $exeName, 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Network.dll', 'Qt6SerialPort.dll',
-            'Qt6Core5Compat.dll', 'platforms/qwindows.dll', 'dxcompiler.dll', 'dxil.dll',
+            'Qt6Core5Compat.dll', 'platforms/qwindows.dll',
             'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
             "$helperPrefix-updater.ps1", "$helperPrefix-cli.cmd", 'AI_ACCESS.md'
           )

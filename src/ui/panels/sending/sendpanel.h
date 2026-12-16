@@ -5,7 +5,6 @@
 #include <QJsonObject>
 #include "ui/common/payloadcodec.h"
 #include "domain/portdraft.h"
-#include "domain/trafficmessage.h"
 
 class QAction;
 class QCheckBox;
@@ -47,7 +46,6 @@ public:
     void setTextFormat(PayloadCodec::Format format);
     ~SendPanel() override;
     void setRuntime(EndpointRuntime *runtime);
-    void handleRawDataReceived(int index, const Traffic::Source &source, const QByteArray &payload);
     // 三个标签页里最高的那一页。高度不跟当前页走，切换时分栏不用重分配。
     // 精简呈现下页签栏藏起，只算手动发送页。
     int preferredHeight() const;

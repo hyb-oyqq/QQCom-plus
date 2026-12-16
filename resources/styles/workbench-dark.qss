@@ -8,6 +8,7 @@ QWidget {
     color: #e8ecf1;
 }
 QPlainTextEdit#trafficText,
+QPlainTextEdit#trafficPreview,
 QPlainTextEdit#sendEditor,
 QLabel#payloadPreview {
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";

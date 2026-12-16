@@ -131,7 +131,7 @@ protected:
     QSize minimumSizeHint() const override;
     // 布局请求之后若下限被写回，立刻清掉。拖边框看的是这一刻的 minimumSize。
     bool event(QEvent *event) override;
-    // 仅在有未确认提醒时监听本窗口内的点击/按键，输入照常交给原控件。
+    // 统计标签的单项清零，以及未确认提醒期间的窗口内输入确认。
     bool eventFilter(QObject *watched, QEvent *event) override;
     // 退出时把窗口几何（大小 + 位置 + 最大化状态）落盘，下次启动恢复。
     void closeEvent(QCloseEvent *event) override;
@@ -183,6 +183,8 @@ private:
     void followModeWithExtension(bool expert);
     // 记下「扩展区是切到精简时被收起的」，并写进偏好（为假时删键），重启后回专家仍能展开。
     void setExtensionCollapsedBySimple(bool collapsed);
+    void updateByteCounters();
+    void resetByteCounter(const QString &counter);
     void handleCommandSend(const CommandItem &command);
 
     Ui::MainWindow *ui;
@@ -264,6 +266,9 @@ private:
     qint64 m_rxBytes = 0;
     qint64 m_txBytes = 0;
     qint64 m_droppedBytes = 0;
+    // 只移动显示起点，保留会话累计值和速率采样基准。
+    qint64 m_rxCounterStart = 0;
+    qint64 m_txCounterStart = 0;
     qint64 m_rxBytesAtTick = 0;
     qint64 m_txBytesAtTick = 0;
     QTimer *m_rateTimer = nullptr;

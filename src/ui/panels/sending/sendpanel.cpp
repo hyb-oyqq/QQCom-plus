@@ -698,12 +698,6 @@ void SendPanel::setRuntime(EndpointRuntime *runtime)
     if (m_fileTransfer) m_fileTransfer->setRuntime(runtime);
 }
 
-void SendPanel::handleRawDataReceived(int index, const Traffic::Source &source,
-    const QByteArray &payload)
-{
-    if (m_fileTransfer) m_fileTransfer->rawDataReceived(index, source, payload);
-}
-
 void SendPanel::updateTargets()
 {
     // 缺 B 时 B 不可选。选中态跟着可用性走，避免“勾着一个不存在的端点”。
