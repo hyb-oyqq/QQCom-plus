@@ -1174,6 +1174,27 @@ void UpdateService::fail(const QString &message, bool quietOnAutomatic)
     showNotice(QMessageBox::Warning, message);
 }
 
+bool UpdateService::removeLegacyNotes(const QString &directory)
+{
+    const QDir dir(directory);
+    const QString current = QStringLiteral("更新记录.md");
+    const QString legacy = dir.filePath(QStringLiteral("固件") + current);
+    // 只在新名字那份已经在位时才删：没升级过的旧目录里，旧名字那份还是唯一的更新记录。
+    if (!QFileInfo(dir.filePath(current)).isFile() || !QFileInfo(legacy).isFile()) return false;
+    // 文件名很普通，用户可能把别的项目的同名文档放在这里：开头是本程序更新记录的标题才认。
+    {
+        QFile file(legacy);
+        if (!file.open(QIODevice::ReadOnly)) return false;
+        QByteArray head = file.read(256);
+        if (head.startsWith("\xEF\xBB\xBF")) head.remove(0, 3);
+        if (!head.trimmed().startsWith("# QQCom-plus-")) return false;
+    }
+    // 删不掉（只读、被占用）就留着，下次启动再试；不记日志，免得每次启动都多一行。
+    if (!QFile::remove(legacy)) return false;
+    logUpdateProblem(QStringLiteral("legacy notes removed"));
+    return true;
+}
+
 QString UpdateService::updaterScriptPath() const
 {
     const QStringList candidates = {

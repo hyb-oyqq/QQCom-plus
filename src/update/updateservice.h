@@ -65,6 +65,11 @@ public:
     bool lastManifestViaMirror() const { return m_manifestViaMirror; }
     // 本地自测用：发现新版本时不再询问，直接下载。正式启动不调用。
     void setAcceptUpdatesWithoutPrompt(bool accept);
+    // 2.1.0 及更早的包把更新记录叫「固件更新记录.md」，之后改叫「更新记录.md」。升级由旧版本目录里的
+    // 更新器执行，它只覆盖、不删除，升级后两份并存。程序启动时调一次：directory 里已有新名字那份、
+    // 旧名字那份的开头又是本程序更新记录的标题（# QQCom-plus-…）时，删掉旧的并记一行日志，返回是否删了。
+    // 只有旧名字那份、它是个目录，或内容是别的东西时不动。
+    static bool removeLegacyNotes(const QString &directory);
     // 仅测试用：安装包下载的卡住时长，和第 2、3、4 次尝试之前各等多久（不够三项时后面沿用最后一项）。
     // 正式启动不调用，默认 10 秒和 400、3000、8000 ms。清单请求的超时不受影响。
     void setDownloadTimingsForTest(int stallMs, const QList<int> &retryPausesMs);

@@ -162,6 +162,8 @@ int main(int argc, char *argv[])
                                            ? QStringLiteral(QQCOM_VERSION_STR)
                                            : simulatedVersion;
         auto *updates = new UpdateService(currentVersion, &w);
+        // 从 2.1.0 及更早版本升级上来时，程序目录里还留着旧名字的更新记录：新名字那份已经在位就清掉。
+        UpdateService::removeLegacyNotes(QCoreApplication::applicationDirPath());
         // 覆盖来源优先于线路设置：--local-update-source、QQCOM_OTA_MANIFEST_URL。
         // 没有覆盖时每次检查都按当前偏好重新计算，设置里改线路不用重启。
         QUrl overrideManifest;

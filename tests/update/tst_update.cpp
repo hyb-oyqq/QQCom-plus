@@ -359,6 +359,7 @@ private slots:
     void rejectsProtocolAndPackageFields_data();
     void rejectsProtocolAndPackageFields();
     void packageFileMatchesChecksSizeAndHash();
+    void removesLegacyNotesOnlyBesideNewOnes();
     void unwrapsContentsApiPayload();
     void loopbackOriginDoesNotWidenProductionUrls();
     void resolvesAutoLineWithMirrorFallback();
@@ -1294,6 +1295,71 @@ void closeUpdateNotices()
 }
 
 } // namespace
+
+// 2.1.0 及更早的包把更新记录叫「固件更新记录.md」。升级后新旧两份并存时删旧的那份；
+// 只有旧名字那份（没升级过的旧目录）时不动，同名的目录也不动；内容不是本程序更新记录的同名文件
+// （用户自己别的项目的文档）同样不动。
+void UpdateManifestTest::removesLegacyNotesOnlyBesideNewOnes()
+{
+    const QString current = QStringLiteral("更新记录.md");
+    const QString legacy = QStringLiteral("固件更新记录.md");
+    const auto write = [](const QString &path, const QByteArray &text) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+    };
+
+    QTemporaryDir both;
+    QVERIFY(both.isValid());
+    const QByteArray shipped = QByteArrayLiteral("# QQCom-plus-2.1.0-win64\r\n\r\n1.old\r\n");
+    QVERIFY(write(both.filePath(current), "# QQCom-plus-2.1.1-win64\r\n"));
+    QVERIFY(write(both.filePath(legacy), shipped));
+    QVERIFY(write(both.filePath(QStringLiteral("notes.txt")), "local"));
+    const qint64 logStart = updateLogSize();
+    QVERIFY(UpdateService::removeLegacyNotes(both.path()));
+    QVERIFY(!QFileInfo::exists(both.filePath(legacy)));
+    QVERIFY(QFileInfo::exists(both.filePath(current)));
+    QVERIFY(QFileInfo::exists(both.filePath(QStringLiteral("notes.txt"))));
+    QVERIFY(updateLogSince(logStart).contains(QStringLiteral("legacy notes removed")));
+    // 已经清过：再调一次什么都不做。
+    QVERIFY(!UpdateService::removeLegacyNotes(both.path()));
+
+    QTemporaryDir onlyLegacy;
+    QVERIFY(onlyLegacy.isValid());
+    QVERIFY(write(onlyLegacy.filePath(legacy), shipped));
+    QVERIFY(!UpdateService::removeLegacyNotes(onlyLegacy.path()));
+    QVERIFY(QFileInfo::exists(onlyLegacy.filePath(legacy)));
+
+    // 同名但不是本程序发的那份：别的项目的固件更新记录、空文件，都留着。
+    for (const QByteArray &foreign : {QByteArrayLiteral("# XX 设备固件更新记录\n\nV1.0\n"), QByteArray(),
+             QByteArrayLiteral("notes about # QQCom-plus-2.1.0-win64\n")}) {
+        QTemporaryDir other;
+        QVERIFY(other.isValid());
+        QVERIFY(write(other.filePath(current), "# QQCom-plus-2.1.1-win64\r\n"));
+        QVERIFY(write(other.filePath(legacy), foreign));
+        QVERIFY(!UpdateService::removeLegacyNotes(other.path()));
+        QVERIFY(QFileInfo::exists(other.filePath(legacy)));
+    }
+    // 带 BOM、前面有空行的仍认得出来。
+    QTemporaryDir withBom;
+    QVERIFY(withBom.isValid());
+    QVERIFY(write(withBom.filePath(current), "# QQCom-plus-2.1.1-win64\r\n"));
+    QVERIFY(write(withBom.filePath(legacy), QByteArrayLiteral("\xEF\xBB\xBF\r\n") + shipped));
+    QVERIFY(UpdateService::removeLegacyNotes(withBom.path()));
+    QVERIFY(!QFileInfo::exists(withBom.filePath(legacy)));
+
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(write(folder.filePath(current), "new"));
+    QVERIFY(QDir(folder.path()).mkdir(legacy));
+    QVERIFY(write(folder.filePath(legacy + QStringLiteral("/keep.txt")), "keep"));
+    QVERIFY(!UpdateService::removeLegacyNotes(folder.path()));
+    QVERIFY(QFileInfo::exists(folder.filePath(legacy + QStringLiteral("/keep.txt"))));
+
+    QTemporaryDir empty;
+    QVERIFY(empty.isValid());
+    QVERIFY(!UpdateService::removeLegacyNotes(empty.path()));
+    QVERIFY(!UpdateService::removeLegacyNotes(empty.filePath(QStringLiteral("missing"))));
+}
 
 void UpdateManifestTest::stalledDownloadLogsStall()
 {

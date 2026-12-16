@@ -78,7 +78,7 @@ SHA-256 来自清单。清单若也经镜像获取，镜像可同时替换安装
 | `download.url` | Release zip 的 HTTPS 地址 |
 | `download.size` | zip 字节数 |
 | `download.sha256` | zip 的 SHA-256，用于发现下载损坏 |
-| `notesUrl` | Release 说明地址。安装包根目录另有版本说明文件，内容来自仓库根目录的 `更新记录.md` |
+| `notesUrl` | Release 说明地址。安装包根目录另有一份 `更新记录.md`，就是仓库根目录的同名文件 |
 
 客户端处理规则：
 
@@ -121,7 +121,7 @@ powershell.exe -File qqcom-plus-updater.ps1 \
 4. 保留 `%LOCALAPPDATA%\QQCom-plus\QQCom-plus` 下的用户配置、日志和导出文件，不从 zip 删除这些目录。
 5. 把结果追加到 `%TEMP%\QQCom-plus-update\update.log`，启动新的 QQCom-plus，更新器退出。失败时保留这份日志和下载包，不回滚已经覆盖的文件。
 
-覆盖时只处理发布包中的文件，不执行 zip 内脚本。安装目录建议使用用户可写的 `%LOCALAPPDATA%\Programs\QQCom-plus`，这样普通用户可以完成升级；如果采用 `Program Files`，更新器需要管理员权限或单独安装器。
+覆盖时只处理发布包中的文件，不执行 zip 内脚本，也不删除安装目录里包中没有的文件。更新记录改过名：2.1.0 及更早的包把它叫 `固件更新记录.md`，之后叫 `更新记录.md`，升级后两份会并存。旧名字那份由新程序清理：正常启动时（快照和延迟探针除外），程序目录里已有 `更新记录.md`、`固件更新记录.md` 的开头又是本程序更新记录的标题（`# QQCom-plus-`）时，删掉后者并在 `update.log` 记一行 `legacy notes removed`；只有旧名字那份、或同名文件是别的内容时不动，删不掉（只读、被占用）就留到下次启动再试。安装目录建议使用用户可写的 `%LOCALAPPDATA%\Programs\QQCom-plus`，这样普通用户可以完成升级；如果采用 `Program Files`，更新器需要管理员权限或单独安装器。
 
 ### 更新日志格式
 
@@ -157,7 +157,7 @@ QQCom-plus 使用独立的程序名、配置目录和 CLI 实例标识，可以�
 ```text
 build/releases/
   QQCom-plus-<version>-win64.zip
-  固件更新记录.md
+  更新记录.md
 ```
 
 构建运行目录、暂存目录和 `manifest.json` 放在其他 `build/` 子目录。用户在交付目录修订更新记录后，先同步回根目录源文件，再打包。
@@ -166,8 +166,8 @@ build/releases/
 
 1. 版本号直接改 `version/version.h` 里的主/次/修订号，构建只刷新时间戳。本版更新记录标题用 `# QQCom-plus-<version>-win64`，最新记录置顶，保留原有历史标题和 `1.内容`、条目间空行的格式。
 2. 使用固定 Qt Kit 构建 Release，并运行 core、update、UI 测试（命令见 [开发与验证](DEVELOPMENT.md)）。检查工作区并 `git fetch origin master` 核对分支差异，提交源码、规则、文档和更新记录，创建并推送 `v<version>` 标签及 `master`。不提交构建产物，不强制推送，不移动已有发布标签。
-3. 推送标签后，GitHub Actions 构建 Release 并运行核心、升级和 UI 测试，整理仅含运行文件的目录（程序、Qt/MSVC 运行库、插件、更新器及 CLI 入口和说明），用 `scripts/package_release.ps1` 打包并校验，再创建同名 Release `QQCom-plus-<version>-win64` 并上传 ZIP。包内说明来自根目录 `更新记录.md`，Release 说明取其中本版一节。工作流失败时不生成 Release；修复后发新的修订版本，不移动标签。工作流细节见 [开发与验证](DEVELOPMENT.md#github-actions-自动构建与发布)。
-4. 从 Release 附件链接重新下载 ZIP，检查完整性，核对大小和 SHA-256 与 Release 说明一致；需要本地留档时把 ZIP 和 `固件更新记录.md` 复制到 `build/releases/`。清单数据以验证后的线上附件为准。
+3. 推送标签后，GitHub Actions 构建 Release 并运行核心、升级和 UI 测试，整理仅含运行文件的目录（程序、Qt/MSVC 运行库、插件、更新器及 CLI 入口和说明），用 `scripts/package_release.ps1` 打包并校验，再创建同名 Release `QQCom-plus-<version>-win64` 并上传 ZIP。包内的 `更新记录.md` 就是根目录这一份，Release 说明取其中本版一节。工作流失败时不生成 Release；修复后发新的修订版本，不移动标签。工作流细节见 [开发与验证](DEVELOPMENT.md#github-actions-自动构建与发布)。
+4. 从 Release 附件链接重新下载 ZIP，检查完整性，核对大小和 SHA-256 与 Release 说明一致；需要本地留档时把 ZIP 和 `更新记录.md` 复制到 `build/releases/`。清单数据以验证后的线上附件为准。
 5. 在干净机器安装旧版本，验证清单检查、下载、文件覆盖、配置保留和重新启动。
 6. 将实际附件的版本、Release 日期、HTTPS 下载地址、字节数、SHA-256 和说明页地址写入 `ota/stable.json`，提交并推送到 `origin/master`；灰度时先使用 `beta` 通道，验证后再切到 `stable`。源码及稳定清单可以分次提交，已发布标签仍指向原构建源码。
 7. 推送后核对远端分支提交和标签，读取客户端使用的 GitHub Contents API，确认 `ota/stable.json` 的产品名、版本、链接、大小和哈希已更新。生成包和本地提交本身不代表线上发布完成。
@@ -188,7 +188,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate_ota_manifes
   -PackagePath build/ota/QQCom-plus-<version>-win64.zip
 
 New-Item -ItemType Directory -Force -Path build/releases | Out-Null
-Copy-Item -LiteralPath build/ota/QQCom-plus-<version>-win64.zip, build/ota/固件更新记录.md -Destination build/releases
+Copy-Item -LiteralPath build/ota/QQCom-plus-<version>-win64.zip, build/ota/更新记录.md -Destination build/releases
 
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_ota.ps1
 

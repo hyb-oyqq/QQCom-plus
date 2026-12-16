@@ -2,7 +2,9 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$notesName = -join ([char]0x56FA, [char]0x4EF6, [char]0x66F4, [char]0x65B0, [char]0x8BB0, [char]0x5F55) + '.md'
+$notesName = -join ([char]0x66F4, [char]0x65B0, [char]0x8BB0, [char]0x5F55) + '.md'
+# 2.1.0 及更早的包里，同一份说明叫这个名字。
+$legacyNotesName = -join ([char]0x56FA, [char]0x4EF6, [char]0x66F4, [char]0x65B0, [char]0x8BB0, [char]0x5F55) + '.md'
 $packageScript = Join-Path $PSScriptRoot 'package_release.ps1'
 $validateScript = Join-Path $PSScriptRoot 'validate_ota_manifest.ps1'
 $updaterScript = Join-Path $PSScriptRoot 'qqcom-plus-updater.ps1'
@@ -77,13 +79,14 @@ try {
     Assert-True ($entries -contains 'QQCom-plus.exe') '压缩包根目录有 QQCom-plus.exe'
     Assert-True ($entries -contains 'qqcom-plus-updater.ps1') '压缩包带有更新器'
     Assert-True ($entries -contains $notesName) '压缩包根目录有版本说明'
+    Assert-True (-not ($entries -contains $legacyNotesName)) '压缩包里没有旧名字的版本说明'
     Assert-True (($entries -contains 'plugins/platforms/old.txt') -or ($entries -contains 'plugins\platforms\old.txt')) '压缩包保留 plugins 目录'
-    $recordName = -join ([char]0x66F4, [char]0x65B0, [char]0x8BB0, [char]0x5F55) + '.md'
-    $recordPath = Join-Path $root $recordName
+    $recordPath = Join-Path $root $notesName
     $expectedNotes = [System.IO.File]::ReadAllText($recordPath).TrimEnd().Replace("`r`n", "`n")
     $normalizedNotes = $notesText.Replace("`r`n", "`n").TrimEnd()
     Assert-True ($normalizedNotes -eq $expectedNotes) '版本说明原样来自更新记录'
     Assert-True (Test-Path -LiteralPath (Join-Path $outputDir $notesName)) '发布目录也写出版本说明'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $outputDir $legacyNotesName))) '发布目录没有旧名字的版本说明'
 
     $validOk = $true
     try { & $validateScript -ManifestPath $manifest -PackagePath $package } catch { $validOk = $false }
@@ -113,6 +116,8 @@ try {
     Set-Content -LiteralPath (Join-Path $install 'plugins\platforms\old.txt') -Value 'OLD' -Encoding ascii -NoNewline
     Set-Content -LiteralPath (Join-Path $install 'plugins\platforms\keep.txt') -Value 'KEEP' -Encoding ascii -NoNewline
     Set-Content -LiteralPath (Join-Path $install 'notes.txt') -Value 'LOCAL' -Encoding ascii -NoNewline
+    # 旧版本装下的版本说明。更新器只覆盖、不删除，旧名字这份由新程序启动时清理（见 UpdateService::removeLegacyNotes）。
+    Set-Content -LiteralPath (Join-Path $install $legacyNotesName) -Value 'OLD-NOTES' -Encoding ascii -NoNewline
     Set-Content -LiteralPath (Join-Path $userData 'preferences.ini') -Value 'preferences=1' -Encoding ascii -NoNewline
     Set-ItemProperty -LiteralPath (Join-Path $install 'plugins\platforms\old.txt') -Name IsReadOnly -Value $true
 
@@ -227,6 +232,7 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $install 'qqcom-plus-updater.ps1')) '新的更新器脚本已写入安装目录'
     $installedNotes = [System.IO.File]::ReadAllText((Join-Path $install $notesName)).Replace("`r`n", "`n").TrimEnd()
     Assert-True ($installedNotes -eq $expectedNotes) '版本说明随更新写入安装目录'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $install $legacyNotesName) -Raw) -eq 'OLD-NOTES') '更新器不删旧名字的版本说明'
 } finally {
     if ($failures.Count -eq 0) {
         # 更新器会立刻启动新的 QQCom-plus.exe，文件句柄可能晚几百毫秒才放开。

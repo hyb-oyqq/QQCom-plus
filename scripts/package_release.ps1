@@ -53,14 +53,17 @@ Copy-Item -Path (Join-Path $binaryRoot '*') -Destination $stage -Recurse -Force
 $updaterSource = Join-Path $PSScriptRoot 'qqcom-plus-updater.ps1'
 Copy-Item -LiteralPath $updaterSource -Destination (Join-Path $stage 'qqcom-plus-updater.ps1') -Force
 # GBK treats 0xB4 as a line-continuation lead byte, so build the name from safe decimals.
-$notesName = -join ([char]0x56FA, [char]0x4EF6, [char]0x66F4, [char]0x65B0, [char]0x8BB0, [char]0x5F55) + '.md'
-$recordName = -join ([char]0x66F4, [char]0x65B0, [char]0x8BB0, [char]0x5F55) + '.md'
-$recordPath = Join-Path (Split-Path -Parent $PSScriptRoot) $recordName
+# The notes keep the changelog's own file name, in the package and beside it.
+$notesName = -join ([char]0x66F4, [char]0x65B0, [char]0x8BB0, [char]0x5F55) + '.md'
+$recordPath = Join-Path (Split-Path -Parent $PSScriptRoot) $notesName
 $notesText = Get-ReleaseNotes -Version $Version -NotesPath $recordPath
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $notesPath = Join-Path $stage $notesName
 [System.IO.File]::WriteAllText($notesPath, $notesText, $utf8NoBom)
-[System.IO.File]::WriteAllText((Join-Path $outputRoot $notesName), $notesText, $utf8NoBom)
+# The copy beside the package has the changelog's own name: never write it over the source file.
+$externalNotes = Join-Path $outputRoot $notesName
+$sameFile = [string]::Equals([System.IO.Path]::GetFullPath($externalNotes), [System.IO.Path]::GetFullPath($recordPath), [System.StringComparison]::OrdinalIgnoreCase)
+if (-not $sameFile) { [System.IO.File]::WriteAllText($externalNotes, $notesText, $utf8NoBom) }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $packagePath -CompressionLevel Optimal
 Remove-Item -LiteralPath $stage -Recurse -Force
 $packageInfo = Get-Item -LiteralPath $packagePath
@@ -107,5 +110,5 @@ $json = $manifest | ConvertTo-Json -Depth 8
 
 Write-Host "Package:  $packagePath"
 Write-Host "Manifest: $manifestPath"
-Write-Host "Notes:    $(Join-Path $outputRoot $notesName)"
+Write-Host "Notes:    $externalNotes"
 Write-Host "SHA-256:  $hash"

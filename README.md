@@ -76,7 +76,7 @@ git diff --check
 
 ## 版本和发布
 
-版本号在 `version/version.h` 里手动修改，构建只刷新时间戳。版本记录维护在根目录 [更新记录](更新记录.md)，最终交付为 `build/releases/QQCom-plus-<version>-win64.zip` 和同目录的 `固件更新记录.md`。完整打包、附件校验及稳定版发布流程见 [OTA 方案](docs/OTA.md)，约定见 [项目规则](AGENTS.md)。
+版本号在 `version/version.h` 里手动修改，构建只刷新时间戳。版本记录维护在根目录 [更新记录](更新记录.md)，最终交付为 `build/releases/QQCom-plus-<version>-win64.zip` 和同目录的 `更新记录.md`。完整打包、附件校验及稳定版发布流程见 [OTA 方案](docs/OTA.md)，约定见 [项目规则](AGENTS.md)。
 
 GitHub Actions 会在每次推送和 PR 时构建 Release、运行核心、升级和 UI 测试，打包并做更新器校验与升级演练，上传 ZIP 构建产物；推送与 `version/version.h` 一致的 `v<version>` 标签后，自动创建同名 GitHub Release 并附上 ZIP。触发条件和补发方式见 [开发与验证](docs/DEVELOPMENT.md#github-actions-自动构建与发布)。
 
